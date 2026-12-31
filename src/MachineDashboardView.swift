@@ -811,7 +811,7 @@ private struct DashboardSharedStorage:View {
           Stat("Child processes",rate("childWriteBytesPerSecond"),"Linked tools")
         }
         if !trend.isEmpty {
-          Plot(windows ? "AI transfers" : "AI process writes",accent,trend,"B/s",bars:true)
+          Plot(windows ? "AI transfers" : "AI process writes",accent,trend,"B/s",bars:true,bucket:PlotBucket.minute)
             .frame(height:158).modifier(Panel())
         }
         let tools = (report["tools"] as? [ObjectMap] ?? []).filter { $0["writeBps"] is Int }

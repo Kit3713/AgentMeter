@@ -84,6 +84,30 @@ final class StorageMacAuditTests:XCTestCase {
     XCTAssertEqual(report["childWriteBytes"] as? Int,0)
   }
 
+  func testIncompleteProcessSurveyCannotClaimFullAuditCoverage() throws {
+    for missed in [0,2,4] {
+      var tracker = ProcessTracker()
+      var baseline = reading(0,&tracker)
+      baseline.load.processScopeComplete = missed != 0
+      var window = StorageMacAudit.Window(baseline:baseline)
+      for i in 1...4 {
+        var point = reading(i,&tracker)
+        point.load.processScopeComplete = missed != i
+        window.add(point)
+      }
+      let report = result(window)
+      XCTAssertEqual(report["state"] as? String,"partial")
+      XCTAssertEqual(report["aiWriteBytes"] as? Int,20)
+      XCTAssertEqual(report["observedWriteBytes"] as? Int,4_000)
+      XCTAssertEqual(report["unpairedProcesses"] as? Int,0)
+      XCTAssertTrue(try XCTUnwrap(StorageMacAudit.text(report)).contains("inventory was incomplete"))
+      let receipt = FleetStorageReceipt.audit(report,now:start+1,platform:"macOS")
+      XCTAssertTrue(receipt.valid(for:FleetChange(operation:.diskAudit,value:"1"),from:start,until:start+60))
+      XCTAssertEqual(receipt.state,"partial")
+      XCTAssertEqual(receipt.processBytes,20)
+    }
+  }
+
   func testCachedExitRequiresMatchingLifetimeAndAnInWindowExit() {
     let child = Counter(pid:14,parent:13,born:400,name:"rustc",written:500)
     func accept(_ prior:Counter?, start:UInt64 = 5, exit:UInt64 = 20, after:UInt64? = 10) -> Bool {

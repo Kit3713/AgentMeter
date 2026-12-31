@@ -97,10 +97,30 @@ struct LabEvidence: Codable, Equatable {
     return evidence
   }
 
+  // Keep precision only for the phase already accepted by the parser. The
+  // whole-ms field remains readable by clients without remainder support.
+  static func keepDuration(_ key:String, milliseconds:Any?, in fields: inout [String:Int]) {
+    guard let ms = numeric(milliseconds,upper:86_400_000),
+          fields[key+"-ms"] == Int(ms.rounded()) else { return }
+    let ns = Int64((ms * 1_000_000).rounded())
+    // At a sub-ns distance from 0.5 ms both fields must round from the same ns.
+    fields[key+"-ms"] = Int(durationMilliseconds(ns))
+    keepDuration(key,nanoseconds:ns,in:&fields)
+  }
+
+  private static func keepDuration(_ key:String, nanoseconds ns:Int64, in fields: inout [String:Int]) {
+    guard ns >= 0, let rounded = fields[key+"-ms"], durationMilliseconds(ns) == Int64(rounded) else { return }
+    let remainder = Int(ns % 1_000_000)
+    fields[key+"-nanos"] = remainder > 0 ? remainder : nil
+  }
+
   func apply(to counts: inout Counts, native row:ObjectMap = [:]) {
     var fields = counts.telemetry ?? [:]
     if kind == .failed || kind == .oom { fields["finish-code"] = 5 }
-    if let firstMS { fields["ttft-ms"] = firstMS }
+    if let firstMS {
+      fields["ttft-ms"] = firstMS
+      fields["ttft-nanos"] = nil
+    }
     if let queueMS { fields["queue-ms"] = queueMS }
     // vLLM measures the span between the first and last generated tokens.
     // There are N-1 intervals in that span, not N. No interval for N <= 1.
@@ -111,31 +131,35 @@ struct LabEvidence: Codable, Equatable {
     // Partial token usage is still chargeable. Failed or multi-stream work
     // cannot supply a successful request's normalized throughput.
     if kind != .request || multipleStreams == true {
-      for key in ["eval-ms","eval-nanos","decode-count","prefill-ms","prefill-nanos","prefill-count","reported-tps","ttft-ms"] {
+      for key in ["eval-ms","eval-nanos","decode-count","prefill-ms","prefill-nanos","prefill-count","reported-tps","ttft-ms","ttft-nanos"] {
         fields[key] = nil
       }
     } else {
-      // Retain sub-ms precision only for phases accepted by the native
-      // counter reconciliation above. Older records remain whole ms.
-      func keep(_ key:String, _ ns:Int64) {
-        guard ns > 0, let rounded = fields[key+"-ms"], durationMilliseconds(ns) == Int64(rounded) else { return }
-        let remainder = Int(ns % 1_000_000)
-        if remainder > 0 { fields[key+"-nanos"] = remainder }
-      }
-      func milliseconds(_ key:String, _ value:Any?) {
-        if let ms = Self.numeric(value,upper:86_400_000) {
-          keep(key,Int64((ms*1_000_000).rounded()))
-        }
-      }
+      let metrics = runtime == "vllm" ? row["metrics"] as? ObjectMap : nil
+      let queue = Self.numeric(metrics?["queue_time_ms"],upper:86_400_000)
+        ?? Self.numeric((row["agentmeter"] as? ObjectMap)?["queue_ms"],upper:86_400_000)
+      Self.keepDuration("queue",milliseconds:queue,in:&fields)
       if runtime == "ollama" {
-        for (key,field) in [("eval","eval_duration"),("prefill","prompt_eval_duration")] {
-          if let n = row[field] as? NSNumber, !isBoolean(n), let ns = row[field] as? Int { keep(key,Int64(ns)) }
+        for (key,field) in [("eval","eval_duration"),("prefill","prompt_eval_duration"),
+                            ("load","load_duration"),("total","total_duration")] {
+          if let n = row[field] as? NSNumber, !isBoolean(n), let ns = row[field] as? Int {
+            Self.keepDuration(key,nanoseconds:Int64(ns),in:&fields)
+          }
+        }
+      } else if runtime == "lmstudio", let stats = row["stats"] as? ObjectMap,
+                row["model_instance_id"] is String || LabResponse.lmStudioLegacy(row) {
+        let first = row["model_instance_id"] is String ? "time_to_first_token_seconds" : "time_to_first_token"
+        for (key,field) in [("ttft",first),("load","model_load_time_seconds")] {
+          if let seconds = Self.numeric(stats[field],upper:86_400) {
+            Self.keepDuration(key,milliseconds:seconds * 1_000,in:&fields)
+          }
         }
       } else if runtime == "llama.cpp", let timings = row["timings"] as? ObjectMap {
-        milliseconds("eval",timings["predicted_ms"])
-        milliseconds("prefill",timings["prompt_ms"])
-      } else if runtime == "vllm", let metrics = row["metrics"] as? ObjectMap {
-        milliseconds("eval",metrics["generation_time_ms"])
+        Self.keepDuration("eval",milliseconds:timings["predicted_ms"],in:&fields)
+        Self.keepDuration("prefill",milliseconds:timings["prompt_ms"],in:&fields)
+      } else if let metrics {
+        Self.keepDuration("eval",milliseconds:metrics["generation_time_ms"],in:&fields)
+        Self.keepDuration("ttft",milliseconds:metrics["time_to_first_token_ms"],in:&fields)
       }
     }
     counts.telemetry = fields.isEmpty ? nil : fields

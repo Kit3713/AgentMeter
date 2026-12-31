@@ -375,8 +375,11 @@ extension FleetInspection {
     let averagingMilliseconds:Int?
     let sensorFraction:Double?
     let sensorSeconds:Double?
+    let taskCPUW:Double?
+    let taskCPUWh:Double?
 
-    private static let allowed:Set<String> = ["systemSensor","averagingMilliseconds","sensorFraction","sensorSeconds"]
+    private static let allowed:Set<String> = ["systemSensor","averagingMilliseconds","sensorFraction","sensorSeconds",
+                                              "taskCPUW","taskCPUWh"]
     private struct Key:CodingKey {
       let stringValue:String
       init(stringValue:String) { self.stringValue = stringValue }
@@ -396,8 +399,16 @@ extension FleetInspection {
       averagingMilliseconds = try field("averagingMilliseconds")
       sensorFraction = try field("sensorFraction")
       sensorSeconds = try field("sensorSeconds")
+      taskCPUW = try field("taskCPUW")
+      taskCPUWh = try field("taskCPUWh")
+      if let w = taskCPUW {
+        guard w.isFinite,w > 0,taskCPUWh == nil,sensorSeconds == nil else { throw FleetTools.corrupt }
+      }
+      if let wh = taskCPUWh {
+        guard wh.isFinite,wh > 0,taskCPUW == nil,sensorFraction == nil,averagingMilliseconds == nil else { throw FleetTools.corrupt }
+      }
       if let ms = averagingMilliseconds {
-        guard (1...86_400_000).contains(ms), systemSensor == .linuxACPI || systemSensor == .windowsPMI else {
+        guard (1...95_000).contains(ms), systemSensor == .linuxACPI || systemSensor == .windowsPMI else {
           throw FleetTools.corrupt
         }
       }
@@ -417,8 +428,11 @@ extension FleetInspection {
       }
     }
     func matches(_ query:FleetToolQuery,platform:String) -> Bool {
-      guard let key = Self.slot(query), (key == "powerEnergy") == (sensorSeconds != nil) else { return false }
-      return systemSensor?.matches(platform:platform) ?? (sensorFraction != nil || sensorSeconds != nil)
+      guard let key = Self.slot(query),
+            (key == "powerEnergy") == (sensorSeconds != nil || taskCPUWh != nil),
+            (taskCPUW == nil && taskCPUWh == nil) || platform == "macOS" else { return false }
+      return systemSensor?.matches(platform:platform) ??
+        (sensorFraction != nil || sensorSeconds != nil || taskCPUW != nil || taskCPUWh != nil)
     }
 
     /// Called after the reporter's normal allowlist and numeric validation.
@@ -455,8 +469,8 @@ extension FleetInspection {
       } else {
         guard let from = report["from"] as? Int, let until = report["until"] as? Int,
               let energy = PowerEnergy.checked(measurement,from:from,until:until),
-              let seconds = evidence.sensorSeconds, seconds <= energy.seconds+0.000001,
-              evidence.systemSensor == nil || (energy.sources == [.device] && abs(seconds-energy.seconds) <= 0.000001)
+              evidence.sensorSeconds.map({ $0 <= energy.seconds+0.000001 }) ?? (evidence.taskCPUWh != nil),
+              evidence.systemSensor == nil || (energy.sources == [.device] && abs((evidence.sensorSeconds ?? -1)-energy.seconds) <= 0.000001)
         else { throw FleetTools.corrupt }
         report[key] = energy.json
       }

@@ -103,9 +103,28 @@ enum FleetTimeline {
       WHERE excluded.observed>hosts.observed
     """
 
+  /// The original v1 key belongs to the platform that first occupied it.
+  /// Another OS reusing the alias gets its own minute series. Keep that
+  /// choice even after the original platform ages out of retention.
+  private static func storageKey(_ db:IndexDatabase, key:String, platform:String) throws -> String {
+    guard key.hasPrefix("legacy:") else { return key }
+    let scoped = key + "@" + platform
+    let query = try db.prepare("SELECT key,platform FROM hosts WHERE key IN (?1,?2)")
+    defer { sqlite3_finalize(query) }
+    try db.check(db.bind(query, 1, key))
+    try db.check(db.bind(query, 2, scoped))
+    var result = key
+    try db.rows(query) { row in
+      if db.string(row,0) == scoped || db.string(row,1) != platform { result = scoped }
+    }
+    return result
+  }
+
+  @discardableResult
   static func saveHost(_ db:IndexDatabase, _ statement:OpaquePointer,
-                       report:MachineReport, route:String) throws {
-    try db.check(db.bind(statement, 1, report.historyKey))
+                       report:MachineReport, route:String) throws -> String {
+    let key = try storageKey(db,key:report.historyKey,platform:report.platform)
+    try db.check(db.bind(statement, 1, key))
     try db.check(db.bind(statement, 2, report.id))
     try db.check(db.bind(statement, 3, report.platform))
     try db.check(db.bind(statement, 4, report.agentMeterVersion ?? ""))
@@ -113,6 +132,7 @@ enum FleetTimeline {
     try db.check(db.bind(statement, 6, report.partial ? 1 : 0))
     try db.check(db.bind(statement, 7, route))
     try db.step(statement)
+    return key
   }
 
   /// A watcher calls this after validation. A repeat observation schedules no
@@ -128,10 +148,13 @@ enum FleetTimeline {
       defer { sqlite3_finalize(record) }
       for report in reports {
         let route = inventory.connections[report.id.lowercased()] ?? "folder"
-        try saveHost(db,record,report:report,route:route)
+        let key = try saveHost(db,record,report:report,route:route)
         var points = report.history ?? []
-        if points.last?.first != report.timestamp { points.append(report.point) }
-        try savePoints(db, key: report.historyKey, points: points, now: now)
+        // The full observation also wins a tie during an inventory read.
+        // Apply the same choice when only the retained history remains.
+        if points.last?.first == report.timestamp { points.removeLast() }
+        points.append(report.point)
+        try savePoints(db, key: key, points: points, now: now)
       }
       try expire(db, now: now)
     }
@@ -212,10 +235,13 @@ enum FleetTimeline {
                          route: p.hub == true ? "hub" : "ssh")
     }
     // Fill in previously seen hosts, including sleeping folder reporters.
-    try db?.rows("SELECT key,alias,platform,version,observed,partial,via FROM hosts WHERE observed>=\(oldest) ORDER BY observed DESC,key LIMIT 128") { st in
-      guard let db, hosts.count < 64 else { return }
-      let key = db.string(st, 0), id = db.string(st, 1), alias = id.lowercased()
-      guard MachineReport.validName(id), FleetID.valid(key) || key == "legacy:" + alias,
+    try db?.rows("SELECT key,alias,platform,version,observed,partial,via FROM hosts WHERE observed>=\(oldest) ORDER BY observed DESC,key LIMIT 256") { st in
+      guard let db else { return }
+      let stored = db.string(st, 0), id = db.string(st, 1), alias = id.lowercased(), platform = db.string(st, 2)
+      let key = FleetID.valid(stored) ? stored : "legacy:" + alias
+      guard hosts.count < 64 || hosts[alias] != nil,
+            MachineReport.validName(id), ["macOS","Linux","Windows"].contains(platform),
+            stored == key || stored == "legacy:" + alias + "@" + platform,
             policy?.devices.values.contains(where: { $0.machineID == key && $0.revoked }) != true,
             policy?.machineID != key else { return }
       if let host = hosts[alias] {
@@ -230,7 +256,7 @@ enum FleetTimeline {
         }
       } else if !keys.insert(key).inserted { return }
       let version = db.string(st, 3)
-      hosts[alias] = Host(id: id, machineID: FleetID.valid(key) ? key : nil, platform: db.string(st, 2),
+      hosts[alias] = Host(id: id, machineID: FleetID.valid(key) ? key : nil, platform: platform,
                           latestObserved: db.int(st, 4), partial: db.int(st, 5) != 0,
                           version: version.isEmpty ? nil : version, route: db.string(st, 6))
     }
@@ -245,8 +271,9 @@ enum FleetTimeline {
       guard var host = hosts[alias] else { return nil }
       if host.state == "revoked" { return host }
       var byMinute = [Int: [Int]]()
-      if let db, let select {
-        try db.check(db.bind(select, 1, host.key))
+      if let db, let select, host.machineID != nil || host.platform != nil {
+        let key = try storageKey(db,key:host.key,platform:host.platform ?? "")
+        try db.check(db.bind(select, 1, key))
         try db.check(db.bind(select, 2, start / 60 * 60))
         try db.check(db.bind(select, 3, end))
         try db.check(db.bind(select, 4, start))
@@ -262,7 +289,7 @@ enum FleetTimeline {
       }
       host.truncated = byMinute.count > perHost
       host.partial = host.partial || host.truncated
-      host.history = byMinute.keys.sorted().suffix(perHost).compactMap { byMinute[$0] }
+      host.history = byMinute.keys.sorted().suffix(perHost).compactMap { byMinute[$0].map(MachineReport.measuredPoint) }
       let last = host.latestObserved
       let live = !replay && end > now
       host.timestamp = last.flatMap { $0 < end || (live && $0 <= now + 10) ? $0 : nil }

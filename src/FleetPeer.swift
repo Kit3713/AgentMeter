@@ -177,6 +177,12 @@ struct FleetReading: Codable {
   // key in that numeric dictionary and ignore optional sibling properties.
   var cacheKnown:Int?, records:Int?
   var pace:QuotaPace?
+  var withMeasuredCPU: Self {
+    guard let cpu = values["cpuPct"], MachineReport.cpu(cpu) == nil else { return self }
+    var result = self
+    result.values.removeValue(forKey:"cpuPct")
+    return result
+  }
 
   /// Match evidence to this exact window. Historical records may outlive the
   /// rate, so validate on receipt and check freshness again when displaying.
@@ -658,13 +664,17 @@ enum FleetHub {
       guard groups.contains(group),let limit=Int(opts["--limit"] ?? "10"),(1...100).contains(limit) else { throw EngineFailure(guide) }
       let inventory=MachineReport.combined(folder, now:now)
       let requestedID = host.flatMap { inventory.directAliases[$0.lowercased()] }
-      let reports=inventory.items.filter {
-        host == nil || $0.id.lowercased() == host?.lowercased() ||
-          (requestedID != nil && requestedID == $0.machineID)
+      func included(_ name:String) -> Bool {
+        group != "hosts" || filter.isEmpty || name.localizedCaseInsensitiveContains(filter)
+      }
+      let reports=inventory.items.filter { report in
+        guard included(report.id) else { return false }
+        if let requestedID { return report.machineID == requestedID }
+        return host == nil || report.id.lowercased() == host?.lowercased()
       }
       let total=FleetSummary(reports,now:now)
       var out:[String:Any]=["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts,
-        "missing":peers.filter{p in (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !reports.contains {
+        "missing":peers.filter{p in included(p.id) && (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !inventory.items.contains {
           $0.id.lowercased() == p.id || ($0.machineID != nil && $0.machineID == inventory.directAliases[p.id])
         })}.map(\.id)]
       if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
@@ -677,6 +687,12 @@ enum FleetHub {
         out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD
         out["aiCPUPercent"]=total.aiCPUPercent; out["memoryBytes"]=total.memoryBytes
         out["cached"]=total.cached; out["cacheKnown"]=total.cacheKnown; out["records"]=total.records
+        out["jobs"]=total.jobs
+        out["reporting"]=total.reporting
+        out["reportingCores"]=total.reportingCores
+        out["writeBps"]=total.writeBps
+        out["processStorageBps"]=total.processStorageBps
+        out["windowsTransferBps"]=total.windowsTransferBps
       }
       var rows=[(Double,[String:Any])]()
       let detailed=opts["--details"] != nil
@@ -684,7 +700,11 @@ enum FleetHub {
         func append(_ fields:[String:Any],_ score:Double) {
           var row=fields
           row["connection"]=inventory.connections[r.id.lowercased()]
-          row["host"]=r.id; row["ageSeconds"]=max(0,now-r.timestamp)
+          row["host"]=r.id
+          row["ageSeconds"]=max(0,now-(fields["timestamp"] as? Int ?? r.timestamp))
+          if fields["writeBps"] != nil || fields["readBps"] != nil {
+            row["writeBasis"] = r.platform == "Windows" ? "process transfers" : "process storage"
+          }
           let label=[r.id,fields["account"] as? String,fields["tool"] as? String,fields["model"] as? String,fields["metric"] as? String,fields["state"] as? String].compactMap{$0}.joined(separator:" ")
           if filter.isEmpty || label.localizedCaseInsensitiveContains(filter) { rows.append((score,row)) }
         }
@@ -694,7 +714,8 @@ enum FleetHub {
           if r.routePaused { fields["paused"] = true }
           fields["machineID"] = r.machineID
           fields["agentMeterVersion"] = r.agentMeterVersion
-          fields["aiCPUPercent"]=r.aiCPUPercent; fields["memoryBytes"]=r.aiMemoryBytes
+          fields["aiCPUPercent"]=MachineReport.cpu(r.aiCPUPercent); fields["memoryBytes"]=r.aiMemoryBytes
+          fields["jobs"]=r.jobs
           fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
           if r.tools != nil || r.tokens != nil {
             let usage = r.observedSummary
@@ -706,9 +727,10 @@ enum FleetHub {
           fields["readBps"]=r.readBytesPerSecond; fields["writeBps"]=r.writeBytesPerSecond
           fields["diskReadBps"]=r.diskReadBytesPerSecond; fields["diskWriteBps"]=r.diskWriteBytesPerSecond
           fields["directWriteBps"]=r.directWriteBytesPerSecond; fields["childWriteBps"]=r.childWriteBytesPerSecond
-          append(fields,r.aiCPUPercent ?? -1)
+          append(fields,MachineReport.cpu(r.aiCPUPercent) ?? -1)
         case "providers":
-          for t in r.tools ?? [] {
+          for tool in r.tools ?? [] {
+            let t = tool.withMeasuredCPU
             var fields:[String:Any]=["tool":t.id,"total":t.total,"agents":t.agents]
             fields["cached"]=t.cached; fields["cacheKnown"]=t.cacheKnown; fields["records"]=t.records
             fields["cpuPct"]=t.cpuPercent; fields["estimatedUSD"]=t.estimatedUSD
@@ -730,7 +752,8 @@ enum FleetHub {
             append(fields,Double(finding.rank))
           }
         case "history":
-          for point in r.history ?? [] {
+          for raw in r.history ?? [] {
+            let point = MachineReport.measuredPoint(raw)
             var f:[String:Any]=["timestamp":point[0]]
             if point[1]>=0 { f["cpuPct"]=Double(point[1])/10 }
             if point[2]>=0 { f["memoryBytes"]=point[2] }
@@ -748,7 +771,7 @@ enum FleetHub {
           }
           for row in r.readings?[group] ?? [] {
             if group=="quotas" && !row.current(now) { continue }
-            let v=row.values
+            let v=row.withMeasuredCPU.values
             var fields:[String:Any]=["tool":row.tool]
             fields["model"]=row.model
             fields["account"]=row.account

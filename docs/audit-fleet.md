@@ -130,3 +130,93 @@ The [Fleet power and routing tests](../Tests/Portable/FleetPowerSourceTests.swif
 boundaries without a live connection. These checks cover arithmetic,
 compatibility and permission handling. Physical sensor availability and
 accuracy still depend on the reporting hardware and operating system.
+
+## Second pass on selection, units and calculation error
+
+The [calculation tests](../Tests/Portable/FleetMeasurementTests.swift)
+use fixed Unix timestamps and synthetic reports. The same inputs went
+through the first-pass engine and the revised engine. Errors below are
+the displayed result minus the independently calculated result. They
+describe these examples and do not estimate hardware accuracy.
+
+| Test | First result | Correct calculation | Remaining error in the fixture |
+|---|---|---|---|
+| Select `beta` with `fleet --by hosts --filter beta` | One matching row but two live hosts, 45 tokens and 77.5% CPU | One live host, 5 tokens and 100% CPU. The previous total included 40 unrelated tokens, an 800% overcount, and understated CPU by 22.5 percentage points. | 0 tokens and 0 percentage points |
+| Four cores at 10% plus a 64-core legacy host reporting 101% | 95.6471% AI CPU | The compact history already excluded the impossible host share. Excluding it from the numerator and denominator gives 10% on four reporting cores. The prior error was +85.6471 percentage points. | 0 percentage points |
+| Capture at second 1,800,000,000 with a point at 1,799,999,400 | Age 0 s | The point is 600 s old. The timestamp of its enclosing report had understated the age by 600 s. | 0 s |
+| The same legacy name moves from Windows at 1,000 B/s to Linux at 10 B/s | Averaging the two saved Windows and Linux points would yield 505 B/s | Linux has only one applicable point, at 10 B/s. Mixing in the Windows transfer rate would add 495 B/s, or 4,950%. | 0 B/s for the selected platform |
+| Seven reported shell jobs and an empty tool list | 0 jobs | Seven jobs were measured independently of the tool list. | 0 jobs |
+| One resource-only host | Zero tokens and approximately zero agents in the summary | These counts are unknown. The summary displays a dash. An explicit empty tool list reports zero. | No fabricated measurement |
+| One $0.15 priced response plus 12 legacy tokens without a response count | $0.15 shown as complete | $0.15 covers only the priced record. The response count for the legacy tokens is unknown. | No claim of complete price coverage |
+
+Selection applies before totals and pagination. Selecting both machines
+with `--limit 1` keeps the full 45-token total even though only one row
+fits. For the unfiltered example, 40% of one core across four cores gives
+10% of that host. Another 1,200% of one core across 12 cores gives 100%
+of its host. The combined percentage is
+`(10 × 4 + 100 × 12) / 16 = 77.5%`. A resource-only host with no CPU
+counter, an expired report, a future report above the allowed lead, or
+a duplicate installation cannot increase the CPU denominator.
+
+### How to read the reported counts
+
+The [summary](../src/Machines.swift) retains its existing numeric subtotals.
+Check the corresponding host count in `reporting` for `tokens`,
+`estimatedAgents`, `jobs`, `records`, `estimatedUSD`, `cpuPercent`,
+`memoryBytes`, `writeBps` and `runtimeCPUPercent`. A count of zero means
+no contributing host in the current summary. Older summaries can omit
+these counts altogether. `reportingCores` is the actual CPU weight.
+`reporting.incompletePricing` counts hosts with incomplete price coverage.
+The price subtotal is marked with an asterisk when coverage is incomplete.
+These fields are computed by the reader. They add no reporter fields or
+permissions.
+
+The [minute projection](../src/Engine/FleetTimeline.swift) uses the
+newest observation in each UTC minute. The full observation takes
+precedence over a conflicting embedded point at that same timestamp.
+If the latest observation lacks CPU, an earlier 90% sample cannot fill
+the gap. A later measured zero remains zero. An invalid CPU value leaves
+other fields intact. The [history command](../src/FleetPeer.swift)
+computes age from the individual point. Clock lead within the existing
+allowance still displays age zero.
+
+### Precision and mixed operating systems
+
+Live CPU uses the reported percentage. A compact history point stores the
+nearest tenth of a percentage point. On a valid value, this contributes
+at most 0.05 percentage points of rounding error. A weighted mean of such
+values has the same bound when all other inputs and weights are fixed.
+The tests check the bound across 32 cases.
+
+Version 1 publishes an integer number of bytes per second for each known
+process group. Each nonnegative rate is rounded downward independently.
+For a sum `S` from `n` reporting hosts, the sum before that rounding is
+in `[S, S + n)` B/s. For example, 5 B over 2 s and 15 B over 2 s give
+2 and 7 B/s after rounding. The combined 9 B/s differs from 10 B/s by
+−1 B/s, or −10% for this deliberately small example. The discarded
+fractions are absent from the report, so the controller cannot recover
+them. No guessed correction is added.
+
+In that example the first rate comes from macOS storage accounting and
+the second from Windows process transfers. The controller reports
+`processStorageBps = 2` and `windowsTransferBps = 7` with one contributing
+host each. `writeBps = 9` retains the combined outbound process rate.
+Windows can count network and device traffic. This sum cannot estimate
+disk writes or SSD wear. Likewise, the 50 + 150 = 200 bytes of process
+memory combine platform-specific memory accounting. Consult each host’s
+memory basis before interpreting that subtotal.
+
+Older reports can lack installation IDs. When the same name appears on
+a different operating system, the controller keeps separate minute
+series for the two platforms. The selected report supplies the platform.
+If no report is cached, the latest saved observation supplies it. The
+original archive key, controller selection and version 1 schema remain
+usable. Switching back to Windows retrieves the original Windows point
+and a new 30 B/s point. The Linux series retains its 10 B/s and measured
+zero. These checks cover both an incoming report before storage and a
+subsequent archive-only read.
+
+An old archive has one platform label per host entry. Any readings
+already mixed under that label before this fix cannot be distinguished
+retroactively. The controller leaves those records intact. Reusing a
+legacy name on the same OS remains ambiguous without an installation ID.

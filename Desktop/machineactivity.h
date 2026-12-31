@@ -89,7 +89,7 @@ class MachineActivityChart final : public QWidget {
             return;
         }
         const auto desired=qBound(0.,(x-12.)/qMax(1.,width()-24.),1.);
-        select(buckets.nearest(int(points.size()),desired,[this](int i){return points[i].at;},bars));
+        select(Performance::sampleAt(points,desired,qMax(1,width()-24),buckets,bars,12.,.66));
     }
     void mousePressEvent(QMouseEvent *e) override {
         if (e->button()==Qt::LeftButton) {

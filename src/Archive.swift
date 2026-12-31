@@ -261,7 +261,7 @@ final class Archive: IndexDatabase {
         defer { sqlite3_finalize(load) }
         for l in samples where l.t >= floor {
           try check(bind(load, 1, l.t))
-          try check(bind(load, 2, String(decoding: try encoder.encode(l), as: UTF8.self)))
+          try check(bind(load, 2, String(decoding: try encoder.encode(l.archiveRow), as: UTF8.self)))
           try step(load)
           recorded = true
         }
@@ -739,13 +739,21 @@ final class Archive: IndexDatabase {
     guard (0...253_402_300_799).contains(now), from >= 0, from <= now, (1...6).contains(boundaries.count) else { throw Failure.database }
     let edges = Set(boundaries.filter { $0 > from && $0 <= now } + [from, now + 1]).sorted()
     let long = "(fresh + cached > \(threshold))"
+    // Telemetry is a compact, flat [String:Int] encoded in save(). Match
+    // only the complete integer marker, in any key order, on the same
+    // source and response ID. Avoid a JSON extension dependency on older
+    // SQLite installations. Legacy feeds without the marker remain eligible.
+    let location = hasTelemetry ? """
+      AND NOT EXISTS (SELECT 1 FROM telemetry WHERE telemetry.src=events.src AND telemetry.eid=events.eid
+        AND telemetry.data GLOB '*"remote-execution":1[,}]*')
+      """ : ""
     let ranges = zip(edges, edges.dropFirst()).map { start, end in
       """
       SELECT MIN(t), COUNT(*), SUM(fresh), SUM(cached), SUM(output),
              SUM(CASE WHEN \(long) THEN fresh ELSE 0 END),
              SUM(CASE WHEN \(long) THEN cached ELSE 0 END),
              SUM(CASE WHEN \(long) THEN output ELSE 0 END), SUM(\(long))
-      FROM events WHERE src IN (\(list)) AND t>=\(start) AND t<\(end)
+      FROM events WHERE src IN (\(list)) AND t>=\(start) AND t<\(end) \(location)
       """
     }
     try rows(ranges.joined(separator:" UNION ALL ")) { s in

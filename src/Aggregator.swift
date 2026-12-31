@@ -274,7 +274,7 @@ extension Aggregator {
     var tokensKnown = false, agentCountKnown = false
     for r in reports {
       var machine:[String:Any]=["name":r.id,"seen":r.timestamp]
-      machine["cpu"]=r.aiCPUPercent; machine["mem"]=r.aiMemoryBytes
+      machine["cpu"]=MachineReport.cpu(r.aiCPUPercent); machine["mem"]=r.aiMemoryBytes
       if r.fresh(now) {
         let summary=FleetSummary([r],now:now)
         if r.tokens != nil || r.tools != nil {

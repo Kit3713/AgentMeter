@@ -458,6 +458,18 @@ extension MachineDashboardPanels {
     precondition(pixel(overlay,186,100).redComponent > 0.5 && pixel(overlay,496,100).redComponent < 0.2)
     precondition(pixel(overlay,180,100).greenComponent > 0.1 && pixel(overlay,193,100).greenComponent > 0.1)
     precondition(pixel(overlay,174,100).greenComponent < 0.1 && pixel(overlay,198,100).greenComponent < 0.1)
+    // Three readings occupy the first display column. Its high is 100
+    // but the outgoing segment must start at the final reading, 8.
+    let crowded = PlotSeries([(0,0),(1,100),(2,8),(3000,8)],bars:false,percent:false,
+                             bucket:PlotBucket(["bucketOrigin":0,"bucketSeconds":3600]))
+    let reduced = render(PlotSurface(series:crowded,color:.green),width:315)
+    let stroke = (0..<reduced.pixelsHigh).filter { y in
+      let c = pixel(reduced,315,y)
+      return c.greenComponent > 0.45 && c.greenComponent > c.redComponent*1.2
+    }
+    // At 2×, 5 px margins and a 210 px plot put 8% at 198.2 px
+    // from the top. NSBitmapImageRep can also expose a bottom origin.
+    precondition(!stroke.isEmpty && stroke.allSatisfy { abs($0-198)<5 || abs($0-22)<5 })
     let bars = PerformanceTrace(samples:points,color:palette[0],paired:true,bars:true)
     for i in points.indices {
       let center = bars.axis.fraction(i), half = bars.axis.width(i)/2
@@ -477,6 +489,9 @@ extension MachineDashboardPanels {
     precondition(missed.nearest(0) == 0 && missed.nearest(1) == 1)
     let sparseBars = PlotTimeAxis([76,137],bars:true,bucket:buckets) { $0 }
     precondition(sparseBars.nearest(0.5) == nil)
+    // The first bar is centered one second before its bucket ends.
+    precondition(sparseBars.nearest(sparseBars.fraction(0)+0.4*sparseBars.width(0)) == 0)
+    precondition(sparseBars.nearest(sparseBars.fraction(1)-0.38*sparseBars.width(1),barFill:0.78) == 1)
     precondition(ChartGeometry.height(nil,peak:10,extent:50) == nil)
     precondition(ChartGeometry.height(-1,peak:10,extent:50) == nil)
     precondition(ChartGeometry.height(0,peak:0,extent:50) == 0)
@@ -517,7 +532,95 @@ extension MachineDashboardPanels {
     precondition(history.plot(period).map(\.1) == [-1,-1,-1])
     store.value = "Total"
     precondition(history.plot(period).map(\.1) == [12,0,12])
+    verifyChartCounterexamples(history,period.overall)
     print("PASS • Mac elapsed labels, occupied buckets, optional metrics, fractional lab values and rates")
+  }
+
+  @MainActor static func verifyChartCounterexamples(_ history:HistoryView,_ usage:Report.Values) {
+    // Exact left edges, including 140/200 of 90 intervals, belong to
+    // the later interval. Test only positions integral in logical pixels.
+    var checked = 0
+    for count in [7,24,30,48,60,90] {
+      for width in 200..<1600 {
+        for i in 1..<count where (i*width)%count == 0 {
+          precondition(ChartGeometry.slot(CGFloat(i*width/count),width:CGFloat(width),count:count) == i)
+          checked += 1
+        }
+      }
+    }
+    precondition(checked == 30_516)
+    let hour = MachineHourCell.slot(CGPoint(x:185,y:50),size:CGSize(width:280,height:160))
+    precondition(hour == 38)
+    precondition(MachineHourCell.missing(38,days:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]) ==
+                 "Tue 14:00  ·  No reading on this page")
+    for (name,duration) in [("Asia/Kathmandu",3600),("Australia/Lord_Howe",1800)] {
+      var cal = Calendar(identifier:.gregorian)
+      cal.timeZone = TimeZone(identifier:name)!
+      let day = stamp(cal.date(from:DateComponents(year:2026,month:10,day:4))!)
+      let next = midnight(day,1,using:cal)
+      let interval = ChartGeometry.usageInterval(next-1,step:3600,daily:false,using:cal)
+      precondition(interval.lowerBound == next-duration && interval.upperBound == next)
+      var p = Period(window:day..<(next+3600))
+      p.hours = [interval.lowerBound:usage,next:usage]
+      precondition(history.plot(p,using:cal).map(\.0) == [interval.lowerBound,next])
+    }
+    var samples = Array(powerLoads(1_800_000_000).suffix(3))
+    samples[0].read = 1
+    samples[0].seconds = 10
+    samples[1].read = nil
+    samples[2].read = 0
+    let system = SystemView(store:history.store,d:History().snapshot(),disk:true)
+    let data = system.series(samples,\.read)
+    precondition(data.map(\.1) == [0.1,-1,0])
+    let trace = PlotSeries(data,bars:false,percent:false,bucket:PlotBucket.minute)
+    precondition(!trace.connected(0,1) && !trace.connected(1,2))
+    precondition(ChartGeometry.rateLabel(1,10) == LabFormat.number(0.1,suffix:" B"))
+    precondition(ChartGeometry.rate(8,nil) == nil && ChartGeometry.rate(8,0) == nil)
+    precondition(ChartGeometry.writeShares(samples) == nil)
+    samples[0].written = 60
+    samples[0].direct = 45
+    samples[0].children = 15
+    samples[0].other = 40
+    let parts = ChartGeometry.writeShares([samples[0]])!
+    precondition(parts.direct == 0.45 && parts.child == 0.15 && parts.other == 0.4)
+    precondition(ChartGeometry.writeShares(samples) == nil)
+    var partial = samples[0], evidence = StorageEvidence()
+    evidence.observed = 10
+    partial.storage = evidence
+    partial.seconds = 60
+    precondition(system.series([partial],\.written).first?.1 == 6)
+    precondition(ChartGeometry.writeShares([partial]) == nil)
+    let limits = [0.0,0.49,1,99,99.99,100]
+    precondition(limits.map { ChartGeometry.allowanceLabel($0) } == ["0%","<1%","1%","99%",">99%","100%"])
+    let panel:ObjectMap = ["points":[["time":100,"value":40,"linked":41,"text":"Synthetic label"]]]
+    let sanitized = PerformancePoint.readings(panel)
+    precondition(sanitized.count == 1 && sanitized[0].value == 40 && sanitized[0].linked == nil)
+    var maximum = 0.0, probes = 0
+    for origin in [0,17,1_800_000_017] {
+      for step in [60,61,300,720,5040,10080] {
+        let grid = PlotBucket(["bucketOrigin":origin,"bucketSeconds":step])
+        let points = (0..<120).compactMap { i -> Int? in
+          if i%7 == 3 { return nil }
+          return origin+step*i+(19*i+5)%step
+        }
+        for bars in [false,true] {
+          let axis = PlotTimeAxis(points,bars:bars,bucket:grid) { $0 }
+          for width in [100.0,219,288.5,341,578,932.5,1256,2880] {
+            for i in points.indices {
+              let ratio = axis.fraction(i)
+              let x = 5+(width-10)*ratio
+              let inverse = (x-5)/(width-10)
+              maximum = max(maximum,abs(axis.start+inverse*axis.span-Double(points[i])))
+              precondition(axis.nearest(inverse) == i)
+              if bars,i>0 { precondition(axis.fraction(i-1)+axis.width(i-1)/2 <= ratio-axis.width(i)/2+1e-9) }
+              probes += 1
+            }
+          }
+        }
+      }
+    }
+    precondition(probes == 29_664 && maximum < 1e-6)
+    print("PASS • \(checked) exact slot boundaries and \(probes) time round trips, maximum error \(maximum) s")
   }
 
   @MainActor static func verifyPowerLabels(live:ObjectMap,period:ObjectMap,gap:ObjectMap) {

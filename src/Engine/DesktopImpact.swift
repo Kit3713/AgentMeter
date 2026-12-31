@@ -64,12 +64,16 @@ extension Impact {
       guard let pid = count(m["pid"]), pid > 0, let name = m["name"] as? String,
             let provider = m["provider"] as? String, !provider.isEmpty else { return nil }
       let child = m["child"] as? Bool == true
+      var energy:Int?
+      #if os(macOS)
+      if seconds > 0, let value = count(m["taskEnergyNJ"]), Double(value) <= 1e12*seconds { energy = value }
+      #endif
       let ancestor = count(m["parentAI"]) ?? 0
       return ImpactRow(born:(m["born"] as? String).flatMap(UInt64.init), launchedBy:m["launchedBy"] as? String,
         parentAI:ancestor > 0 ? ancestor : nil, gpuMsPerSecond:paired(m["gpuMsPerSecond"]), id:pid, parent:count(m["parent"]) ?? ancestor,
         root:child ? ancestor : pid, name:name, provider:provider, child:child, cpu:cpu(m),
         memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]),
-        taskIOPartial:m["taskIOPartial"] as? Bool)
+        taskIOPartial:m["taskIOPartial"] as? Bool, taskEnergyNJ:energy)
     }
     // An unreadable detail row still counts toward the adapter's inventory.
     // Otherwise its absence could be mistaken for a verified exit.

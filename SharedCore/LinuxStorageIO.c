@@ -48,16 +48,17 @@ AMLinuxIOResult am_linux_io_delta(const AMLinuxIOCounter *before, int32_t before
         const AMLinuxIOCounter *b = after + i;
         while (prior < beforeCount && before[prior].id < b->id) prior++;
         int64_t written = b->written, read = b->read;
-        if (prior < beforeCount && before[prior].id == b->id) {
+        if (prior < beforeCount && before[prior].id == b->id &&
+            before[prior].generation == b->generation) {
             const AMLinuxIOCounter *a = before + prior;
-            if (a->generation != b->generation || a->inode != b->inode ||
-                b->written < a->written || b->read < a->read) continue;
+            if (a->inode != b->inode || b->written < a->written || b->read < a->read) continue;
             written -= a->written;
             read -= a->read;
             paired++;
         } else {
             // Linux zeroes task I/O at creation. A strictly later tick proves
-            // the thread began after the last capture, even with tick rounding.
+            // the thread began after the last capture, even if its numeric
+            // TID was previously occupied. Never subtract the old lifetime.
             if (!timed || b->generation <= before->capturedTicks) continue;
         }
         if (written > INT64_MAX-r.written || read > INT64_MAX-r.read) return missing();

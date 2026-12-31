@@ -53,12 +53,12 @@ struct IncidentResources {
     if let available = bytes(load.availableMemory), load.physical > 0, available <= Double(load.physical) {
       values[.available] = available * 100 / Double(load.physical)
     }
-    values[.writes] = bytes(load.written).map { $0 / load.seconds }
-    values[.children] = bytes(load.children).map { $0 / load.seconds }
+    values[.writes] = load.storageRate(\.written)
+    values[.children] = load.storageRate(\.children)
     values[.monitorCPU] = cpu(load.monitorCPU)
     if values[.monitorCPU] != nil { values[.monitorCores] = load.monitorCPU.map { $0 / 100 } }
     values[.monitorMemory] = bytes(load.monitorMemory)
-    values[.monitorWrites] = bytes(load.monitorWrites).map { $0 / load.seconds }
+    values[.monitorWrites] = load.storageRate(\.monitorWrites)
     insert(load.t, values)
   }
 

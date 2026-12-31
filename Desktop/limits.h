@@ -16,6 +16,28 @@ inline QString key(int provider, int minutes) {
     return (provider >= 4 ? Accounts::all().at(provider).key : QString::number(provider))
         + "/" + QString::number(minutes);
 }
+// The display snapshot already contains the eligible windows. Keep its
+// numeric percentage until the gauge and its label are drawn separately.
+struct Balance {
+    double left=-1;
+    int minutes=0;
+};
+inline Balance tightest(const QJsonObject &windows,int provider) {
+    Balance result;
+    if (provider<0) return result;
+    for (int minutes:{300,10080}) {
+        const auto row=windows.value(key(provider,minutes)).toObject();
+        const auto left=row.value("remainingPct").toDouble(-1);
+        if (left>=0 && left<=100 && (!result.minutes || left<result.left)) result={left,minutes};
+    }
+    return result;
+}
+inline QString gaugeNumber(double percent,int decimals=0) {
+    if (percent<0 || !qIsFinite(percent)) return QStringLiteral("—");
+    if (percent>0 && percent<1) return QStringLiteral("<1");
+    if (percent>99 && percent<100) return QStringLiteral(">99");
+    return QLocale().toString(percent,'f',decimals);
+}
 inline QJsonObject adapt(const QString &operation, const QJsonObject &payload = {}) {
     // The immutable account catalog lasts for the same lifetime as the reader.
     // Do not enumerate folders, prices or SQLite feeds to paint a window.

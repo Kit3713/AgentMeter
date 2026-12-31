@@ -112,13 +112,13 @@ private struct RuntimePanel: View {
   var body: some View {
     let l = impact.load
     let clients = impact.localClients("memory")
-    let cpu = samples.compactMap { s in s.share(s.runtimeCPU).map { (s.t,$0) } }
-    let ram = samples.compactMap { s in s.runtimeMemory.map { (s.t,Double($0)) } }
+    let cpu = ChartGeometry.timeline(samples) { $0.share($0.runtimeCPU) }
+    let ram = ChartGeometry.timeline(samples) { $0.runtimeMemory.map(Double.init) }
     MetricStrip {
       Stat("Runtime CPU",pct(l.share(l.runtimeCPU)),l.coreLabel(l.runtimeCPU) + " cores")
       Stat("Runtime RAM",bytes(l.runtimeMemory),"Process footprints",palette[3])
-      Stat("Reads / sec",bytes(perSecond(l.runtimeRead,l.seconds)),"All volumes",palette[0])
-      Stat("Writes / sec",bytes(perSecond(l.runtimeWritten,l.seconds)),"All volumes",palette[1])
+      Stat("Reads / sec",ChartGeometry.rateLabel(l.storageRate(\.runtimeRead)),"All volumes",palette[0])
+      Stat("Writes / sec",ChartGeometry.rateLabel(l.storageRate(\.runtimeWritten)),"All volumes",palette[1])
     }
     if let power = PowerPresentation.local(l,now:epoch()) {
       RuntimePowerSummary(power:power,host:"This Mac",sample:l.t,current:{
@@ -160,7 +160,7 @@ private struct RuntimePanel: View {
             Spacer()
             Text(pct(l.share(c.cpu)) + " CPU").frame(width:95,alignment:.trailing)
             Text(bytes(c.memory)).frame(width:94,alignment:.trailing)
-            Text(bytes(perSecond(c.written,l.seconds)) + "/s written").frame(width:150,alignment:.trailing)
+            Text(ChartGeometry.rateLabel(c.written,l.seconds) + "/s written").frame(width:150,alignment:.trailing)
             Image(systemName:"chevron.right").foregroundStyle(soft)
           }.lineLimit(1).monospacedDigit().padding(.vertical,5).contentShape(Rectangle())
         }.buttonStyle(.plain).help("Inspect processes for " + c.id)
@@ -256,7 +256,7 @@ private struct LocalTokens: View {
     let models = meter.models.keys.filter { key in keysForLocal.contains { key.hasPrefix($0) } }.sorted()
     VStack(alignment:.leading,spacing:10) {
       HStack {
-        Text("Reported local tokens · today").font(.headline)
+        Text("Local AI feed · tokens today").font(.headline)
         Spacer()
         Button("Connect usage logs…") {
           store.manageSources()
@@ -277,7 +277,8 @@ private struct LocalTokens: View {
       }
       if !rates.isEmpty {
         Divider()
-        Text("Local inference · last 15 minutes").font(.headline)
+        Text("Inference · last 15 minutes").font(.headline)
+        Text("Excludes marked remote requests. " + LabCommand.originNote).font(.caption).foregroundStyle(soft)
         ForEach(rates.keys.sorted(),id:\.self) { model in
           if let r = rates[model] {
             VStack(alignment:.leading,spacing:4) {
@@ -549,28 +550,40 @@ private struct FleetOverview: View {
   let summary:FleetSummary
   func leader(_ key:String,_ title:String) -> some View {
     let top = summary.leaders[key]
-    let value = top.map { key == "cpuPercent" ? pct($0.value) : bytes(Int($0.value)) + (key == "writeBps" ? "/s" : "") }
+    let measured = summary.reporting[key] ?? 0
+    let number = top?.value ?? 0
+    let value = key == "cpuPercent" ? pct(number) : bytes(Int(number)) + (key == "writeBps" ? "/s" : "")
     return VStack(alignment:.leading,spacing:4) {
       Text(title).font(.caption).foregroundStyle(soft)
       Text(top?.host ?? "—").bold().lineLimit(1).foregroundStyle(accent)
-      Text("\(value ?? "—") · \(summary.reporting[key] ?? 0)/\(summary.hosts) reporting")
+      Text("\(measured > 0 ? value : "—") · \(measured)/\(summary.hosts) reporting")
         .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
     }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
       .background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:9))
   }
   var body: some View {
+    let transfers = summary.windowsTransferBps != nil
     VStack(alignment:.leading,spacing:8) {
       Text(summary.label).font(.headline).foregroundStyle(accent)
       MetricStrip {
         Stat("AI CPU",pct(summary.aiCPUPercent),"Weighted by host cores")
         Stat("Memory",bytes(summary.memoryBytes),"Reported AI memory",palette[0])
-        Stat("Writes / sec",bytes(summary.writeBps),"Measured hosts",palette[3])
-        Stat("Jobs",String(summary.jobs),"Reported shell jobs",palette[1])
+        Stat(transfers ? "Process I/O out / sec" : "Writes / sec",bytes(summary.writeBps),
+             "\(summary.reporting["writeBps"] ?? 0)/\(summary.hosts) reporting",palette[3])
+        Stat("Jobs",(summary.reporting["jobs"] ?? 0) == 0 ? "—":String(summary.jobs),
+             "\(summary.reporting["jobs"] ?? 0)/\(summary.hosts) reporting",palette[1])
+      }
+      if transfers {
+        Text("Windows transfers include file, network and device activity. The combined process rate cannot measure disk writes.")
+          .font(.caption).foregroundStyle(soft)
+      }
+      if summary.apiLabel?.hasSuffix("*") == true {
+        Text("* The API estimate covers only priced records.").font(.caption).foregroundStyle(soft)
       }
       HStack(spacing:10) {
         leader("cpuPercent","Highest AI CPU share")
         leader("memoryBytes","Most AI memory")
-        leader("writeBps","Highest AI write rate")
+        leader("writeBps",transfers ? "Highest process I/O out":"Highest AI write rate")
       }
       ForEach(summary.byProvider.keys.sorted(),id:\.self) { name in
         let count = summary.byProvider[name] ?? 0
@@ -591,7 +604,7 @@ private struct FleetDetails: View {
   let item:MachineReport
   let tools:[FleetTool]
   var body: some View {
-    DisclosureGroup("Tools · ≈\(tools.map(\.agents).reduce(0,+)) active agents · \(item.jobs ?? 0) reported jobs") {
+    DisclosureGroup("Tools · ≈\(tools.map(\.agents).reduce(0,+)) active agents · \(item.jobs.map(String.init) ?? "—") reported jobs") {
       VStack(alignment:.leading,spacing:10) {
         ForEach(tools) { t in
           VStack(alignment:.leading,spacing:3) {
@@ -601,7 +614,7 @@ private struct FleetDetails: View {
               Spacer()
               Text("API est. " + t.costText)
             }
-            Text(verbatim:"CPU \(pct(t.cpuPercent)) · RAM \(bytes(t.memoryBytes)) · Read \(bytes(t.readBps))/s · Write \(bytes(t.writeBps))/s · GPU \(gpuText(t.gpuMsPerSecond)) ms/s")
+            Text(verbatim:"CPU \(pct(MachineReport.cpu(t.cpuPercent))) · RAM \(bytes(t.memoryBytes)) · Read \(bytes(t.readBps))/s · Write \(bytes(t.writeBps))/s · GPU \(gpuText(t.gpuMsPerSecond)) ms/s")
             Text(verbatim:"Input \(t.input.formatted()) · Cached \(t.cacheLabel) · Output \(t.output.formatted()) · \(t.priced)/\(t.records) priced")
               .help(t.cacheReading.coverageLabel)
           }.font(.callout.monospacedDigit())
@@ -636,7 +649,7 @@ private struct HostHistory: View {
         }.frame(width:180)
       }
       if !values.isEmpty {
-        Plot("Host samples",accent,values,unit,bars:true).frame(height:110)
+        Plot("Host samples",accent,values,unit,bars:true,bucket:PlotBucket.minute).frame(height:110)
       } else { Text("No measurements for this metric.").foregroundStyle(soft) }
     }
   }
@@ -659,11 +672,11 @@ private struct MachineCard: View {
         Text((fresh ? "Reported " : "Stale · ") + time).foregroundStyle(fresh ? accent : Color.orange)
       }
       HStack {
-        metric("AI CPU",pct(item.aiCPUPercent))
-        metric("System CPU",pct(item.systemCPUPercent))
-        metric("Runtime CPU",pct(item.runtimeCPUPercent))
+        metric("AI CPU",pct(MachineReport.cpu(item.aiCPUPercent)))
+        metric("System CPU",pct(MachineReport.cpu(item.systemCPUPercent)))
+        metric("Runtime CPU",pct(MachineReport.cpu(item.runtimeCPUPercent)))
         metric(basis,bytes(item.aiMemoryBytes))
-        metric("AI writes / sec",bytes(item.writeBytesPerSecond))
+        metric(item.platform == "Windows" ? "AI transfers / sec":"AI writes / sec",bytes(item.writeBytesPerSecond))
       }.opacity(fresh ? 1 : 0.55)
       if item.readBytesPerSecond != nil || item.diskWriteBytesPerSecond != nil {
         HStack {
@@ -683,7 +696,7 @@ private struct MachineCard: View {
         HostDiagnostics(findings:item.diagnostics(at:now),refresh:refreshPeer)
       }
       if fresh, let value=item.savings { FleetSavings(value:value,label:"Local usage at Claude API prices") }
-      if let history=item.history { HostHistory(points:history) }
+      if let history=item.history { HostHistory(points:history.map(MachineReport.measuredPoint)) }
       if let tools = item.tools { FleetDetails(item:item,tools:tools) }
       if let groups=item.readings {
         if item.truncated==true { Text("Large report · some rows omitted").foregroundStyle(.orange) }

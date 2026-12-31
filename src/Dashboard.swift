@@ -240,12 +240,12 @@ final class Store: ObservableObject {
     loading = true
     loadedAt = now
     historyQueue.async { [weak self] in
-      var next = Period(), subset = Period()
-      next.step = step
+      // Resource history and usage both require the requested bounds.
+      // First and last observations cannot stand in for missing edge time.
+      var next = Period(window:first..<max(first,last),step:step), subset = Period()
       do {
         let db = try Archive()
         if tokens {
-          next.window = first..<max(first,last)
           if let slice { subset.window = slice.clamped(to:first..<max(first,last)) }
           next.scope = scope
           next.model = model
@@ -367,7 +367,7 @@ struct RingCard: View {
   let now:Int
   var body: some View {
     let tight = m.tightest(i,at:now)
-    let n = tight?.remaining
+    let n = tight?.leftPct
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         ZStack {
@@ -375,7 +375,7 @@ struct RingCard: View {
           Circle().trim(from: 0, to: CGFloat(n ?? 0) / 100).stroke(
             palette[i], style: StrokeStyle(lineWidth: 4, lineCap: .round)
           ).rotationEffect(.degrees(-90))
-          Text(n.map { "\($0)%" } ?? "—").font(.system(size: 12, weight: .bold, design: .rounded))
+          Text(ChartGeometry.allowanceLabel(n)).font(.system(size: 12, weight: .bold, design: .rounded))
         }.frame(width: 44, height: 44)
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 4) {
@@ -834,6 +834,10 @@ struct Period {
   var step = 3600
   var first = Int.max, last = 0
   private var cachedDay = -1, nextDay = -1
+  init(window:Range<Int>? = nil,step:Int = 3600) {
+    self.window = window
+    self.step = step
+  }
   mutating func add(_ f: Fact) {
     if f.time < cachedDay || f.time >= nextDay {
       cachedDay = midnight(f.time)
@@ -1019,8 +1023,8 @@ private struct Sidebar: View {
     Spacer(minLength:0)
     if let left = meter.tightest(i) {
       VStack(alignment:.trailing,spacing:3) {
-        Text("\(left.remaining)%").font(.system(size:12,weight:.medium).monospacedDigit())
-          .foregroundStyle(left.remaining <= 10 ? Color.orange : primaryText)
+        Text(ChartGeometry.allowanceLabel(left.leftPct)).font(.system(size:12,weight:.medium).monospacedDigit())
+          .foregroundStyle(left.leftPct <= 10 ? Color.orange : primaryText)
         Text(left.window + " window").font(.system(size:10)).foregroundStyle(soft)
       }
     }

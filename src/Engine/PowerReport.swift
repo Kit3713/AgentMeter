@@ -43,10 +43,12 @@ extension MachineReport {
   var validPower:Bool {
     if let power {
       guard power.valid, power.systemSensor?.matches(platform:platform) != false,
+            power.taskCPUW == nil || platform == "macOS",
             noAIDetected != true || (power.aiW ?? 0) == 0 else { return false }
     }
     if let hour = powerEnergy {
       guard power != nil, hour.systemSensor?.matches(platform:platform) != false,
+            hour.taskCPUWh == nil || platform == "macOS",
             hour.from == max(0,timestamp+1-3600), hour.until == timestamp+1,
             PowerEnergy.checked(hour.json,from:hour.from,until:hour.until) != nil else { return false }
     }

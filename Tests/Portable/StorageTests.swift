@@ -126,6 +126,40 @@ final class StorageTests: XCTestCase {
     }
   }
 
+  func testEndRoundingCannotCompoundIntoExtraWrites() throws {
+    try isolated { root in
+      let polls = [sample(now-40),sample(now-30,seconds:10.55),
+                   sample(now-20,seconds:10.55,disk:999),sample(now-10)]
+      var totals = StorageTotals(now-100..<now+1)
+      var window = StorageWindow()
+      for (i,poll) in polls.enumerated() {
+        XCTAssertEqual(try totals.append(poll.storageReading()),i != 2)
+        window.observe(poll,profile:root,capacity:false)
+      }
+      window.flush(capacity:false)
+      XCTAssertEqual(totals.hostWrite,300)
+      XCTAssertEqual(totals.host.count,31)
+      XCTAssertEqual(totals.incomplete,1)
+      XCTAssertEqual(window.pending.compactMap(\.diskWrite).reduce(0,+),300)
+      // Repeated half-second fractions with the expected advancing end
+      // times are legal. A rejected poll cannot poison the next baseline.
+      var clock = StorageSpan.Timeline()
+      for i in 0..<100 {
+        XCTAssertTrue(clock.accept(end:100+i*10+i/2,seconds:10.5))
+      }
+      var overlap = StorageSpan.Timeline()
+      let kept = (1...20).filter { overlap.accept(end:100+$0,seconds:2) }
+      XCTAssertEqual(kept.count,11)
+      // The inverse case is a growing gap. Keep the measured deltas,
+      // but never move the earlier polls into a later contiguous minute.
+      var spaced = StorageWindow()
+      for i in 0..<6 { spaced.observe(sample(now-55+i*11),profile:root,capacity:false) }
+      spaced.flush(capacity:false)
+      XCTAssertEqual(spaced.pending.map(\.seconds),[20,20,20])
+      XCTAssertEqual(spaced.pending.compactMap(\.diskWrite).reduce(0,+),600)
+    }
+  }
+
   func testSleepDiscontinuityBusyWriterAndProfileIsolation() throws {
     try isolated { root in
       var window = StorageWindow()

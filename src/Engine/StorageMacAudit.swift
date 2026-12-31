@@ -53,12 +53,14 @@ enum StorageMacAudit {
     private var sampled = Set<Lifetime>()
     private var missed = Set<Lifetime>()
     private var countsKnown = true
+    private var surveyGap = false
     private var tracker = StorageWorkTracker()
     private var records = [Load]()
     private let writers = StorageAuditWriters()
 
     init(baseline:Impact? = nil) {
       if let baseline {
+        surveyGap = baseline.load.processScopeComplete == false
         previous = Set(baseline.rows.map(Lifetime.init))
         _ = tracker.observe(baseline,matchFolders:false,subsecondAudit:true)
       }
@@ -66,6 +68,7 @@ enum StorageMacAudit {
 
     mutating func add(_ sample:Impact, finalReadings:Set<Int> = []) {
       records.append(sample.load)
+      if sample.load.processScopeComplete == false { surveyGap = true }
       if countsKnown {
         var current = Set<Lifetime>()
         for row in sample.rows {
@@ -101,7 +104,7 @@ enum StorageMacAudit {
       let usable = total.written != nil && measuredSum([total.direct,total.children]) == total.written
       let missingWindow = records.contains { $0.diskWrite == nil || $0.written == nil }
       let skipped = records.count < seconds * pollsPerSecond
-      let incomplete = skipped || !countsKnown || !missed.isEmpty || missingWindow || devices == nil ||
+      let incomplete = skipped || surveyGap || !countsKnown || !missed.isEmpty || missingWindow || devices == nil ||
         total.diskWrite == nil || !usable || (total.written ?? 0) > (total.diskWrite ?? Int.max)
       var notes = [String]()
       if devices == nil { notes.append("One matching NVMe controller could not be confirmed at both endpoints.") }
@@ -110,12 +113,13 @@ enum StorageMacAudit {
         notes.append("Some counters were warming up, unavailable or lost when a process exited. Only measured intervals contribute.")
       }
       if skipped { notes.append("The Mac missed one or more scheduled polls. Short tasks may be missing.") }
+      if surveyGap { notes.append("A process inventory was incomplete. Additional processes may be missing from the observed counts.") }
       if !countsKnown { notes.append("The process count limit was reached. Distinct counts are unavailable.") }
       if let ai = total.written, let host = total.diskWrite, usable && ai > host {
         notes.append("Process counters exceed the host disk change in this sample. Their scopes and timing differ.")
       }
       notes.append("macOS charges process disk I/O across volumes. The disk0 counter and surrounding NVMe host writes include every workload. Deferred writes and short-lived tools can fall outside the sample.")
-      notes.append("NVMe host writes are rounded in 512,000-byte units. These counters cannot establish a process share of flash wear.")
+      notes.append("NVMe host writes are rounded up in 512,000-byte units. Even an unchanged counter can hide 511,488 bytes. These counters cannot establish a process share of flash wear.")
       let state = !usable && total.diskWrite == nil && devices == nil ? "unavailable" :
         incomplete ? "partial" : "reported"
       var result = base(seconds,now,state,notes)

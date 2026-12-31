@@ -10,7 +10,7 @@ enum PowerEstimator {
     let t = impact.load.t
     guard impact.load.power == nil, am_process_seconds(impact.load.seconds) else { return }
     let offline = StorageDevices.isolated
-    let hardware = offline ? PowerHardware() : PowerHardware.sample(now:t)
+    let hardware = offline ? PowerHardware() : PowerHardware.sample(now:t,expectedSeconds:impact.load.seconds)
     let reading = offline ? PowerSensor.Reading() : (observed ?? PowerSensor.capture(at:t))
     impact.load.power = estimate(impact,discharge:reading.sensor == nil ? reading.watts : nil,
                                  hardware:hardware,calibration:FinanceStore().powerCalibration(),
@@ -77,10 +77,11 @@ enum PowerEstimator {
     let dynamic = cpuActive + gpuActive
     // A hardware reading fixes the host total. The model provides only
     // allocation weights. Never inflate them to consume unexplained power.
-    let allowed = meter != nil && calibrated != nil ? min(modeled,system) : modeled
-    let shrink = meter != nil && calibrated != nil ? 1 : min(1,system/modeled)
+    let anchored = (meter != nil || battery != nil) && calibrated != nil
+    let allowed = anchored ? min(modeled,system) : modeled
+    let shrink = anchored ? 1 : min(1,system/modeled)
     let scale = min(1, max(0,allowed-idle)/max(0.000001,dynamic)) * shrink
-    if meter != nil && calibrated != nil && system <= idle && dynamic > 0 &&
+    if anchored && system <= idle && dynamic > 0 &&
        impact.noAIDetected != true { return sample }
     let cpuBudget = cpuActive * scale
     let gpuBudget = gpuActive * scale
@@ -110,13 +111,22 @@ enum PowerEstimator {
     guard cpu != nil, l.sampleSkew != true else { return sample }
     var byCPU = [Double](repeating:0,count:4), byGPU = byCPU
     var measured = 0, unknown = [Bool](repeating:false,count:4)
+    // Disjoint task CPU energy is a different source than process time.
+    // A positive per-task ledger delta replaces (never supplements) the
+    // matching row's CPU estimate. Graphics time is independent.
+    let useTaskLedger = sample.systemSensor == .appleSMC || source == .battery
+    var task = byCPU, fallback = byCPU
+    var gpuRows = 0
     for row in impact.rows {
       let bucket = (row.isLocal ? 0 : 1) + (row.child ? 2 : 0)
       if let used = row.cpu, (0...Double(l.cores)*110).contains(used) {
         byCPU[bucket] += used
+        if useTaskLedger,let nj = row.taskEnergyNJ,nj > 0,Double(nj) <= 1e12*l.seconds {
+          task[bucket] += Double(nj) / 1_000_000_000 / l.seconds
+        } else { fallback[bucket] += used }
         measured += 1
       } else { unknown[bucket] = true }
-      if let ms = row.gpuMsPerSecond, (0...1_000_000).contains(ms) { byGPU[bucket] += ms }
+      if let ms = row.gpuMsPerSecond, (0...1_000_000).contains(ms) { byGPU[bucket] += ms; gpuRows += 1 }
     }
     let rawCPU = byCPU.reduce(0,+), rawGPU = byGPU.reduce(0,+)
     let linkedGPU = rawGPU > 0 && gpuBudget > 0
@@ -130,15 +140,26 @@ enum PowerEstimator {
     // observed busy time and all linked time to enforce conservation.
     let cpuBase = max(0.000001,hostCPU,rawCPU)
     let gpuBase = max(0.000001,(gpu ?? 0)*1000,rawGPU)
+    let accounted = task.reduce(0,+)
+    // Avoid mixing a physically incompatible interval with a spot reading.
+    // Retain the host and abstain from AI attribution in that case.
+    guard accounted <= (anchored ? max(0,system-idle) : system) else { return sample }
+    let remaining = cpuBudget * (fallback.reduce(0,+)/cpuBase) + gpuBudget * (rawGPU/gpuBase)
+    let factor = accounted > 0 && remaining > 0
+      ? min(1,max(0,cpuBudget + gpuBudget - accounted)/remaining) : 1
     func cost(_ i:Int) -> Double {
-      cpuBudget * (byCPU[i]/cpuBase) + gpuBudget * (byGPU[i]/gpuBase)
+      task[i] + factor*(cpuBudget * (fallback[i]/cpuBase) + gpuBudget * (byGPU[i]/gpuBase))
     }
+    if accounted > 0 { sample.taskCPUW = accounted }
     sample.localW = cost(0)
     sample.clientW = cost(1)
     if impact.includeChildren != false { sample.localChildW = cost(2); sample.clientChildW = cost(3) }
     sample.gpuLinked = linkedGPU
     sample.partial = measured != max(l.linked ?? 0,impact.rows.count) || l.processScopeComplete != true ||
-      impact.includeChildren == false || !serviceRows.isEmpty || (sample.gpuActive && !linkedGPU)
+      impact.includeChildren == false || !serviceRows.isEmpty || (sample.gpuActive && !linkedGPU) ||
+      (rawGPU > 0 && !linkedGPU) || ((board ?? 0) > 0 && gpu == nil) ||
+      (linkedGPU && gpuRows < impact.rows.count) || factor < 1 ||
+      (accounted > 0 && fallback.contains(where:{ $0 > 0 }))
     return sample.valid ? sample : nil
   }
 }

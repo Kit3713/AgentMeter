@@ -19,6 +19,13 @@ final class LinuxProbeTests: XCTestCase {
     let host = try XCTUnwrap(LinuxProbe.hostTicks("cpu  21 3 15 50 5 1 2 3 4 2\ncpu0  1 2"))
     XCTAssertEqual(host.total, 100)
     XCTAssertEqual(host.busy, 45)
+    XCTAssertNil(LinuxProbe.hostTicks("cpu 21 3 15 50 5 1 2 3wrong 4 2"))
+    let mem = "MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapFree: 0 kB\n"
+    XCTAssertEqual(LinuxProbe.memoryBytes("MemAvailable",in:mem),409600)
+    XCTAssertEqual(LinuxProbe.memoryBytes("SwapFree",in:mem),0)
+    for raw in ["400","400 B","400 MB","400 kB invalid","-1 kB","400 kB\u{0}"] {
+      XCTAssertNil(LinuxProbe.memoryBytes("MemAvailable",in:"MemAvailable: "+raw))
+    }
   }
 
   func testWholeDeviceSectors() throws {

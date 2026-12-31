@@ -37,6 +37,9 @@ struct PowerSample: Codable, Equatable {
   var averagingMilliseconds: Int?
   /// Fraction of *observed* time with a direct system reading in a mixed rollup.
   var sensorFraction: Double?
+  // Portion of linked power drawn from paired OS task energy ledgers.
+  // It is already included in the four buckets and must never be added.
+  var taskCPUW: Double?
   var measuredFraction:Double? {
     if source == .mixed { return sensorFraction }
     return systemSensor != nil || source == .battery ? 1 : 0
@@ -68,6 +71,10 @@ struct PowerSample: Codable, Equatable {
     }
     if let sensorFraction {
       guard source == .mixed, (0...1).contains(sensorFraction) else { return false }
+    }
+    if let taskCPUW {
+      guard let aiW, taskCPUW.isFinite, taskCPUW > 0, taskCPUW <= aiW+0.000001,
+            systemSensor == .appleSMC || source == .battery || source == .mixed else { return false }
     }
     return validAttribution() && validDevice() && validService()
   }
@@ -157,6 +164,7 @@ struct PowerSample: Codable, Equatable {
     }
     sample.coverage = min(1,observed/duration)
     sample.attributionCoverage = min(1,linked/observed)
+    sample.taskCPUW = mean(\.taskCPUW)
     sample.packageW = mean(\.packageW,requireAll:true)
     sample.deviceW = device == nil ? nil : mean(\.deviceW,requireAll:true)
     sample.deviceType = sample.deviceW == nil ? nil : device

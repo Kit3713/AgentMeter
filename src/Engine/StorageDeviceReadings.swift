@@ -219,6 +219,17 @@ struct StorageDeviceReading: Codable {
     }
   }
 
+  /// Replacing a row in the same second drops it from the retained series.
+  /// Preserve the older baseline only if every prior continuity check is
+  /// still possible using the replacement. Never fill a missing field.
+  func supersedes(_ old:Self) -> Bool {
+    guard source == old.source, transport == old.transport,
+          old.percentUsed == nil || percentUsed != nil, !decreased(from:old) else { return false }
+    return Self.counters.allSatisfy { _,path in
+      old[keyPath:path] == nil || self[keyPath:path] != nil
+    }
+  }
+
   // A partial reading must never conceal a reset farther back in history.
   // This comparison-only copy supplies no reported or interpolated values.
   func continuityCheck(using later:Self) -> Self {

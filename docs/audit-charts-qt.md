@@ -29,7 +29,7 @@ For a historical bar take the smaller of the chart interval and each available n
 
 ## Gaps, sampling and reduction
 
-The [activity presenter](../src/Engine/FleetActivityPresentation.swift) and [power presenter](../src/Engine/PowerPresentation.swift) send `bucketOrigin` and `bucketSeconds` for chart adjacency. The index of time `t` is `floor((t − origin) / seconds)`. Draw a segment only within the same or next occupied bucket. During a break, a pointer in an empty bucket returns no sample. An explicit missing value also ends its trace. Missing AI attribution breaks the AI trace independently of system power.
+The [activity presenter](../src/Engine/FleetActivityPresentation.swift) and [power presenter](../src/Engine/PowerPresentation.swift) send `bucketOrigin` and `bucketSeconds` for chart adjacency. The index of time `t` is `floor((t − origin) / seconds)`. Draw a segment only within the same or next occupied bucket. During a break, a pointer over the blank gap returns no sample. A click within the painted bar selects the observation even where the edge crosses a bucket boundary. An explicit missing value also ends its trace. Missing AI attribution breaks the AI trace independently of system power.
 
 | Endpoints relative to origin | 60-second indexes | Consequence |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Compact history retains up to 60 recent observations, using the latest available
 
 * In a one-hour query `s = 30`, but an archive may only record once per minute. For `s ≤ 60` the **drawing** rule uses UTC minutes. For `s > 60` it uses the actual start `F` and width `s`. A one-day interval gives 720-second buckets. An empty reduction bucket below minute resolution alone cannot establish an interruption.
 * For raw polls or older charts without the interval fields, take the lower median of the positive separations among the first 64 adjacent pairs. With no pair use one second. Break lines beyond the smaller of 100 seconds and 2.5 times that median. The selection radius is half this cutoff for lines or half the typical interval for bars. This is a visual heuristic. It cannot recover missing coverage.
-* Archive CPU is a duration-weighted mean of the available percentage samples for that field. I/O rates divide measured byte deltas by the contributing seconds. Peak memory is the highest reported peak or available memory reading for the AI processes in that bucket. A 10-second CPU reading of 25% and a 20-second reading of 50% give `(25 × 10 + 50 × 20)/30 = 41⅔%`. If only the first reading reported 100 written bytes, the graph shows 10 B/s. Dividing those bytes by 30 would understate the rate.
+* Archive CPU is a duration-weighted mean of the available percentage samples for that field. I/O rates divide measured byte deltas by [the contributing seconds for that counter](../src/Engine/StorageTiming.swift). Peak memory is the highest reported peak or available memory reading for the AI processes in that bucket. A 10-second CPU reading of 25% and a 20-second reading of 50% give `(25 × 10 + 50 × 20)/30 = 41⅔%`. If only the first reading reported 100 written bytes, the graph shows 10 B/s. Dividing those bytes by 30 would understate the rate.
 * Power uses `duration × measured fraction` as its weight. Incomplete attribution can suppress an AI point even with valid system watts. Historical bars represent average watts. Energy in Wh integrates covered intervals separately. For compact power, four milliwatt-rounded quantities can disagree by up to `4 × 0.5 mW = 0.002 W`. The presenter caps an AI estimate within that tolerance at the system value and omits a larger discrepancy.
 
 The local and managed [power panels](../Desktop/machineactivity.h) show the source next to the current amount, with independent labels for a sensor, battery discharge, estimate or mixed history. The AI amount is estimated even with a measured system total. The colored share uses the supplied ratio. A missing share has no gauge. The last hour may combine different sources from the latest observation. See [resource evidence](audit-performance.md) and [power scopes](power.md).
@@ -73,10 +73,14 @@ The [Swift metric adapter](../src/Engine/AgentMetrics.swift) selects the [shared
 | [Costs](../Desktop/financepanel.h) | [The presenter](../src/Engine/FinanceDisplay.swift) supplies each priced group's fraction of the priced total or the budget usage ratio. Fill clamps to 0–1, while the printed percentage can exceed 100. With 125 USD against 100 USD the bar is full and the caption is 125%. |
 | [Incidents](../Desktop/incidentspanel.h) and [selected reports](../Desktop/machineextras.h) | The observed and baseline amounts use the larger of the pair. Both zero gives two zero fractions. Unavailable comparisons do not gain invented bars. These marks describe the selected rule and period. [Diagnostic evidence](audit-diagnostics.md) |
 | [Provider rings and miniatures](../Desktop/navigation.h) | Use the smallest available remaining percentage across eligible five-hour and weekly windows. The arc subtends `3.6 × percentage` degrees, rounded to a sixteenth of a degree. A missing allowance has no arc. Host miniatures share the corresponding full plot's values and gap rule. Their vertical scale uses that miniature's own peak. |
-| [Tray icon](../Desktop/main.cpp) | CPU, cache or remaining allowance rounds to a whole percentage before drawing. An absent value uses the app icon. Check the corresponding [display counters](audit-display.md) for scope and denominators. |
+| [Tray icon](../Desktop/main.cpp) | The arc uses the numeric CPU, cache or remaining allowance percentage. Only the text rounds to whole percentages. Compact labels use `<1` and `>99` near the ends. An absent value uses the app icon. Check the corresponding [display counters](audit-display.md) for scope and denominators. |
 | [Timed disk check](../Desktop/storageaudit.h) and [Diagnostics](../Desktop/developerchecks.h) | The disk check shows elapsed milliseconds divided by requested milliseconds, capped at one. An indeterminate Diagnostics indicator shows a task in progress, with no completion percentage or measurement implied. |
 
 A progress bar with 1,000 integer steps rounds its fraction to the nearest 0.001 before painting. This introduces at most 0.05 percentage points of rounding error before display resolution. Minimum visible marks, rounded corners, clipped fills and colors limit what can be inferred from pixel counts. The original number, units, observation age and evidence take priority.
+
+## Second review
+
+[The paired review](audit-charts-mac.md#second-review-of-calculation-and-display-error) recovered the original observation in all 29,664 Qt time round trips. It also tested a bar edge crossing into a skipped minute and a blank point between the bars. A tray quota of 15.46% formerly became 15.5% in a card label and then 16% when read back. The tray now reads 15.46% directly, drawing 55.656° before angle rounding and labeling it 15%. A sixteenth-degree arc step adds at most 0.03125° of angle rounding, equivalent to about 0.0087 percentage points. An abbreviated label does not enter any estimate, warning or permission decision. [Quota regression](../Tests/QuotaPacePanels.h)
 
 ## Verification
 
@@ -85,8 +89,8 @@ A progress bar with 1,000 integer steps rounds its fraction to the nearest 0.001
 With the [Qt desktop build](../Desktop/README.md) configured in a disposable build directory, run these synthetic checks.
 
 ```sh
-cmake --build build --target AgentMeterDesktop panel_tests
-ctest --test-dir build --output-on-failure -R '^(desktop|panels)$'
+cmake --build build-desktop --config Release --target AgentMeterDesktop panel_tests
+ctest --test-dir build-desktop -C Release --output-on-failure -R '^(desktop|panels)$'
 swift test --filter FleetActivityPresentationTests
 ```
 

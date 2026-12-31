@@ -323,7 +323,7 @@ class Insights final : public QWidget {
                 rate("prefill-tps"),rate("decode-tps"),rate("reported-tps")};
             for (const auto &text : cells) {
                 auto item=new QTableWidgetItem(text);
-                item->setToolTip(text);
+                item->setToolTip(j == 0 ? text + "\n" + inference->toolTip() : text);
                 inference->setItem(row,j++,item);
             }
         }
@@ -780,7 +780,7 @@ public:
         connect(reloadPower,&QPushButton::clicked,this,[this] { readPowerHistory(); });
         systemCharts->setObjectName("chartBox");
         systemGrid->setSpacing(14);
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
         const auto memoryTitle=tr("Available memory (est.)");
 #else
         const auto memoryTitle=tr("Available memory");
@@ -856,10 +856,12 @@ public:
         layout->addWidget(chart);
         inference->setColumnCount(6);
         inference->setObjectName("localInference");
-        inference->setAccessibleName("Local inference over the last 15 minutes");
+        inference->setAccessibleName("Inference from the Local AI feed over the last 15 minutes");
         inference->setToolTip("The last 900 seconds can cross midnight. Prefill and decode use measured durations. "
-                              "Reported speeds are averaged across requests.");
-        inference->setHorizontalHeaderLabels({"Model · 15 min","Records","Output","Prefill","Decode","Mean reported"});
+                              "Reported speeds are averaged across requests. Marked remote requests are excluded. "
+                              "Execution location depends on the exporter and can be unverified.");
+        inference->setAccessibleDescription(inference->toolTip());
+        inference->setHorizontalHeaderLabels({"Local AI feed · 15 min","Records","Output","Prefill","Decode","Mean reported"});
         inference->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         inference->horizontalHeader()->setStretchLastSection(true);
         inference->verticalHeader()->hide();

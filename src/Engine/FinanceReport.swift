@@ -298,7 +298,8 @@ private struct FinanceLocal {
       "operatingUSD": amount(operating), "minimumOperatingUSD": amount(minimum),
       "energyBudget":budget.json,"incompleteHistory": incomplete, "alternatives": rows,
       "assumptions": "Independent text API comparisons. Equal tokens can produce different results. " +
-        "Writes use normal input prices. Hardware is prorated by elapsed month. Meter, request and modeled energy overlap."
+        "Writes use normal input prices. Hardware is prorated by elapsed month. Meter, request and modeled energy overlap. " +
+        "Marked remote requests are unpriced and excluded from local alternatives. " + LabCommand.originNote
     ]
     if let sample, let modeled {
       json["modeledWh"] = amount(sample.localWh)
@@ -433,7 +434,11 @@ struct FinanceReport {
     days.insert(dayIndex)
     first = min(first ?? fact.time, fact.time)
     last = max(last ?? fact.time, fact.time)
-    if account.kind == 6 {
+    if account.kind == 6, c.telemetry?["remote-execution"] == 1 {
+      // A forwarded request still owns its tokens. The local model name
+      // cannot establish which remote plan or API price, if any, applies.
+      row.cost = APICost(records:1)
+    } else if account.kind == 6 {
       row.local = 1
       local.add(fact,day:dayIndex,settings:settings.local,catalog:catalog)
     } else {

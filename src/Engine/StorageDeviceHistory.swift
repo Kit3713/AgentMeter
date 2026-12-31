@@ -33,15 +33,26 @@ struct StorageDeviceHistory: Codable {
     guard let old, old.valid else { return }
     let saved = old.current + old.earlier
     // A second check within the same timestamp replaces the first. If its
-    // counters went backwards, dropping just that first check would conceal
-    // the reset and falsely reconnect the older lifetime.
-    let interrupted = Set(saved.compactMap { prior -> Data? in
+    // counters went backwards or omitted an earlier counter, dropping just
+    // that first check could conceal a reset across the older lifetime.
+    var interrupted = [Data:Int]()
+    for prior in saved {
       guard let tag = prior.localTag, let replacement = current.first(where:{ $0.localTag == tag }),
-            replacement.sampledAt == prior.sampledAt, replacement.decreased(from:prior) else { return nil }
-      return tag
-    })
+            replacement.sampledAt == prior.sampledAt else { continue }
+      if !replacement.supersedes(prior) {
+        interrupted[tag] = prior.sampledAt
+      } else {
+        // The first check may itself have caught a reset. A later value
+        // in the same second can already exceed a small old baseline.
+        for baseline in saved where baseline.localTag == tag && baseline.sampledAt < prior.sampledAt &&
+            baseline.source == prior.source && baseline.transport == prior.transport &&
+            prior.decreased(from:baseline) {
+          interrupted[tag] = max(interrupted[tag] ?? 0,baseline.sampledAt)
+        }
+      }
+    }
     let older = saved.filter { prior in
-      guard let tag = prior.localTag, !interrupted.contains(tag), (tags[tag]?.count ?? 0) <= 1,
+      guard let tag = prior.localTag, prior.sampledAt > (interrupted[tag] ?? 0), (tags[tag]?.count ?? 0) <= 1,
             prior.sampledAt < sampledAt else { return false }
       return !current.contains { $0.localTag == tag && $0.sampledAt <= prior.sampledAt }
     }

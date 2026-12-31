@@ -365,7 +365,10 @@ final class History {
     var localRates=[String:Report.Values]()
     for f in recentFacts {
       activity[f.session, default: Activity()].add(f, now: now)
-      if AgentActivity.inReviewWindow(f.time,now:now) && sources[f.source].kind == 6 {
+      // A dedicated feed can contain Ollama cloud requests. Keep those in
+      // the source totals but never count them as local inference work.
+      if AgentActivity.inReviewWindow(f.time,now:now) && sources[f.source].kind == 6 &&
+         f.counts.telemetry?["remote-execution"] != 1 {
         localRates[keys[f.source]+" "+f.model,default:Report.Values()].add(f.counts)
       }
     }

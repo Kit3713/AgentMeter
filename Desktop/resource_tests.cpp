@@ -70,6 +70,30 @@ static int agentPolicy(const QString &directory, bool standalone)
     CHECK(m.metric(8)==13 && m.metric(10)==0 && m.metric(11)==3);
     CHECK(m.metric(17)==3 && m.metric(22)==40 && m.metric(24)==24);
     CHECK(m.metric(12+detailNames().size())==13);
+    // 2,327 separate half-microdollar readings sum to 1,163.5. Exercise
+    // both incremental updates and the dashboard's time-range selection.
+    const int priceMetric=12+int(detailNames().size());
+    Bucket tiny;
+    tiny.fresh=tiny.priced=tiny.records=1;
+    tiny.inputUSD=0.5e-6;
+    Metrics grouped;
+    for (int minute=0;minute<2327;++minute) {
+        grouped.minutes.insert(minute,tiny);
+        grouped.combine(tiny);
+    }
+    CHECK(grouped.metric(priceMetric)==1164);
+    CHECK(grouped.slice(0,41).metric(priceMetric)==21);
+    CHECK(grouped.slice(1,2327).metric(priceMetric)==1163);
+    auto combined=grouped.slice(0,41);
+    const auto remainder=grouped.slice(41,2327);
+    CHECK(remainder.metric(priceMetric)==1143);
+    combined.combine(remainder);
+    CHECK(combined.metric(priceMetric)==1164);
+    Bucket increasing;
+    for (int n=1;n<=5001;++n) {
+        increasing.combine(tiny);
+        CHECK(increasing.metric(priceMetric)==(n+1)/2);
+    }
     CHECK(m.json()["limited"]==0 && !m.json().contains("blocked"));
     m.sums.remove("decode-tps-duration");
     CHECK(m.metric(22)==-1 && m.json()["decode-tps"].isNull());
@@ -244,6 +268,39 @@ static int performanceCounterFixtures()
     CHECK(am_mac_vm_available(5,3,2,UINT64_MAX,16384,16*16384)==-1);
     CHECK(am_mac_vm_available(5,3,UINT64_MAX,2,16384,16*16384)==-1);
     CHECK(am_process_interval(.7,-1)==0 && am_process_interval(.7,0)==.7);
+    CHECK(am_cpu_divisor(16,8)==0 && am_cpu_divisor(8,8)==8);
+    Processes six;
+    for (int i=1;i<=6;++i) {
+        Sample p;
+        p.name="codex";
+        p.born=quint64(i);
+        p.seconds=1;
+        six.insert(i,p);
+    }
+    auto used=six;
+    for (auto &p : used) p.seconds+=1;
+    const auto full=rates(six,used,1,6);
+    CHECK(full["cpuPctRaw"]==100 && !full["sampleSkew"].toBool());
+    const auto changed=rates(before,before,2,am_cpu_divisor(16,8));
+    CHECK(changed["cpuPct"].isNull() && changed["cpuSamples"]==0 && changed["memoryBytes"]==1600);
+    const auto oldTicks=am_linux_host_ticks("cpu 100 0 0 100 20 0 0 0 100 0");
+    const auto normal=am_linux_host_ticks("cpu 130 0 0 170 20 0 0 0 130 0");
+    const auto broken=am_linux_host_ticks("cpu 130 0 0 175 15 0 0 0 130 0");
+    CHECK(am_linux_host_percent(oldTicks,normal)==30 && am_linux_host_percent(oldTicks,broken)==-1);
+    CHECK(am_linux_meminfo_bytes("524288 kB")==536870912 && am_linux_meminfo_bytes("524288 MB")==-1);
+    const uint64_t q1[]={100000000,10000000},q2[]={300000000,50000000},reset[]={1000000,250000000};
+    uint64_t observed=0;
+    CHECK(am_gpu_queue_delta(q1,2,q2,2,&observed) && am_gpu_rate(observed,0,2)==120);
+    CHECK(!am_gpu_queue_delta(q1,2,reset,2,&observed));
+#ifdef Q_OS_LINUX
+    start.linuxCPU=oldTicks;
+    end.linuxCPU=broken;
+    attachHost(values,start,end,2);
+    CHECK(!values.contains("systemCPUPercent"));
+    end.linuxCPU=normal;
+    attachHost(values,start,end,2);
+    CHECK(values["systemCPUPercent"]==30);
+#endif
     return 0;
 }
 

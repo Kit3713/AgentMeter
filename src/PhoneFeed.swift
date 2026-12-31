@@ -69,7 +69,7 @@ enum PhoneFeed {
     var rows = [[String:Any]]()
     func add(_ name: String, _ cpu: Double?, _ memory: Int?, _ seen: Int) {
       var row: [String:Any] = ["name":name,"seen":seen]
-      row["cpu"] = cpu; row["mem"] = memory
+      row["cpu"] = MachineReport.cpu(cpu); row["mem"] = memory
       rows.append(row)
     }
     if let load = impact?.load, ExecutionSnapshot.state(load.t,now:now) == "fresh" {

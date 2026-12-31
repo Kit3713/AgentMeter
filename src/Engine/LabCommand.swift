@@ -95,6 +95,7 @@ struct LabQuery {
 }
 
 enum LabCommand {
+  static let originNote = "Execution location depends on the exporter and can be unverified."
   static let help = """
     agentmeter lab [summary] [filters] [--details] [--json]
     agentmeter lab compare --before VERSION --after VERSION [--vary runtime|model] [filters] [--json]
@@ -263,6 +264,7 @@ private final class LabScan {
     if remote > 0, let note = result["note"] as? String {
       result["note"] = note + " Excluded \(remote) remote Ollama " + (remote == 1 ? "request." : "requests.")
     }
+    if let note = result["note"] as? String { result["note"] = note + " " + LabCommand.originNote }
     return result
   }
 

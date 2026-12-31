@@ -252,6 +252,42 @@ final class LabTests: XCTestCase {
     }
   }
 
+  func testRollingLocalRatesExcludeForwardedOllamaUsageBeforeAndAfterRestore() throws {
+    try isolated { _ in
+      let log = reader()
+      let native:Row = ["id":"native","model":"same","created":now,"done":true,
+                        "prompt_eval_count":10,"eval_count":5,"eval_duration":100_000_000]
+      var remote = native
+      remote["id"] = "forwarded"
+      remote["remote_model"] = "elsewhere"
+      remote["eval_count"] = 40
+      log.local(native,local)
+      log.local(remote,local)
+      log.local(["id":"generic","model":"unknown","created":now,"input":4,"output":3],local)
+      let archive = try Archive(write:true)
+      try persist(log,to:archive)
+      let restored = History()
+      restored.tick(now)
+      restored.restoring = true
+      try archive.visit(now-900,now+1,helpers:true) { id,fact in
+        restored.record(id,fact.source,fact.model,fact.session,fact.time,fact.counts)
+      }
+      for snapshot in [log.h.snapshot(),restored.snapshot()] {
+        XCTAssertEqual(snapshot.meter.today[local].total,72)
+        XCTAssertEqual(snapshot.localRates["P1 same"]?.requests,1)
+        XCTAssertEqual(snapshot.localRates["P1 same"]?.counts.output,5)
+        XCTAssertEqual(snapshot.localRates["P1 same"]?.value("decode-tps"),50)
+        XCTAssertEqual(snapshot.localRates["P1 unknown"]?.requests,1)
+        XCTAssertNil(snapshot.localRates["P1 unknown"]?.value("decode-tps"))
+      }
+      let report = try LabCommand.run(["--json"],now:now)
+      XCTAssertEqual(report["remoteExcluded"] as? Int,1)
+      XCTAssertEqual(report["observations"] as? Int,2)
+      XCTAssertEqual(report["withoutMetadata"] as? Int,1)
+      XCTAssertTrue((report["note"] as? String)?.contains("unverified") == true)
+    }
+  }
+
   func testLifecycleWithoutTokensAndDeduplicationAfterRestart() throws {
     try isolated { root in
       let log = reader()

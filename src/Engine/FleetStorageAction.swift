@@ -58,10 +58,17 @@ struct FleetStorageReceipt:Codable,Equatable {
               (counters["hostBracketBytes"] ?? Int.max) >= (hostBytes ?? 0) else { return false }
       }
       if let total = counters["completedWrites"] {
-        var remaining = total
+        // The reducer counts only positive-byte completions. Unmatched
+        // requests cannot also support a reported writer's event count.
+        let unmatched = counters["unmatchedWrites"] ?? 0
+        guard unmatched <= total, total <= (hostBytes ?? 0),
+              unmatched <= (hostBytes ?? 0) - (processBytes ?? 0),
+              unmatched == 0 || processBytes != 0 else { return false }
+        var remaining = total - unmatched
         for row in writers ?? [] {
-          guard (row.count ?? 0) <= remaining else { return false }
-          remaining -= row.count ?? 0
+          guard let count = row.count else { continue }
+          guard count > 0, count <= row.bytes, count <= remaining else { return false }
+          remaining -= count
         }
       }
     case "Linux":

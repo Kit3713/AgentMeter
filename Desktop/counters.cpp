@@ -177,7 +177,6 @@ Processes processes(Sample *self,bool children)
     CloseHandle(list);
 #elif defined(Q_OS_LINUX)
     const auto ticks = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
-    if (ticks <= 0 || page <= 0) return found;
     // Validate the owner of the opened file, not an earlier path lookup.
     bool complete = true;
     const auto owned = [&](QFile &file) {
@@ -227,9 +226,9 @@ Processes processes(Sample *self,bool children)
         bool parentOK = false;
         const auto parent = fields[1].toLongLong(&parentOK);
         if (!userOK || !kernelOK || !parentOK || parent<0 || !p.born) complete=false;
-        if (userOK && kernelOK) p.seconds = (double(user) + double(system)) / ticks;
+        if (ticks>0 && userOK && kernelOK) p.seconds = (double(user) + double(system)) / ticks;
         const auto rss = fields[21].toLongLong(&rssOK);
-        if (rssOK && rss >= 0 && rss <= INT64_MAX / page) p.memory = rss * page;
+        if (page>0 && rssOK && rss >= 0 && rss <= INT64_MAX / page) p.memory = rss * page;
         remember(id.toLongLong(),parent,name);
 #if defined(AM_STORAGE_PROCESS_PROBE)
         if (!candidate(id.toLongLong())) continue;
@@ -283,8 +282,8 @@ Processes processes(Sample *self,bool children)
     }
     for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
         if (!candidate(pid)) continue;
-        rusage_info_v2 usage{};
-        const bool measured = proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage)) == 0;
+        AMMacTaskCounters usage{};
+        const bool measured = am_mac_task_counters(pid,true,&usage);
         proc_bsdinfo identity{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&identity,sizeof(identity)) != sizeof(identity) ||
             identity.pbi_pid != uint32_t(pid) || identity.pbi_uid != uid || identity.pbi_status == SZOMB ||
@@ -298,6 +297,7 @@ Processes processes(Sample *self,bool children)
         if (measured) {
             if (scale.denom) p.seconds = (double(usage.ri_user_time) + double(usage.ri_system_time)) *
                                          scale.numer / scale.denom / 1e9;
+            p.taskEnergyNJ=usage.ri_energy_nj;
             if (usage.ri_phys_footprint <= INT64_MAX) p.memory = qint64(usage.ri_phys_footprint);
             if (usage.ri_diskio_bytesread <= INT64_MAX) p.read = qint64(usage.ri_diskio_bytesread);
             if (usage.ri_diskio_byteswritten <= INT64_MAX) p.written = qint64(usage.ri_diskio_byteswritten);
@@ -379,7 +379,7 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
             continue;
         }
         const auto corePercent = am_process_cpu(it->seconds, p.seconds, seconds);
-        if (cores > 0 && corePercent >= 0) { cpu += corePercent / cores; ++nCpu; }
+        if (cores > 0 && corePercent >= 0) { cpu += corePercent; ++nCpu; }
         qint64 reads = am_process_bytes(it->read, p.read);
         qint64 delta = am_process_bytes(it->written, p.written);
 #if defined(Q_OS_LINUX)
@@ -398,6 +398,9 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
             else { directWrite+=delta; ++directSamples; }
         }
     }
+    // Sum in the same one-core units as Swift, then normalize once.
+    // Adding six separately rounded 100/6 values can falsely trip skew.
+    if (nCpu) cpu/=cores;
     QJsonObject result{{"directProcesses",qint64(now.size()-children)},{"linkedProcesses",qint64(now.size())},{"childProcesses",children},
             {"directWriteBps",directSamples ? QJsonValue(directWrite/seconds) : QJsonValue::Null},
             {"childWriteBps",childSamples ? QJsonValue(childWrite/seconds) : QJsonValue::Null},{"cpuSamples",nCpu},{"memorySamples",nRam},
@@ -505,30 +508,26 @@ HostCounters hostCounters()
 #elif defined(Q_OS_LINUX)
     QFile cpu("/proc/stat");
     if (cpu.open(QIODevice::ReadOnly)) {
-        auto fields=cpu.readLine(1024).simplified().split(' ');
-        if (fields.size()>=9 && fields[0]=="cpu") {
-            double total=0,idle=0;
-            for (int i=1;i<=8;++i) {
-                bool ok=false;
-                double ticks=double(fields[i].toULongLong(&ok));
-                if (!ok) { total=0; break; }
-                total+=ticks;
-                if (i==4 || i==5) idle+=ticks;
-            }
-            if (total>0) { h.cpuBusy=total-idle; h.cpuTotal=total; }
+        const auto line=cpu.readLine(1024);
+        if (!line.contains('\0')) h.linuxCPU=am_linux_host_ticks(line.constData());
+        if (h.linuxCPU.valid) {
+            h.cpuBusy=h.linuxCPU.busy;
+            h.cpuTotal=h.linuxCPU.total;
         }
     }
     QFile mem("/proc/meminfo");
     const auto kilobytes=[](const QByteArray &line) -> qint64 {
-        const auto fields=line.simplified().split(' ');
-        if (fields.size()!=3 || fields.at(2)!="kB") return -1;
-        bool valid=false;
-        const auto value=fields.at(1).toLongLong(&valid);
-        return valid && value>=0 && value<=INT64_MAX/1024 ? value*1024 : -1;
+        const auto colon=line.indexOf(':');
+        if (colon<0 || line.contains('\0')) return -1;
+        return am_linux_meminfo_bytes(line.constData()+colon+1);
     };
     if (mem.open(QIODevice::ReadOnly)) for (auto line : mem.read(16384).split('\n')) {
         if (line.startsWith("MemTotal:")) h.physical=kilobytes(line);
         if (line.startsWith("MemAvailable:")) h.available=kilobytes(line);
+    }
+    if (h.physical<=0) {
+        const auto pages=sysconf(_SC_PHYS_PAGES), size=sysconf(_SC_PAGESIZE);
+        if (pages>0 && size>0 && pages<=INT64_MAX/size) h.physical=pages*qint64(size);
     }
     std::array<AMLinuxIOCounter, AM_LINUX_IO_DISKS> scratch;
     const auto sample = am_linux_io_disks(scratch.data(),int32_t(scratch.size()));
@@ -598,7 +597,11 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         return (b-a)/seconds;
     };
     out["sampleSeconds"]=seconds;
-    const auto system=am_host_cpu_percent(old.cpuBusy,old.cpuTotal,h.cpuBusy,h.cpuTotal);
+    const auto system=
+#if defined(Q_OS_LINUX)
+        old.linuxCPU.valid || h.linuxCPU.valid ? am_linux_host_percent(old.linuxCPU,h.linuxCPU) :
+#endif
+        am_host_cpu_percent(old.cpuBusy,old.cpuTotal,h.cpuBusy,h.cpuTotal);
     if (am_process_seconds(seconds) && old.logicalCores==h.logicalCores && system>=0)
         out["systemCPUPercent"]=system;
     else out.remove("systemCPUPercent");
@@ -620,7 +623,7 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         for (int32_t i=0;i<count;++i) {
             const auto &metric=metrics[size_t(i)];
             QJsonObject row{{"id",QString::fromLatin1(am_linux_service_name(metric.index))}};
-            if (metric.cpu>=0) row["cpu"]=metric.cpu;
+            if (metric.cpu>=0 && old.logicalCores==h.logicalCores) row["cpu"]=metric.cpu;
             if (metric.memory>=0) row["memory"]=qint64(metric.memory);
             if (metric.read>=0) row["read"]=qint64(metric.read);
             if (metric.written>=0) row["written"]=qint64(metric.written);

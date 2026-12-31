@@ -15,11 +15,11 @@ struct PowerHardware:Equatable {
   var deviceBusy:Double?
   var deviceType:String?
 
-  static func sample(now:Int) -> Self {
+  static func sample(now:Int,expectedSeconds:Double? = nil) -> Self {
     #if os(Linux) || os(Windows)
     let current = epoch()
     guard !StorageDevices.isolated, now >= current-2, now <= current+2 else { return Self() }
-    return meter.read(now:now,profile:support.path)
+    return meter.read(now:now,profile:support.path,expectedSeconds:expectedSeconds)
     #else
     return Self()
     #endif
@@ -36,7 +36,7 @@ struct PowerHardware:Equatable {
   struct Package {
     private var before:(profile:String,wall:Int,uptime:Double,reading:Energy)?
 
-    mutating func observe(_ reading:Energy?,now:Int,uptime:Double,profile:String) -> Double? {
+    mutating func observe(_ reading:Energy?,now:Int,uptime:Double,profile:String,expectedSeconds:Double? = nil) -> Double? {
       let old = before
       before = nil
       guard let reading, reading.microjoules <= reading.maximum, reading.maximum > 0,
@@ -47,6 +47,14 @@ struct PowerHardware:Equatable {
             old.reading.microjoules <= reading.microjoules else { return nil }
       let seconds = am_process_interval(uptime-old.uptime,Double(now-old.wall))
       guard seconds > 0 else { return nil }
+      // The package and process intervals start at different call sites.
+      // Accept small scheduling offsets, never stretch a missed device poll
+      // across just the final process interval. The current reading still
+      // starts a fresh baseline.
+      if let expected = expectedSeconds {
+        guard am_process_seconds(expected),
+              abs(seconds-expected) <= min(0.25,max(0.06,expected*0.05)) else { return nil }
+      }
       let watts = Double(reading.microjoules-old.reading.microjoules) / 1_000_000 / seconds
       return (0...PowerSample.maximum).contains(watts) ? watts : nil
     }
@@ -180,7 +188,7 @@ struct PowerHardware:Equatable {
       self.device = device
     }
 
-    func read(now:Int,profile:String,budget:DispatchTimeInterval = .milliseconds(30)) -> PowerHardware {
+    func read(now:Int,profile:String,budget:DispatchTimeInterval = .milliseconds(30),expectedSeconds:Double? = nil) -> PowerHardware {
       guard lock.try() else { return PowerHardware() }
       defer { lock.unlock() }
       guard last != now, gate.wait(timeout:.now()) == .success else { return PowerHardware() }
@@ -198,7 +206,7 @@ struct PowerHardware:Equatable {
         baseline = Package()
         return PowerHardware()
       }
-      let watts = baseline.observe(poll.energy,now:now,uptime:poll.uptime,profile:profile)
+      let watts = baseline.observe(poll.energy,now:now,uptime:poll.uptime,profile:profile,expectedSeconds:expectedSeconds)
       guard poll.complete.wait(timeout:deadline) == .success, DispatchTime.now() <= deadline else {
         return PowerHardware(packageW:watts)
       }

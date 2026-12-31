@@ -63,7 +63,19 @@ void Bucket::combine(const Bucket &b)
         samples[key] += b.samples.value(key);
     }
     priced+=b.priced; assumed+=b.assumed;
-    inputUSD+=b.inputUSD; cachedUSD+=b.cachedUSD; outputUSD+=b.outputUSD; writeUSD+=b.writeUSD;
+    // Match APICost's compensated addition when joining separate minutes.
+    // Keep the representable correction in the public component for slicing.
+    const auto merge=[](double &sum,double &remainder,double next,double tail) {
+        const double high=sum+next;
+        const double low=qAbs(sum)>=qAbs(next) ? (sum-high)+next : (next-high)+sum;
+        const double correction=low+(remainder+tail);
+        sum=high+correction;
+        remainder=correction-(sum-high);
+    };
+    merge(inputUSD,priceCarry[0],b.inputUSD,b.priceCarry[0]);
+    merge(cachedUSD,priceCarry[1],b.cachedUSD,b.priceCarry[1]);
+    merge(outputUSD,priceCarry[2],b.outputUSD,b.priceCarry[2]);
+    merge(writeUSD,priceCarry[3],b.writeUSD,b.priceCarry[3]);
     fresh += b.fresh; cached += b.cached; output += b.output; records += b.records;
     peak = qMax(peak,b.peak); last = qMax(last,b.last);
     write += b.write; thinking += b.thinking; longInput += b.longInput;
@@ -580,6 +592,17 @@ void Reader::warmUp()
     clock.start();
     previousHost=hostCounters();
     previous=processes(&previousSelf,children);
+#ifdef Q_OS_MACOS
+    // The on-demand reader has just one subsequent poll. Give the GPU
+    // client counters the same baseline as the native two-sample reader.
+    if (sampleHost && !previous.isEmpty()) {
+        QVector<AMGPUProcess> clients;
+        clients.reserve(previous.size());
+        for (auto [pid,item] : std::as_const(previous).asKeyValueRange())
+            clients.append({qint32(pid),item.born,-1});
+        am_gpu_sample(gpu.get(),clients.data(),size_t(clients.size()),0);
+    }
+#endif
 }
 
 Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLocal, bool unlimited,
@@ -615,7 +638,8 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         : result.now+1;
     result.sampleSeconds = elapsed;
     const auto coreCount=host.logicalCores>0 ? host.logicalCores : sampledCores({});
-    result.impact = rates(previous,current,elapsed,coreCount);
+    const int cpuDivisor=am_cpu_divisor(previousHost.logicalCores,host.logicalCores);
+    result.impact = rates(previous,current,elapsed,cpuDivisor);
     result.impact["cores"]=coreCount;
     attachHost(result.impact,previousHost,host,elapsed);
     if (sampleHost) {
@@ -623,7 +647,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         result.impact["visibleProcesses"] = self.visibleProcesses;
     }
     previousHost=host;
-    auto own=rates({{1,previousSelf}},{{1,self}},elapsed,coreCount);
+    auto own=rates({{1,previousSelf}},{{1,self}},elapsed,cpuDivisor);
     previousSelf=self;
     result.impact["monitor"]=QJsonObject{{"cpuPct",own["cpuPct"]},{"cpuPctRaw",own["cpuPctRaw"]},
         {"memoryBytes",own["memoryBytes"]},{"writeBps",own["writeBps"]}};
@@ -646,7 +670,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         const auto pid = ids[i];
         const auto p = current.value(pid);
         const auto client = am_client(p.name.toUtf8().constData());
-        QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,coreCount);
+        QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,cpuDivisor);
         if (p.parentAI>0) row["parentAI"]=p.parentAI;
         if (!p.launchedBy.isEmpty()) row["launchedBy"]=p.launchedBy;
         row["pid"] = pid;
@@ -665,7 +689,11 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         // Keep the baseline for a new owner. Only a matching process and
         // owner lifetime may receive the driver's interval delta.
         const auto prior = previous.constFind(pid);
-        if (prior!=previous.cend() && pairedProcess(*prior,p,elapsed)) rate = gpuRows[i].rate;
+        if (prior!=previous.cend() && pairedProcess(*prior,p,elapsed)) {
+            rate = gpuRows[i].rate;
+            const auto energy = am_mac_energy_delta(prior->taskEnergyNJ,p.taskEnergyNJ,elapsed);
+            if (energy >= 0) row["taskEnergyNJ"] = qint64(energy);
+        }
 #endif
         am_gpu_add(&stats,p.inherited.isEmpty() ? client.role : "child",rate);
         if (rate>=0) row["gpuMsPerSecond"] = rate;

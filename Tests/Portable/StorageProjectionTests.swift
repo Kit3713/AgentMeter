@@ -235,7 +235,7 @@ final class StorageProjectionTests: XCTestCase {
                                 "coveragePct":10,"observerCoveragePct":87.25,"filename":"private-filename",
                                 "measuredSeconds":360,"observerSeconds":3141,"monitorWriteBytes":0,
                                 "matchedSeconds":20,"matchedHostWriteBytes":50,"matchedAIWriteBytes":12,
-                                "aiSharePct":24,"spaceChangeBytes":-3]
+                                "aiSharePct":24,"otherWriteBytes":38,"spaceChangeBytes":-3]
         var raw:ObjectMap = ["summary":source,"series":[source],"from":period.lowerBound,"until":period.upperBound,
                              "timeZone":TimeZone(identifier:"UTC")!.identifier,
                              "bucket":"hour","ioKind":"storage","rows":[ObjectMap]()]
@@ -261,6 +261,16 @@ final class StorageProjectionTests: XCTestCase {
           let output = try checked(query,projection.project(windows))
           let transfer = try XCTUnwrap((output["series"] as? [ObjectMap])?.first)
           XCTAssertNil(transfer["aiSharePct"])
+          let summary = try XCTUnwrap(output["summary"] as? ObjectMap)
+          XCTAssertNil(summary["aiSharePct"])
+          XCTAssertNil(summary["otherWriteBytes"])
+          for (key,falseValue) in [("aiSharePct",25),("otherWriteBytes",39),("coveragePct",11)] {
+            var broken = result
+            var altered = try XCTUnwrap(result["summary"] as? ObjectMap)
+            altered[key] = falseValue
+            broken["summary"] = altered
+            XCTAssertThrowsError(try checked(query,broken),key)
+          }
         }
         var invalid = result
         invalid["timeZone"] = "private-host"

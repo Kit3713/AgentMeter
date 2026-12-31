@@ -74,6 +74,16 @@ static void test_new_threads(void) {
     previous[0].inode = 777;
     CHECK(am_linux_io_delta(previous,1,current,3,0).written == -1);
     previous[0].inode = 321;
+    // One stable task, one replaced TID. Only the new lifetime after the
+    // first poll can contribute initial charges. The old tail is unknown.
+    AMLinuxIOCounter reused[] = {timed_task(8,51,100,2000),previous[0]};
+    d = am_linux_io_delta(reused,2,current,2,0);
+    CHECK(d.count == 2 && d.partial && d.written == 4096+50 && d.read == 12);
+    CHECK(am_linux_io_delta(reused,2,current,2,1).written == -1);
+    CHECK(am_linux_io_delta(reused,1,current,1,0).written == -1);
+    current[0].generation = 100;
+    CHECK(am_linux_io_delta(reused,2,current,2,0).written == 50);
+    current[0].generation = 101;
     current[0].written = INT64_MAX;
     CHECK(am_linux_io_delta(previous,1,current,3,0).written == -1);
 }

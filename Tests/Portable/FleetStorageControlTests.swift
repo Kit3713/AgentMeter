@@ -239,12 +239,20 @@ final class FleetStorageControlTests:XCTestCase {
     }
     let copy = try JSONDecoder().decode(FleetStorageReceipt.self,from:JSONEncoder().encode(receipt))
     XCTAssertEqual(copy,receipt)
-    for (name,value) in ["completedWrites":2,"eventsLost":1,"invalidEvents":1,"unassignedWriteBytes":1,
+    for (name,value) in ["completedWrites":4,"eventsLost":1,"invalidEvents":1,"unassignedWriteBytes":1,
                         "buffersLost":1,"hostBracketBytes":999,"private-key":1,"unmatchedWrites":-1] {
       receipt = copy
       receipt.counters?[name] = value
       XCTAssertFalse(verified(receipt),name)
     }
+    for (field,n) in [("unmatchedWrites",11),("completedWrites",1_001)] {
+      receipt = copy
+      receipt.counters?[field] = n
+      XCTAssertFalse(verified(receipt),field)
+    }
+    receipt = copy
+    receipt.writers = [.init(chain:["codex"],bytes:2,count:3)]
+    XCTAssertFalse(verified(receipt))
     var linux = FleetStorageReceipt.audit(["state":"partial","groupWriteBytes":450,"observedWriteBytes":1000,
       "hostBracketBytes":1000,"groupsMeasured":2,"groupsExcluded":1,"processesUnavailable":1,"disksMeasured":2,
       "elapsedMs":5000],now:now,platform:"Linux")

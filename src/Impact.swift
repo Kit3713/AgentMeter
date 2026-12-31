@@ -5,6 +5,7 @@ import AgentMeterCore
 struct Counter {
   var pid: Int, parent: Int, born: UInt64, name: String
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
+  var taskEnergyNJ:UInt64? = nil // Cumulative. Only differences leave the sampler.
 }
 func gpuRate(_ current: UInt64, _ previous: UInt64, _ seconds: Double) -> Double? {
   let rate = am_gpu_rate(current, previous, seconds)
@@ -23,6 +24,7 @@ struct ImpactRow: Codable, Identifiable {
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
   // A Linux reading can include stable pairs and verified in-interval thread starts.
   var taskIOPartial: Bool? = nil
+  var taskEnergyNJ:Int? = nil // Paired process delta, never a lifetime total.
 }
 struct Load: Codable {
   var systemGPUPercent: Double?, aiGPUMsPerSecond: Double?, runtimeGPUMsPerSecond: Double?
@@ -39,6 +41,11 @@ struct Load: Codable {
   // Emit these overrides solely for a partially observed average.
   var cpuObservedSeconds: Double? = nil
   var systemCPUObservedSeconds: Double? = nil
+  // Only a mixed-capacity rollup needs this. The raw CPU field still
+  // represents occupied cores and cannot use a single final divisor.
+  var meanMachineShare: Double? = nil
+  var gpuObservedSeconds: Double? = nil
+  var linkedGPUObservedSeconds: Double? = nil
   var runtimeObservedSeconds: Double?
   var runtimeCPU: Double?, runtimeMemory: Int?, runtimeRead: Int?, runtimeWritten: Int?
   var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
@@ -56,8 +63,10 @@ struct Load: Codable {
   // Captured alongside the counters. A saved poll keeps its original
   // calibration and sensor scope even if settings change later.
   var power: PowerSample? = nil
+  var powerSlices: PowerSlices? = nil
   // Local archive metadata only. Never attach to live or exported reports.
   var storage: StorageEvidence? = nil
+  var ioTiming: StorageTiming? = nil
 }
 struct ClientLoad: Codable, Identifiable {
   var gpuMsPerSecond: Double?
@@ -135,13 +144,15 @@ func diffCounter(_ a: Int?, _ b: Int?) -> Int? {
 }
 struct ProcessTracker {
   typealias IntervalIO = (read:Int?, written:Int?, partial:Bool)
-  // PID and the OS's raw birth stamp identify one lifetime. A child can
-  // outlive its owner, so keep that lifetime as well for interval accounting.
+  // A direct process has a provider and no parent owner (PID zero).
+  // An absent entry was outside the selected scope. Keep those distinct,
+  // even when an excluded process had readable counters in the raw graph.
   private struct Owner {
     let pid: Int, born: UInt64, provider: String
   }
   var last = [Int: Counter]()
   private var priorOwners = [Int:Owner]()
+  private var priorCores = 0
   // Used by the separate driver sampler only. A GPU queue can outlive a
   // change of attributed owner even while the PID and birth stay fixed.
   private(set) var pairedPIDs = Set<Int>()
@@ -158,6 +169,8 @@ struct ProcessTracker {
   ) -> Impact {
     pairedPIDs.removeAll(keepingCapacity:trackGPUPairs)
     var l = load
+    let cpuPair = am_cpu_divisor(Int32(clamping:priorCores),Int32(clamping:l.cores)) > 0
+    priorCores = l.cores
     var rows = [ImpactRow]()
     var notes = [String]()
     var others = [Int?]()
@@ -190,10 +203,10 @@ struct ProcessTracker {
         let route = am_process_route(graph.baseAddress,graph.count,index,Int64(monitor),children)
         let child = route.owner >= 0 && route.owner != index
         var owner: Owner?
-        if child {
+        if route.owner >= 0 {
           let origin = sample[Int(route.owner)]
           let label = graph[Int(route.owner)].provider.map { String(cString:$0) } ?? origin.name
-          owner = Owner(pid:origin.pid,born:origin.born,provider:label)
+          owner = Owner(pid:child ? origin.pid : 0,born:child ? origin.born : 0,provider:label)
           owners[r.pid] = owner
         }
         let previous = priorOwners[r.pid]
@@ -208,7 +221,7 @@ struct ProcessTracker {
         let reads = paired ? (io == nil ? delta(r.read,old?.read) : io?.read) : nil
         if writes != nil { l.sampled += 1 }
         var percent: Double?
-        if paired, let current = r.cpu, let prior = old?.cpu {
+        if paired, cpuPair, let current = r.cpu, let prior = old?.cpu {
           let value = am_process_cpu(prior,current,l.seconds)
           if value >= 0 { percent = value }
         }
@@ -217,24 +230,28 @@ struct ProcessTracker {
           l.monitorCPU = percent
           l.monitorWrites = writes
         }
-        guard route.owner >= 0 else {
+        guard let owner else {
           others.append(writes)
           continue
         }
         if trackGPUPairs && paired { pairedPIDs.insert(r.pid) }
-        let brand = owner?.provider ?? graph[i].provider.map { String(cString:$0) } ?? r.name
+        let brand = owner.provider
         let launcher = route.nested ? graph[Int(route.ancestor)].provider.map { String(cString:$0) } : nil
+        let energy = paired ? am_mac_energy_delta(old?.taskEnergyNJ ?? 0,r.taskEnergyNJ ?? 0,l.seconds) : -1
         rows.append(ImpactRow(
           born:r.born == 0 ? nil : r.born, launchedBy:launcher,
           parentAI:route.ancestor < 0 ? nil : sample[Int(route.ancestor)].pid, id:r.pid, parent:r.parent,
-          root:owner?.pid ?? r.pid, name:r.name, provider:brand, child:child, cpu:percent,
-          memory:r.memory, read:reads, written:writes, taskIOPartial:io?.partial == true ? true : nil))
+          root:child ? owner.pid : r.pid, name:r.name, provider:brand, child:child, cpu:percent,
+          memory:r.memory, read:reads, written:writes, taskIOPartial:io?.partial == true ? true : nil,
+          taskEnergyNJ:energy >= 0 ? Int(exactly:energy) : nil))
       }
     }
     priorOwners = owners
     last = records
     let pc = rows.compactMap { $0.cpu }
-    if !pc.isEmpty { l.cpu = pc.reduce(0, +) }
+    l.cpu = pc.isEmpty ? nil : pc.reduce(0, +)
+    l.cpuObservedSeconds = nil
+    l.meanMachineShare = nil
     l.memory = measuredSum(rows.map { $0.memory })
     l.read = measuredSum(rows.map { $0.read })
     l.written = measuredSum(rows.map { $0.written })
@@ -287,7 +304,15 @@ extension Load {
     return observed > 0 && observed <= seconds ? observed : nil
   }
   var processCPUDuration: Double? { duration(cpuObservedSeconds,for:cpu) }
-  var hostCPUDuration: Double? { duration(systemCPUObservedSeconds,for:systemCPU) }
+  var hostCPUDuration: Double? {
+    guard let systemCPU, systemCPU <= 100 else { return nil }
+    return duration(systemCPUObservedSeconds,for:systemCPU)
+  }
+  var hostGPUDuration:Double? {
+    guard let systemGPUPercent, systemGPUPercent <= 100 else { return nil }
+    return duration(gpuObservedSeconds,for:systemGPUPercent)
+  }
+  var linkedGPUDuration:Double? { duration(linkedGPUObservedSeconds,for:aiGPUMsPerSecond) }
   mutating func checkSampleSkew(_ notes: inout [String]) {
     sampleSkew = machineShare.map { am_process_skew($0, systemCPU ?? -1) }
     if sampleSkew == true {
@@ -305,7 +330,11 @@ extension Load {
     guard cores > 0 else { return nil }
     return raw.map { $0 / Double(cores) }
   }
-  var machineShare: Double? { share(cpu) }
+  var machineShare: Double? {
+    guard let raw = share(cpu), raw.isFinite, raw >= 0 else { return nil }
+    if let meanMachineShare { return meanMachineShare.isFinite && meanMachineShare >= 0 ? meanMachineShare : nil }
+    return raw
+  }
   func coreLabel(_ raw: Double?) -> String {
     raw.map { String(format: "%.2f", $0 / 100) } ?? "—"
   }

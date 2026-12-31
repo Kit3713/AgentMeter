@@ -49,8 +49,8 @@ enum Glance {
     case 2: return String(m.busyCount)
     case 3: return pct(l?.machineShare)
     case 4: return bytes(l?.memory)
-    case 5: return bytes(l.flatMap { perSecond($0.written, $0.seconds) })
-    case 6: return bytes(l.flatMap { perSecond($0.read, $0.seconds) })
+    case 5: return ChartGeometry.rateLabel(l?.storageRate(\.written))
+    case 6: return ChartGeometry.rateLabel(l?.storageRate(\.read))
     case 7: return m.cacheHitLabel()
     case 8: return compact(c.output)
     case 9: return compact(c.uncached)
@@ -64,7 +64,7 @@ enum Glance {
     case 18: return d.impact.map { String($0.linkedProcessCount) } ?? "—"
     case 19...22:
       guard m.today.indices.contains(i-19), let sample = m.tightest(i-19) else { return "—" }
-      return "\(sample.remaining)% " + sample.window
+      return ChartGeometry.allowanceLabel(sample.leftPct) + " " + sample.window
     case 23: return pct(l?.systemGPUPercent)
     case 24: return c.write.map { compact($0) } ?? "—"
     case 25: return c.reasoning.map { compact($0) } ?? "—"
@@ -197,18 +197,18 @@ struct DesktopPanelView: View {
   }
   private func limitRow(_ l: Sample, _ m: Meter) -> some View {
     let early = m.risk(l.provider, l.minutes).map { $0 < l.reset } ?? false
-    let warn = early || l.remaining <= 15
+    let warn = early || l.leftPct <= 15
     return HStack(spacing: 6) {
       Text(l.minutes == 300 ? "5h" : "7d").foregroundStyle(soft).frame(width: 18, alignment: .leading)
       GeometryReader { g in
         ZStack(alignment: .leading) {
           Capsule().fill(.white.opacity(0.13))
           Capsule().fill(warn ? Color.orange : palette[l.provider])
-            .frame(width: g.size.width * CGFloat(l.remaining) / 100)
+            .frame(width: g.size.width * CGFloat(l.leftPct) / 100)
         }
       }.frame(height: 5)
-      Text("\(l.remaining)% left").foregroundStyle(warn ? .orange : .white)
-        .frame(width: 58, alignment: .trailing)
+      Text(ChartGeometry.allowanceLabel(l.leftPct) + " left").foregroundStyle(warn ? .orange : .white)
+        .lineLimit(1).minimumScaleFactor(0.85).frame(width: 62, alignment: .trailing)
       Text(duration(l.reset - m.updated)).foregroundStyle(soft).frame(width: 48, alignment: .trailing)
     }
     .padding(.leading, 13)

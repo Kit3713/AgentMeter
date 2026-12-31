@@ -1,5 +1,6 @@
 #pragma once
 #include "../Desktop/planexplanation.h"
+#include "../Desktop/limits.h"
 #include <AgentMeterCore.h>
 
 // Synthetic, independently timed windows. The UI must display the Swift
@@ -66,6 +67,15 @@ inline bool run() {
     constexpr qint64 now = 1798416000;
     auto five = window(now,false);
     const auto week = window(now,true);
+    {
+        auto fractional=week;
+        fractional["remainingPct"]=15.46;
+        const auto choice=Limits::tightest({{"1/300",five},{"1/10080",fractional}},1);
+        if (choice.minutes!=10080 || choice.left!=15.46 ||
+            Limits::gaugeNumber(choice.left)!=QLocale().toString(15) ||
+            Limits::gaugeNumber(0.49)!="<1" || Limits::gaugeNumber(99.91)!=">99" ||
+            Limits::tightest({},1).minutes!=0) return fail(__LINE__);
+    }
     five["planGuidance"] = QJsonObject{{"title","About 2h 45m left · 5h limit"},
                                       {"detail","At recent pace, 5h could run out in 2h 10m · 5h resets in 3h"},
                                       {"recentWarning","At recent pace, 5h could run out in 2h 10m"},

@@ -21,6 +21,8 @@ jobs:
         run: |
           clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsApple.c -o "$RUNNER_TEMP/ai-apple"
           "$RUNNER_TEMP/ai-apple"
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/MacGPUCounters.c -framework CoreFoundation -o "$RUNNER_TEMP/gpu-counters"
+          "$RUNNER_TEMP/gpu-counters"
       - name: Compare the Mac installer and ZIP payloads without installing
         run: |
           version=$(python3 Packaging/Qt/release_version.py)
@@ -36,6 +38,9 @@ jobs:
           echo "PACKAGED_CLI=$app/Contents/Helpers/agentmeter" >> "$GITHUB_ENV"
       - run: '"$PACKAGED_CLI" --help'
       - run: python3 Tests/engine.py "$PACKAGED_CLI"
+      - run: python3 -B Tests/price_oracle.py
+      - run: python3 -B Tests/protocol_ledger.py "$PACKAGED_CLI"
+      - run: python3 -B Tests/lab_accuracy.py "$PACKAGED_CLI"
       - run: python3 Tests/analytics_parity.py "$PACKAGED_CLI"
       - run: python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 "$PACKAGED_CLI"
       - run: python3 Tests/execution_parity.py "$PACKAGED_CLI"
@@ -76,6 +81,9 @@ jobs:
           "$RUNNER_TEMP/ai-win-logic"
           clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/WindowsSystemPower.c -o "$RUNNER_TEMP/pm-win-logic"
           "$RUNNER_TEMP/pm-win-logic"
+          clang -std=gnu11 -Wall -Wextra -Werror -ISharedCore/include Tests/StorageETWLedger.c SharedCore/StorageDiskAudit.c -o "$RUNNER_TEMP/etw-ledger"
+          "$RUNNER_TEMP/etw-ledger"
+      - run: python3 -B Tests/price_oracle.py
       - run: python3 -B Tests/resource_reference.py --self-test
       - run: python3 -B Tests/mac_gauge_reference.py --self-test
       - run: swift test
@@ -355,6 +363,16 @@ jobs:
           python3 Tests/execution_parity.py .build/release/agentmeter build-desktop/agentmeter --qt-panels build-desktop/panel_tests
           python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/storage.py .build/release/agentmeter build-desktop/agentmeter
+      - name: Verify billing and model timing against independent synthetic data
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -B Tests/protocol_ledger.py build-desktop/Release/agentmeter.exe
+            python -B Tests/lab_accuracy.py build-desktop/Release/agentmeter.exe
+          else
+            python3 -B Tests/protocol_ledger.py build-desktop/agentmeter
+            python3 -B Tests/lab_accuracy.py build-desktop/agentmeter
+          fi
       - name: Measure synthetic launch, indexing, cached queries and idle polls
         shell: bash
         run: |

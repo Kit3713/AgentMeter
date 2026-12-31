@@ -47,6 +47,9 @@ struct Bucket {
     qint64 total() const { return fresh + cached + output; }
     void combine(const Bucket &b);
     qint64 metric(int index) const;
+private:
+    // In-memory addition only. No change to the Swift bridge or JSON.
+    std::array<double,4> priceCarry{};
 };
 struct Metrics : Bucket {
     QMap<qint64, Bucket> minutes;
@@ -112,6 +115,9 @@ struct Sample {
     // Only populated on the monitor's own sample after a full user scan.
     bool processScopeComplete = false;
     qint64 visibleProcesses = 0;
+#ifdef Q_OS_MACOS
+    quint64 taskEnergyNJ = 0;
+#endif
 };
 using Processes = QHash<qint64, Sample>;
 inline bool pairedProcess(const Sample &before,const Sample &now,double seconds) {
@@ -137,6 +143,7 @@ struct HostCounters {
     double cpuBusy=-1, cpuTotal=-1;
     int logicalCores=0;
 #if defined(Q_OS_LINUX)
+    AMLinuxHostTicks linuxCPU{};
     QList<AMLinuxIOCounter> disks;
     bool diskSample = false;
     AMLinuxServiceSet services{};

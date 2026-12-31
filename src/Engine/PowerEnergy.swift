@@ -24,6 +24,7 @@ struct PowerEnergy: Codable, Equatable {
   private(set) var gpuLinked = false
   private(set) var systemSensor: PowerSample.SystemSensor?
   private(set) var sensorSeconds: Double?
+  private(set) var taskCPUWh: Double?
 
   init(from: Int, until: Int) { self.from = from; self.until = until }
 
@@ -43,6 +44,18 @@ struct PowerEnergy: Codable, Equatable {
 
   mutating func add(_ load:Load) {
     guard let power = load.power else { return }
+    if let edge = load.powerSlices?.edge(load,from:max(from,(lastAt ?? -1)+1),until:until) {
+      guard let clipped = edge.power else { return }
+      let previous = samples
+      add(clipped,at:load.t,seconds:load.seconds)
+      if samples > previous {
+        if previous == 0 { firstAt = edge.first }
+        lastAt = edge.last
+        if let local = edge.local { lastLocalAt = local }
+        partial = limited || elapsed-localSeconds > 0.001
+      }
+      return
+    }
     add(power,at:load.t,seconds:load.seconds)
   }
 
@@ -81,6 +94,7 @@ struct PowerEnergy: Codable, Equatable {
       watts.map { (sum ?? 0) + $0*dt/3600 } ?? sum
     }
     systemWh = increment(systemWh,power.systemW)
+    taskCPUWh = increment(taskCPUWh,power.taskCPUW)
     localDirectWh = increment(localDirectWh,power.localW)
     clientWh = increment(clientWh,power.clientW)
     localChildWh = increment(localChildWh,power.localChildW)
@@ -117,6 +131,11 @@ struct PowerEnergy: Codable, Equatable {
   }
 
   var validEvidence:Bool {
+    if let taskCPUWh {
+      guard let aiWh,taskCPUWh.isFinite, taskCPUWh > 0, taskCPUWh <= aiWh+0.000001,
+            systemSensor == nil || systemSensor == .appleSMC,
+            sources.contains(where:{ [.device,.mixed,.battery].contains($0) }) else { return false }
+    }
     if let sensorSeconds {
       guard (0...seconds).contains(sensorSeconds) else { return false }
       if sensorSeconds > 0 && !sources.contains(where:{ [.battery,.device,.mixed].contains($0) }) { return false }

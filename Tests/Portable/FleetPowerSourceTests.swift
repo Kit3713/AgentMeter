@@ -10,7 +10,7 @@ final class FleetPowerSourceTests:XCTestCase {
   typealias Evidence = FleetInspection.PowerEvidence
   typealias Sensor = PowerSample.SystemSensor
   let now = 1_800_000_000
-  private let keys:Set<String> = ["systemSensor","averagingMilliseconds","sensorSeconds","sensorFraction"]
+  private let keys:Set<String> = ["systemSensor","averagingMilliseconds","sensorSeconds","sensorFraction","taskCPUW","taskCPUWh"]
 
   // Retain the exact previous enum here. A new unsupported raw value would
   // invalidate the entire containing archive row or direct machine report.
@@ -76,7 +76,8 @@ final class FleetPowerSourceTests:XCTestCase {
       let query = FleetToolQuery(name:.impactLive)
       let historical = try FleetToolQuery(Options(["inspect","studio","impact","--since","1h"]),now:now)
       for platform in ["macOS","Windows","Linux"] {
-        let power = direct(platform)
+        var power = direct(platform)
+        if platform == "macOS" { power.taskCPUW = 15 }
         let instant = sample(power,now)
         let before = try JSONDecoder().decode(PreviousReading.self,from:JSONEncoder().encode(instant.load))
         XCTAssertEqual(before.power?.source,.device)
@@ -107,9 +108,11 @@ final class FleetPowerSourceTests:XCTestCase {
         XCTAssertFalse(mark.matches(query,platform:platform == "macOS" ? "Linux":"macOS"))
         XCTAssertFalse(mark.matches(historical,platform:platform))
         XCTAssertEqual(mark.systemSensor,sensor(platform))
+        XCTAssertEqual(mark.taskCPUW,power.taskCPUW)
         XCTAssertEqual(mark.averagingMilliseconds,power.averagingMilliseconds)
         let previous = try XCTUnwrap(PowerSample.checked(projected["power"]))
         XCTAssertNil(previous.systemSensor)
+        XCTAssertNil(previous.taskCPUW)
         XCTAssertEqual(previous.systemW,power.systemW)
         XCTAssertEqual(previous.aiW,power.aiW)
         try Evidence.restore(mark,in:&projected,query:query)
@@ -117,6 +120,7 @@ final class FleetPowerSourceTests:XCTestCase {
         var interval:Row = ["from":energy.from,"until":energy.until,"powerEnergy":energy.json]
         let summary = try XCTUnwrap(Evidence.extract(from:&interval,query:historical,platform:platform))
         XCTAssertEqual(summary.sensorSeconds,10)
+        XCTAssertEqual(summary.taskCPUWh,power.taskCPUW.map { $0*10/3600 })
         XCTAssertEqual(summary.systemSensor,power.systemSensor)
         XCTAssertNil(summary.averagingMilliseconds)
         XCTAssertFalse(summary.matches(query,platform:platform))

@@ -64,7 +64,7 @@ final class FleetResourceSampleTests:XCTestCase {
           XCTAssertEqual(first["scope"] as? String,"host")
           let host = try tiles(panel,scope:"host")
           XCTAssertEqual(host["System CPU"],"71%")
-          XCTAssertEqual(host["Available memory"],"16 GB")
+          XCTAssertEqual(host["Available memory (est.)"],"16 GB")
           XCTAssertEqual(host["Host disk reads"],"200 kB/s")
           XCTAssertEqual(host["Host disk writes"],"600 kB/s")
           let ai = try tiles(panel,scope:"ai")
@@ -91,6 +91,13 @@ final class FleetResourceSampleTests:XCTestCase {
       missing.load.availableMemory = nil
       let legacy = try XCTUnwrap(FleetActivityPresentation.local(missing,platform:"macOS",disk:false,at:now+12))
       XCTAssertEqual(try tiles(legacy,scope:"host")["Installed memory"],"64 GB")
+      for system in ["Windows","Linux"] {
+        let total = try XCTUnwrap(FleetActivityPresentation.local(missing,platform:system,disk:false,at:now+12))
+        XCTAssertEqual(try tiles(total,scope:"host")["Total memory"],"64 GB")
+        XCTAssertNil(try tiles(total,scope:"host")["Installed memory"])
+      }
+      let windows = try XCTUnwrap(FleetActivityPresentation.local(impact,platform:"Windows",disk:false,at:now+12))
+      XCTAssertEqual(try tiles(windows,scope:"host")["Available memory"],"16 GB")
     }
   }
 
@@ -193,7 +200,7 @@ final class FleetResourceSampleTests:XCTestCase {
         return (chart?["points"] as? [Row] ?? []).compactMap { $0["value"] as? Double }
       }
       XCTAssertEqual(points("System CPU"),[20,0,71])
-      XCTAssertEqual(points("Available memory"),[500,0,16_000_000_000])
+      XCTAssertEqual(points("Available memory (est.)"),[500,0,16_000_000_000])
       XCTAssertEqual(points("Host disk reads"),[0,42,200_000])
       XCTAssertEqual(points("Host disk writes"),[20,0,600_000])
       XCTAssertEqual(points("AI CPU"),[3.5,6])

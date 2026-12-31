@@ -155,7 +155,14 @@ final class StorageLinuxIOTests:XCTestCase {
     moved.counters[1].timeNamespace = 2
     XCTAssertEqual(moved.delta(baseline).written,20)
     let reused = LinuxIOCapture(counters:[baseline.counters[0],item(3,50,1,inode:8,at:100)])
-    XCTAssertEqual(active.delta(reused).written,20)
+    // The old tail remains missing. A replacement born strictly after
+    // poll one starts from the kernel's zero, independent of numeric TID.
+    XCTAssertEqual(active.delta(reused).written,4116)
+    XCTAssertTrue(active.delta(reused).partial)
+    XCTAssertNil(active.delta(reused,disks:true).written)
+    var uncertain = active
+    uncertain.counters[1].generation = 100
+    XCTAssertEqual(uncertain.delta(reused).written,20)
   }
 
   func testDesktopBridgeRetainsPartialTaskCoverage() throws {

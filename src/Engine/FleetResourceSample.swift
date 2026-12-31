@@ -177,12 +177,12 @@ extension FleetActivityPresentation {
     }
     if (0.1...95).contains(load.seconds) {
       data["aiCPUPercent"] = load.machineShare
-      data["diskReadBytesPerSecond"] = perSecond(load.diskRead,load.seconds)
-      data["diskWriteBytesPerSecond"] = perSecond(load.diskWrite,load.seconds)
-      data["readBytesPerSecond"] = perSecond(load.read,load.seconds)
-      data["writeBytesPerSecond"] = perSecond(load.written,load.seconds)
-      data["directWriteBytesPerSecond"] = perSecond(load.direct,load.seconds)
-      data["childWriteBytesPerSecond"] = perSecond(load.children,load.seconds)
+      data["diskReadBytesPerSecond"] = load.storageRateBytes(\.diskRead)
+      data["diskWriteBytesPerSecond"] = load.storageRateBytes(\.diskWrite)
+      data["readBytesPerSecond"] = load.storageRateBytes(\.read)
+      data["writeBytesPerSecond"] = load.storageRateBytes(\.written)
+      data["directWriteBytesPerSecond"] = load.storageRateBytes(\.direct)
+      data["childWriteBytesPerSecond"] = load.storageRateBytes(\.children)
     }
     func tenths(_ value:Double?) -> Int {
       MachineReport.cpu(value).map { Int(($0 * 10).rounded()) } ?? -1
@@ -191,9 +191,9 @@ extension FleetActivityPresentation {
     for sample in Array(history.suffix(3600)) + [load]
       where sample.t > t-3600 && sample.t <= t && (0.1...95).contains(sample.seconds) {
       host.append([sample.t,tenths(sample.systemCPU),sample.availableMemory ?? -1,
-                   perSecond(sample.diskRead,sample.seconds) ?? -1,perSecond(sample.diskWrite,sample.seconds) ?? -1])
+                   sample.storageRateBytes(\.diskRead) ?? -1,sample.storageRateBytes(\.diskWrite) ?? -1])
       ai.append([sample.t,tenths(sample.machineShare),sample.memory ?? -1,
-                 perSecond(sample.written,sample.seconds) ?? -1,tenths(sample.share(sample.runtimeCPU))])
+                 sample.storageRateBytes(\.written) ?? -1,tenths(sample.share(sample.runtimeCPU))])
     }
     data["systemHistory"] = FleetResourceSample.recent(host,through:t)
     data["history"] = FleetResourceSample.recent(ai,through:t)

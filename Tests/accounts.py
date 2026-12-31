@@ -28,6 +28,10 @@ def check(binary, home):
         assert os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
         windows_data=Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop"
         assert not (windows_data/"accounts.json").exists() and not (windows_data/"claude-windows.json").exists()
+        # The aggregation check runs in the same Known Folder. Require the
+        # three reports below to be the only inputs to the account totals.
+        assert not any((windows_data/"DirectFleet").glob("*.agentmeter.json")), "Unexpected prior direct reports"
+        assert not any((windows_data/"DirectFleet").glob("*.linked")), "Unexpected prior hub reports"
         env.update(CLAUDE_CONFIG_DIR=str(home/".claude"),CODEX_HOME=str(home/".codex"))
     accounts = lambda *args: run("accounts", *args)
     version = run("--version", "--json")["client"]
@@ -112,6 +116,8 @@ def check(binary, home):
                     if "pace" in q:
                         assert q["pace"]["asOf"]==q["values"]["observed"]
         (storage/(name+".agentmeter.json")).write_text(json.dumps(report))
+    hosts=run("fleet","--by","hosts","--json")
+    assert {r["host"]:r["fresh"] for r in hosts["rows"]}=={"first":True,"second":True,"expired":False},hosts
     result=run("fleet","--by","accounts","--json")
     assert result["fresh"]==2 and result["stale"]==1 and not result["missing"],result
     shared=[r for r in result["rows"] if r["linked"]]

@@ -28,7 +28,7 @@ struct FleetDashboardPreview {
       guard am_valid_point(Int64(captured),0,Int64(point[0]),Int64(point[1]),Int64(point[2]),
                            Int64(point[3]),Int64(point[4])) else { continue }
       let minute = point[0]/60
-      if points[minute]?[0] ?? 0 <= point[0] { points[minute] = point }
+      if points[minute]?[0] ?? 0 <= point[0] { points[minute] = MachineReport.measuredPoint(point) }
     }
     return points.keys.sorted().compactMap { points[$0] }
   }
@@ -45,9 +45,9 @@ struct FleetDashboardPreview {
       if let source = report.collectorState, ["desktop","history","on-demand","unknown"].contains(source) {
         row["collectorState"] = source
       } else if report.collectorSnapshot == true { row["collectorState"] = "desktop" }
-      row["systemCPUPercent"] = report.systemCPUPercent
-      row["aiCPUPercent"] = report.aiCPUPercent
-      row["runtimeCPUPercent"] = report.runtimeCPUPercent
+      row["systemCPUPercent"] = MachineReport.cpu(report.systemCPUPercent)
+      row["aiCPUPercent"] = MachineReport.cpu(report.aiCPUPercent)
+      row["runtimeCPUPercent"] = MachineReport.cpu(report.runtimeCPUPercent)
       row["aiMemoryBytes"] = report.aiMemoryBytes
       row["runtimeMemoryBytes"] = report.runtimeMemoryBytes
       row["writeBytesPerSecond"] = report.writeBytesPerSecond
@@ -130,7 +130,7 @@ struct FleetDashboardPreview {
       row["tools"] = tools.map { t -> ObjectMap in
         var values:ObjectMap = ["id":t.id,"processes":t.processes,"children":t.children,"agents":t.agents,
                                 "input":t.input,"cached":t.cached,"output":t.output,"records":t.records,"priced":t.priced]
-        values["cpuPercent"] = t.cpuPercent
+        values["cpuPercent"] = MachineReport.cpu(t.cpuPercent)
         values["memoryBytes"] = t.memoryBytes
         values["readBps"] = t.readBps
         values["writeBps"] = t.writeBps
@@ -158,7 +158,7 @@ struct FleetDashboardPreview {
         }
       }
       var records = visible.map { entry -> ObjectMap in
-        let values = entry.values.filter { fields.contains($0.key) && $0.value >= 0 }
+        let values = entry.withMeasuredCPU.values.filter { fields.contains($0.key) && $0.value >= 0 }
         var result:ObjectMap = ["tool":entry.tool,"values":values]
         result["cacheKnown"] = entry.cacheKnown
         result["records"] = entry.records

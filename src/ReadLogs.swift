@@ -17,8 +17,9 @@ private func subset(_ value:Any?,of total:Int) -> Int? {
 // alias. A disagreement must follow the invalid-counter path. This value
 // is rejected by reportedCount and never stored as a measurement.
 private let conflictingCounter = -1
+private func provided(_ value:Any?) -> Bool { value != nil && !(value is NSNull) }
 private func matchingCounter(_ first:Any?,_ second:Any?) -> Any? {
-  guard let first, !(first is NSNull) else { return second }
+  guard let first, !(first is NSNull) else { return provided(second) ? second : nil }
   guard let second, !(second is NSNull) else { return first }
   guard let value = reportedCount(first), reportedCount(second) == value else { return conflictingCounter }
   return first
@@ -186,13 +187,18 @@ final class LogReader {
     let declared = usage["cache_creation_input_tokens"]
     let short = extra?["cache-5m"], long = extra?["cache-1h"]
     let split = short.flatMap { a in long.map { a + $0 } }
-    let written = reportedCount(declared) ?? (declared == nil ? reportedCount(split) : nil)
+    let written = provided(declared) ? reportedCount(declared) : reportedCount(split)
     var counts = Counts(fresh:number(usage,"input_tokens") + (written ?? 0),
                         cached:number(usage,"cache_read_input_tokens"),output:output,write:written,
                         reasoning:subset(details?["thinking_tokens"],of:output),telemetry:extra)
       .notingCache(usage["cache_read_input_tokens"],input:usage["input_tokens"])
-    if (declared != nil && !(declared is NSNull) && written == nil) ||
+    if (provided(declared) && written == nil) ||
+       (provided(usage["cache_creation"]) && creation == nil) ||
+       (provided(creation?["ephemeral_5m_input_tokens"]) && short == nil) ||
+       (provided(creation?["ephemeral_1h_input_tokens"]) && long == nil) ||
        (short ?? 0) + (long ?? 0) > (written ?? 0) || (split != nil && split != written) {
+      counts.telemetry?["cache-5m"] = nil
+      counts.telemetry?["cache-1h"] = nil
       counts.markInvalidWrite()
     }
     return counts
@@ -200,16 +206,19 @@ final class LogReader {
 
   // OpenAI's two TTL buckets are disjoint subsets of the prompt. Keep
   // writes inside fresh input, then let pricing partition that input once.
-  private func cacheWrites(_ usage:ObjectMap, details:ObjectMap?, counts:inout Counts) {
-    let raw = matchingCounter(usage["cache_write_input_tokens"],details?["cache_write_tokens"])
-    let lifetimes = details?["cache_write_tokens_details"] as? ObjectMap
-    guard raw != nil || lifetimes != nil else { return }
-    let short = reportedCount(lifetimes?["ttl_30m_tokens"])
-    let long = reportedCount(lifetimes?["ttl_12h_tokens"])
+  private func cacheWrites(_ usage:ObjectMap, details:ObjectMap?, alias:ObjectMap? = nil, counts:inout Counts) {
+    let writes = matchingCounter(details?["cache_write_tokens"],alias?["cache_write_tokens"])
+    let raw = matchingCounter(usage["cache_write_input_tokens"],writes)
+    let first = details?["cache_write_tokens_details"], second = alias?["cache_write_tokens_details"]
+    guard raw != nil || provided(first) || provided(second) else { return }
+    let a = first as? ObjectMap, b = second as? ObjectMap
+    let short = reportedCount(matchingCounter(a?["ttl_30m_tokens"],b?["ttl_30m_tokens"]))
+    let long = reportedCount(matchingCounter(a?["ttl_12h_tokens"],b?["ttl_12h_tokens"]))
     let split = short.flatMap { a in long.map { a + $0 } }
     counts.write = subset(raw ?? split,of:counts.fresh)
-    if let lifetimes, !lifetimes.isEmpty {
-      guard let short, let long, let split, split == counts.write else {
+    if provided(first) || provided(second) {
+      guard !provided(first) || a != nil, !provided(second) || b != nil,
+            let short, let long, let split, split == counts.write else {
         counts.markInvalidWrite()
         return
       }
@@ -220,6 +229,45 @@ final class LogReader {
     } else if counts.write == nil, raw != nil, !(raw is NSNull) {
       counts.markInvalidWrite()
     }
+  }
+
+  // Bedrock can report a write total, an array partitioned by retention
+  // duration, or both. One full breakdown is sufficient. Inconsistent detail
+  // cannot justify pricing all writes at the shorter tariff.
+  private static func bedrock(_ usage:ObjectMap) -> Counts? {
+    guard let input = reportedCount(usage["inputTokens"]),
+          let output = reportedCount(usage["outputTokens"]),
+          let total = reportedCount(usage["totalTokens"]) else { return nil }
+    let readField = usage["cacheReadInputTokens"], writeField = usage["cacheWriteInputTokens"]
+    let read = reportedCount(readField) ?? 0
+    guard !provided(readField) || reportedCount(readField) != nil else { return nil }
+    let declared = reportedCount(writeField)
+    var invalid = provided(writeField) && declared == nil
+    var split:[String:Int]?
+    if provided(usage["cacheDetails"]) {
+      if let rows = usage["cacheDetails"] as? [ObjectMap], rows.count <= 2 {
+        var amounts = [String:Int]()
+        for row in rows {
+          guard let ttl = row["ttl"] as? String, ttl == "1h" || ttl == "5m", amounts[ttl] == nil,
+                let value = reportedCount(row["inputTokens"]) else { invalid = true; break }
+          amounts[ttl] = value
+        }
+        if !invalid {
+          split = ["cache-5m":amounts["5m"] ?? 0,"cache-1h":amounts["1h"] ?? 0]
+        }
+      } else { invalid = true }
+    }
+    let detailed = split?.values.reduce(0,+)
+    if let declared, let detailed, declared != detailed { invalid = true }
+    let write = declared ?? detailed
+    // Exporters differ on whether input already includes cache reads and
+    // writes. The independent total must agree with one complete partition.
+    guard total == input + output + read + (write ?? 0) || total == input + output,
+          total >= output + read + (write ?? 0) else { return nil }
+    var counts = Counts(fresh:total-output-read,cached:read,output:output,write:write,
+                        telemetry:invalid ? nil : split).notingCache(readField,input:usage["inputTokens"])
+    if invalid { counts.markInvalidWrite() }
+    return counts
   }
   // Stable local fingerprints for deduplication only. Do not persist tool arguments or raw IDs.
   static func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
@@ -478,7 +526,8 @@ final class LogReader {
         let details = u["input_tokens_details"] as? ObjectMap
         let cachedValue = matchingCounter(u["cached_input_tokens"],details?["cached_tokens"])
         let cached = subset(cachedValue,of:input) ?? 0
-        let thoughts = u["reasoning_output_tokens"] ?? (u["output_tokens_details"] as? ObjectMap)?["reasoning_tokens"]
+        let thoughts = matchingCounter(u["reasoning_output_tokens"],
+                                       (u["output_tokens_details"] as? ObjectMap)?["reasoning_tokens"])
         var counts = Counts(fresh:input-cached,cached:cached,output:output,reasoning:subset(thoughts,of:output))
           .notingCache(cachedValue,input:u["input_tokens"])
         cacheWrites(u,details:details,counts:&counts)
@@ -655,39 +704,38 @@ extension LogReader {
       guard let input=valid(tokens["input_tokens"]), let output=valid(tokens["output_tokens"]) else { return }
       counts=Counts(fresh:input,output:output)
     } else if let u=json["usage"] as? ObjectMap, u["inputTokens"] != nil {
-      // Bedrock exporters differ in whether the cache is included in input.
-      // Only accept an interpretation that reconciles with the reported total.
-      guard let input=valid(u["inputTokens"]),let output=valid(u["outputTokens"]),
-        let total=valid(u["totalTokens"]),let read=valid(u["cacheReadInputTokens"] ?? 0),
-        let write=valid(u["cacheWriteInputTokens"] ?? 0),
-        total==input+output+read+write || total==input+output,
-        total>=output+read+write else { return }
-      counts=Counts(fresh:total-output-read,cached:read,output:output,write:valid(u["cacheWriteInputTokens"]))
-        .notingCache(u["cacheReadInputTokens"], input: input)
+      guard let measured = Self.bedrock(u) else { return }
+      counts = measured
     } else if let usage = json["usage"] as? ObjectMap {
-      guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
-        let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
-      if usage["input_tokens"] != nil && (usage["cache_creation_input_tokens"] != nil ||
-        usage["cache_creation"] != nil || usage["cache_read_input_tokens"] != nil || usage["server_tool_use"] != nil) {
+      guard let input = valid(matchingCounter(usage["prompt_tokens"],usage["input_tokens"])),
+            let out = valid(matchingCounter(usage["completion_tokens"],usage["output_tokens"])) else { return }
+      if provided(usage["input_tokens"]) && (provided(usage["cache_creation_input_tokens"]) ||
+        provided(usage["cache_creation"]) || provided(usage["cache_read_input_tokens"]) || provided(usage["server_tool_use"])) {
         counts = anthropic(usage)
       } else {
-        let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
-        var rawCache = matchingCounter(details?["cached_tokens"],
-                                       matchingCounter(usage["prompt_cache_hit_tokens"],usage["cached_tokens"]))
+        let promptDetails = usage["prompt_tokens_details"] as? ObjectMap
+        let inputDetails = usage["input_tokens_details"] as? ObjectMap
+        let details = promptDetails ?? inputDetails
+        let nested = matchingCounter(promptDetails?["cached_tokens"],inputDetails?["cached_tokens"])
+        let direct = matchingCounter(usage["cached_input_tokens"],usage["cached_tokens"])
+        var rawCache = matchingCounter(nested,matchingCounter(usage["prompt_cache_hit_tokens"],direct))
         // DeepSeek's hit and miss counters partition the inclusive prompt.
         if let misses = usage["prompt_cache_miss_tokens"], !(misses is NSNull),
            let hits = reportedCount(rawCache), reportedCount(misses) != input-hits {
           rawCache = conflictingCounter
         }
         let cached = subset(rawCache,of:input) ?? 0
-        let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
+        let completionDetails = usage["completion_tokens_details"] as? ObjectMap
+        let outputDetails = usage["output_tokens_details"] as? ObjectMap
+        let detailsOut = completionDetails ?? outputDetails
         let extra = fields([("audio-input",details?["audio_tokens"]),("audio-output",detailsOut?["audio_tokens"]),
                             ("accepted-prediction",detailsOut?["accepted_prediction_tokens"]),
                             ("rejected-prediction",detailsOut?["rejected_prediction_tokens"])])
         // Grok Chat can report final text and reasoning separately. Require
         // independent reconciliation before adding reasoning to the output.
         // Responses and ordinary OpenAI completions already include it.
-        let thoughts = valid(detailsOut?["reasoning_tokens"])
+        let reasoning = matchingCounter(completionDetails?["reasoning_tokens"],outputDetails?["reasoning_tokens"])
+        let thoughts = valid(matchingCounter(usage["reasoning_output_tokens"],reasoning))
         var output = out
         if let thoughts, thoughts > 0, usage["completion_tokens"] != nil,
            valid(usage["total_tokens"]) == input + out + thoughts,
@@ -697,7 +745,7 @@ extension LogReader {
         counts = Counts(fresh:input-cached,cached:cached,output:output,
                         reasoning:thoughts.flatMap { $0 <= output ? $0:nil },telemetry:extra)
           .notingCache(rawCache, input: input)
-        cacheWrites(usage,details:details,counts:&counts)
+        cacheWrites(usage,details:inputDetails,alias:promptDetails,counts:&counts)
       }
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
@@ -712,7 +760,7 @@ extension LogReader {
     if let t=json["timings"] as? ObjectMap, !ollama, lab == nil || lab?.runtime == "llama.cpp" {
       func ms(_ key:String) -> Int? {
         guard let n=t[key] as? NSNumber, !isBoolean(n),
-          (0...86400000).contains(n.doubleValue), dedicated || n.doubleValue >= 0.5 else { return nil }
+          (0...86400000).contains(n.doubleValue) else { return nil }
         return Int(n.doubleValue.rounded())
       }
       var extra=counts.telemetry ?? [:]
@@ -720,12 +768,14 @@ extension LogReader {
       if predicted == counts.output, let duration=ms("predicted_ms") {
         extra["eval-ms"]=duration
       }
-      let fallbackRead = dedicated && counts.cacheObserved ? counts.cached : 0
+      let fallbackRead = counts.cacheObserved ? counts.cached : 0
       let read = valid(t["cache_n"] ?? fallbackRead)
       let processed = valid(t["prompt_n"])
       let total = counts.fresh + counts.cached
       let duration = ms("prompt_ms")
+      let invalidCache = extra["cache-observed"] == 0
       if dedicated {
+        if invalidCache { extra["timing-conflict"] = 1 }
         if let predicted, predicted != counts.output { extra["timing-conflict"] = 1 }
         if let read, counts.cacheObserved && counts.cached != read { extra["timing-conflict"] = 1 }
         if let processed, let read, processed + read != total,
@@ -733,8 +783,8 @@ extension LogReader {
           extra["timing-conflict"] = 1
         }
       }
-      if let n = processed, let read, n+read == total, (counts.cached==read || !counts.cacheObserved),
-         counts.write==nil, dedicated || duration != nil {
+      if !invalidCache, let n = processed, let read, n+read == total,
+         (counts.cached==read || !counts.cacheObserved), counts.write==nil {
         // A missing timer cannot erase a separately reported cache count.
         counts.cached = read
         counts.fresh = n
@@ -755,21 +805,30 @@ extension LogReader {
         if fields[destination] == nil, let n = json[source] as? NSNumber, !isBoolean(n),
            (0...86_400_000).contains(n.doubleValue) {
           fields[destination] = Int(n.doubleValue.rounded())
+          LabEvidence.keepDuration(String(destination.dropLast(3)),milliseconds:n,in:&fields)
         }
       }
       counts.telemetry = fields.isEmpty ? nil : fields
     }
-    if dedicated && LabResponse.remote(json) {
+    if LabResponse.remote(json) {
       // Keep usage once for the source, excluding remote execution from
       // local rates and residency evidence. Never store the remote host.
       var fields = counts.telemetry ?? [:]
-      for key in ["eval-ms","prefill-ms","prefill-count","ttft-ms","load-ms","total-ms"] { fields[key] = nil }
+      for key in ["eval-ms","eval-nanos","prefill-ms","prefill-nanos","prefill-count",
+                  "ttft-ms","ttft-nanos","load-ms","load-nanos","total-ms","total-nanos"] { fields[key] = nil }
       fields["remote-execution"] = 1
       counts.telemetry = fields
     }
     if lab?.kind == .request && counts.telemetry?["finish-code"] == 5 { lab?.kind = .failed }
     counts.lab = lab
-    lab?.apply(to:&counts,native:json)
+    if let lab {
+      lab.apply(to:&counts,native:json)
+    } else if !dedicated, ollama || json["timings"] != nil,
+              let timing = LabEvidence.parse(json), timing.runtime == "llama.cpp" || timing.runtime == "ollama" {
+      // API folders can receive the same native timing fields. Preserve
+      // precision without treating those responses as local lab activity.
+      timing.apply(to:&counts,native:json)
+    }
     withUsage = counts.total > 0
     let session = (json["session"] as? String).flatMap {
       $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))

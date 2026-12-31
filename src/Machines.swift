@@ -48,6 +48,11 @@ struct FleetTool: Identifiable, Codable {
   var cacheReading:CacheReading { CacheReading(cached,known:cacheKnown,records:records) }
   var cacheLabel:String { cacheReading.label }
   var cachePartial:Bool { cacheReading.partial }
+  var withMeasuredCPU: Self {
+    var result = self
+    result.cpuPercent = MachineReport.cpu(cpuPercent)
+    return result
+  }
   var total:Int { input + cached + output }
   var valid:Bool {
     let known = ["Codex","Claude","Antigravity","Grok","Cursor","OpenCode","Windsurf","Gemini","ChatGPT","Local AI","Other"]
@@ -80,7 +85,9 @@ struct FleetSummary: Codable {
     let host:String, value:Double
   }
   var leaders = [String:Leader]()
-  var reporting = [String:Int]()
+  var reporting = ["cpuPercent":0,"runtimeCPUPercent":0,"memoryBytes":0,"writeBps":0,
+                   "processStorage":0,"windowsTransfers":0,"jobs":0,"tokens":0,"estimatedAgents":0,
+                   "records":0,"estimatedUSD":0,"incompletePricing":0]
   private mutating func measure(_ key:String,_ host:String,_ value:Double?) {
     guard let value else { return }
     reporting[key,default:0] += 1
@@ -93,6 +100,9 @@ struct FleetSummary: Codable {
   var tokens = 0, priced = 0, records = 0
   var cached:Int?, cacheKnown:Int?
   var estimatedUSD:Double?, aiCPUPercent:Double?, memoryBytes:Int?, writeBps:Int?
+  // Local inventory fields only. Existing reports still publish their own
+  // per-process measurement, which has a different boundary on Windows.
+  var reportingCores:Int?, processStorageBps:Int?, windowsTransferBps:Int?
   var byProvider = [String:Int]()
   init(_ reports:[MachineReport], now:Int) {
     var cores = 0, cpu = 0.0
@@ -100,45 +110,75 @@ struct FleetSummary: Codable {
     for r in reports {
       guard r.fresh(now) else { stale += 1; continue }
       hosts += 1
-      measure("cpuPercent",r.id,r.aiCPUPercent)
+      let measuredCPU = MachineReport.cpu(r.aiCPUPercent)
+      let runtimeCPU = MachineReport.cpu(r.runtimeCPUPercent)
+      measure("cpuPercent",r.id,measuredCPU)
       measure("memoryBytes",r.id,r.aiMemoryBytes.map(Double.init))
       measure("writeBps",r.id,r.writeBytesPerSecond.map(Double.init))
-      measure("runtimeCPUPercent",r.id,r.runtimeCPUPercent)
-      if r.partial { partialHosts += 1 }
-      if let n = r.aiCPUPercent { cores += r.cores; cpu += n * Double(r.cores) }
+      measure("runtimeCPUPercent",r.id,runtimeCPU)
+      if r.partial || measuredCPU != r.aiCPUPercent || runtimeCPU != r.runtimeCPUPercent { partialHosts += 1 }
+      if let n = measuredCPU { cores += r.cores; cpu += n * Double(r.cores) }
       if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
-      if let n = r.writeBytesPerSecond { writeBps = (writeBps ?? 0) + n }
+      if let n = r.writeBytesPerSecond {
+        writeBps = (writeBps ?? 0) + n
+        if r.platform == "Windows" {
+          windowsTransferBps = (windowsTransferBps ?? 0) + n
+          reporting["windowsTransfers",default:0] += 1
+        } else {
+          processStorageBps = (processStorageBps ?? 0) + n
+          reporting["processStorage",default:0] += 1
+        }
+      }
+      if let n = r.jobs { jobs += n; reporting["jobs",default:0] += 1 }
+      if r.tools != nil || r.tokens != nil { reporting["tokens",default:0] += 1 }
+      if r.tools != nil { detailed += 1; reporting["estimatedAgents",default:0] += 1 }
       guard let tools = r.tools, !tools.isEmpty else {
+        var usage = false
         for row in r.tokens ?? [] {
           tokens += row.input + row.cached + row.output
           if row.input + row.cached + row.output > 0 {
+            usage = true
             cached = (cached ?? 0) + row.cached
             cache.add(CacheReading(row.cached))
           }
         }
+        if usage { reporting["incompletePricing",default:0] += 1 }
+        else if r.tools != nil { reporting["records",default:0] += 1 }
         continue
       }
-      detailed += 1
-      jobs += r.jobs ?? 0
+      var hasRecords = true, hasPrice = false, incompletePrice = r.tokensPartial == true
       for tool in tools {
         estimatedAgents += tool.agents
         byProvider[tool.id,default:0] += tool.agents
         tokens += tool.total
         if tool.total > 0 {
+          if tool.records == 0 { hasRecords = false }
+          if tool.estimatedUSD == nil || tool.priced < tool.records { incompletePrice = true }
           cached = (cached ?? 0) + tool.cached
           cache.add(tool.cacheReading)
         }
         records += tool.records
         priced += tool.priced
-        if let cost = tool.estimatedUSD { estimatedUSD = (estimatedUSD ?? 0) + cost }
+        if let cost = tool.estimatedUSD {
+          hasPrice = true
+          estimatedUSD = (estimatedUSD ?? 0) + cost
+        }
       }
+      if hasRecords { reporting["records",default:0] += 1 }
+      if hasPrice { reporting["estimatedUSD",default:0] += 1 }
+      if incompletePrice || !hasRecords { reporting["incompletePricing",default:0] += 1 }
     }
-    if cores > 0 { aiCPUPercent = cpu/Double(cores) }
+    if cores > 0 { reportingCores = cores; aiCPUPercent = cpu/Double(cores) }
     cacheKnown = cache.known
   }
+  var apiLabel:String? {
+    let partial = priced < records || (reporting["incompletePricing"] ?? 0) > 0
+    return estimatedUSD.map { APICost.usd($0) + (partial ? "*" : "") }
+  }
   var label:String {
-    let price = estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—"
-    return "\(hosts) live · \(partialHosts) partial · \(stale) stale · \(detailed) detailed · ≈\(estimatedAgents) agents · \(compact(tokens)) tokens · API est. \(price)"
+    let agents = (reporting["estimatedAgents"] ?? 0) == 0 ? "—" : "≈\(estimatedAgents)"
+    let usage = (reporting["tokens"] ?? 0) == 0 ? "—" : compact(tokens)
+    return "\(hosts) live · \(partialHosts) partial · \(stale) stale · \(detailed) detailed · \(agents) agents · \(usage) tokens · API est. \(apiLabel ?? "—")"
   }
 }
 
@@ -221,6 +261,16 @@ struct MachineReport: Identifiable, Codable {
   static func cpu(_ percentage: Double?) -> Double? {
     guard let percentage, (0...100).contains(percentage) else { return nil }
     return percentage
+  }
+  // Some v1 reporters admitted one point above the host's capacity to
+  // tolerate CPU tick skew. Preserve the observation and other counters,
+  // but never turn it into a CPU sample in a mean, ranking or chart.
+  static func measuredPoint(_ point:[Int]) -> [Int] {
+    guard point.count == 5, point[1] > 1000 || point[4] > 1000 else { return point }
+    var row = point
+    if row[1] > 1000 { row[1] = -1 }
+    if row[4] > 1000 { row[4] = -1 }
+    return row
   }
   var historyKey: String { machineID ?? "legacy:" + id.lowercased() }
   var partial: Bool { truncated == true || tokensPartial == true || (tools == nil && tokens == nil) }
@@ -369,12 +419,12 @@ struct MachineReport: Identifiable, Codable {
     aiMemoryBytes = l.memory
     runtimeCPUPercent = Self.cpu(l.share(cpuSum(sample.localRows)))
     runtimeMemoryBytes = measuredSum(sample.localRows.map { $0.memory })
-    writeBytesPerSecond = perSecond(l.written, l.seconds)
-    readBytesPerSecond = perSecond(l.read, l.seconds)
-    diskReadBytesPerSecond = perSecond(l.diskRead, l.seconds)
-    diskWriteBytesPerSecond = perSecond(l.diskWrite, l.seconds)
-    directWriteBytesPerSecond = perSecond(l.direct, l.seconds)
-    childWriteBytesPerSecond = perSecond(l.children, l.seconds)
+    writeBytesPerSecond = l.storageRateBytes(\.written)
+    readBytesPerSecond = l.storageRateBytes(\.read)
+    diskReadBytesPerSecond = l.storageRateBytes(\.diskRead)
+    diskWriteBytesPerSecond = l.storageRateBytes(\.diskWrite)
+    directWriteBytesPerSecond = l.storageRateBytes(\.direct)
+    childWriteBytesPerSecond = l.storageRateBytes(\.children)
     linked = sample.linkedProcessCount
     measured = max(sample.rows.filter { $0.cpu != nil }.count,l.measuredCPU ?? 0)
     runtimes = Set(sample.localRows.map { $0.provider }).sorted()
@@ -692,11 +742,13 @@ enum MachineCommand {
     var lines = [fleet.label]
     for r in reports {
       let state = r.routePaused ? "PAUSED" : r.fresh(now) ? "current" : "STALE"
-      let text = [r.id,r.platform,state,"age=\(max(0,now-r.timestamp))s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
-                  "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:",")]
+      let text = [r.id,r.platform,state,"age=\(max(0,now-r.timestamp))s","AI",pct(MachineReport.cpu(r.aiCPUPercent)),
+                  "runtimes",pct(MachineReport.cpu(r.runtimeCPUPercent)),"RAM",bytes(r.aiMemoryBytes),
+                  r.platform == "Windows" ? "process-transfers" : "process-writes",bytes(r.writeBytesPerSecond)+"/s",
+                  r.runtimes.joined(separator:",")]
       lines.append(text.joined(separator:" "))
       for tool in r.tools ?? [] {
-        lines.append("  \(tool.id) ≈ \(tool.agents) agents \(pct(tool.cpuPercent)) CPU \(bytes(tool.memoryBytes)) RAM \(tool.total) tokens \(tool.costText)")
+        lines.append("  \(tool.id) ≈ \(tool.agents) agents \(pct(MachineReport.cpu(tool.cpuPercent))) CPU \(bytes(tool.memoryBytes)) RAM \(tool.total) tokens \(tool.costText)")
       }
       for model in r.models ?? [] { lines.append("  " + model.line) }
       if let history = r.history { lines.append("  \(history.count) resource samples · use --json for measurements") }

@@ -77,9 +77,22 @@ struct StorageRange {
 
 struct StorageSpan {
   static let tolerance = 1.05
-  static func follows(_ prior:Int?,end:Int,seconds:Double) -> Bool {
-    guard let prior else { return true }
-    return end > prior && Double(end-prior) + tolerance >= seconds
+  /// A truncated end timestamp can hide part of a second. The same error
+  /// cannot recur independently on every adjacent interval. Track the
+  /// earliest possible end offset after fitting each accepted duration.
+  struct Timeline {
+    private var last:Int?
+    private var offset = 0.0
+    mutating func accept(end:Int,seconds:Double) -> Bool {
+      if let last {
+        guard end > last else { return false }
+        let next = max(0,offset + seconds - Double(end-last))
+        guard next <= StorageSpan.tolerance + 1e-9 else { return false }
+        offset = next
+      }
+      last = end
+      return true
+    }
   }
   private var seconds = 0.0
   private var end = 0
@@ -112,7 +125,7 @@ struct StorageTotals {
   var pairedWrites: Int?, pairedHost: Int?
   var peak: Double?, peakAt: Int?, first: Int?, last: Int?
   var firstSpace: Int?, lastSpace: Int?, spaceStart: Int?, spaceEnd: Int?, driveSize: Int?
-  var lastEnd: Int?
+  private var timeline = StorageSpan.Timeline()
   init(_ range:Range<Int>) { self.range = range }
 
   // End timestamps are integral seconds. Keep the full coverage denominator
@@ -133,13 +146,6 @@ struct StorageTotals {
       incomplete += 1
       return false
     }
-    // An overlapping capture can come from another collector or a backwards
-    // clock adjustment. Do not count an ambiguous byte delta twice. Integer
-    // sample times can round a measured interval by up to one second.
-    guard StorageSpan.follows(lastEnd,end:l.t,seconds:l.seconds) else {
-      incomplete += 1
-      return false
-    }
     let extra = l.storage
     // A copied Windows archive can contain transfer counters on a host
     // measuring storage I/O (or vice versa). Never merge these byte totals.
@@ -147,13 +153,16 @@ struct StorageTotals {
       mismatches += 1
       return false
     }
-    let diskTime = (l.diskWrite ?? -1) >= 0 ? extra?.host ?? l.seconds : 0
-    let processTime = (l.written ?? -1) >= 0 ? extra?.observed ?? l.seconds : 0
-    guard diskTime >= 0, diskTime <= l.seconds + 0.001, processTime >= 0,
-          processTime <= l.seconds + 0.001,
-          (l.diskWrite ?? 0) <= 0 || diskTime > 0,
-          (l.written ?? 0) <= 0 || processTime > 0 else { incomplete += 1; return false }
-    lastEnd = l.t
+    let diskTime = l.storageSeconds(\.diskWrite) ?? 0
+    let processTime = l.storageSeconds(\.written) ?? 0
+    guard l.diskWrite == nil || diskTime > 0,
+          l.written == nil || processTime > 0 else { incomplete += 1; return false }
+    // An overlapping capture can come from another collector or a backwards
+    // clock adjustment. Only a usable row may advance the accepted timeline.
+    guard timeline.accept(end:l.t,seconds:l.seconds) else {
+      incomplete += 1
+      return false
+    }
     if l.processScopeComplete == false || extra?.endpointCoveragePartial == true {
       surveyGap = true
       endpointCoveragePartial = true
@@ -194,8 +203,8 @@ struct StorageTotals {
       legacy += 1
       endpointCoveragePartial = true
     }
-    host.observe(diskTime,through:l.t,in:range)
-    app.observe(processTime,through:l.t,in:range)
+    host.observe(StorageTiming.visible(l,\.host,seconds:diskTime,in:range),through:l.t,in:range)
+    app.observe(StorageTiming.visible(l,\.observed,seconds:processTime,in:range),through:l.t,in:range)
     if diskTime + 0.001 < l.seconds || processTime + 0.001 < l.seconds ||
        extra?.endpointCoveragePartial == true { incomplete += 1 }
     if let n = l.written, n >= 0, processTime > 0 {
@@ -215,7 +224,7 @@ struct StorageTotals {
        let denominator = extra == nil ? l.diskWrite : extra?.matchedHost,
        numerator >= 0, numerator <= (l.written ?? -1),
        denominator >= 0, denominator <= (l.diskWrite ?? -1) {
-      matched.observe(both,through:l.t,in:range)
+      matched.observe(StorageTiming.visible(l,\.matched,seconds:both,in:range),through:l.t,in:range)
       pairedWrites = try Self.sum(pairedWrites,numerator)
       pairedHost = try Self.sum(pairedHost,denominator)
     }

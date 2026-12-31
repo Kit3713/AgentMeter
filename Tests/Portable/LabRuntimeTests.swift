@@ -101,6 +101,68 @@ final class LabRuntimeTests: IndexFixture {
     }
   }
 
+  func testForwardedRecordsStayInTotalsAndOutOfLocalPriceAndEnergyScenarios() throws {
+    try isolated { _ in
+      var local = ollama("local",ago:0)
+      local["agentmeter"] = ["request_energy_wh":0.5]
+      let unidentified:Row = ["id":"older","model":"unknown","created":now,
+                              "input":40,"cached":4,"output":6]
+      var remote = ollama("remote",ago:1)
+      remote["remote_model"] = "private-fixture"
+      remote["prompt_eval_count"] = 200_000
+      remote["prompt_eval_cached_count"] = 40_000
+      remote["eval_count"] = 99
+      let saved = try ingest([local,unidentified,remote,remote],expected:3)
+      XCTAssertEqual(saved.filter { $0.counts.telemetry?["remote-execution"] == 1 }.count,1)
+      let archive = try Archive()
+      let reader = Savings.Reader()
+      func checked(_ raw:Row,_ query:FleetToolQuery) throws -> Row {
+        let projected = try FleetProjection(query:query,key:[UInt8](repeating:7,count:32)).project(raw)
+        let bytes = try JSONSerialization.data(withJSONObject:projected)
+        XCTAssertFalse(String(decoding:bytes,as:UTF8.self).contains("private-fixture"))
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with:bytes) as? Row)
+        return try FleetToolReports.checked(query,wire,at:now)
+      }
+      for time in [now,now+120,now+121] {
+        let views = try reader.read(archive,time)
+        for savings in [views.rolling,views.calendar] {
+          XCTAssertEqual(savings.first,now)
+          let last = try XCTUnwrap(savings.periods.last)
+          XCTAssertEqual(last.records,2)
+          XCTAssertEqual(last.counts.total,110)
+          XCTAssertEqual(last.longRecords,0)
+          XCTAssertEqual(last.longCounts.total,0)
+        }
+      }
+      let savings = try Savings.load(archive,now)
+      let prices = try checked(savings.comparison,FleetToolQuery(name:.savings))
+      let all = try XCTUnwrap((prices["periods"] as? [Row])?.last)
+      XCTAssertEqual(all["total"] as? Int,110)
+      XCTAssertEqual(all["input"] as? Int,60)
+      XCTAssertEqual(all["cached"] as? Int,34)
+      XCTAssertEqual(all["output"] as? Int,16)
+      let month = try FinanceCommand.run(["--json"],now:now,includeModeled:false)
+      var selection = FleetToolQuery(name:.finance)
+      selection.selections = ["--details":""]
+      for result in [month,try checked(month,selection)] {
+        let total = try XCTUnwrap(result["overall"] as? Row)
+        XCTAssertEqual(total["records"] as? Int,3)
+        XCTAssertEqual(total["total"] as? Int,200_209)
+        XCTAssertEqual(total["localRecords"] as? Int,2)
+        XCTAssertEqual(total["unpricedRecords"] as? Int,1)
+        let costs = try XCTUnwrap(result["local"] as? Row)
+        XCTAssertEqual(costs["tokens"] as? Int,110)
+        XCTAssertEqual(costs["energyObservations"] as? Int,2)
+        XCTAssertEqual(costs["energyRecords"] as? Int,1)
+        XCTAssertEqual(costs["recordedWh"] as? Double,0.5)
+        XCTAssertEqual(costs["energySource"] as? String,"partial-requests")
+        let alternatives = try XCTUnwrap(costs["alternatives"] as? [Row])
+        XCTAssertEqual(alternatives.count,ClaudePrice.list.count)
+        XCTAssertTrue(alternatives.allSatisfy { $0["pricedRecords"] as? Int == 2 })
+      }
+    }
+  }
+
   func testLMStudioLegacyAndFinalEventExtractOnlyRequestBoundData() throws {
     try isolated { _ in
       let legacy: Row = ["id":"v0","model":"demo","created":now-90,
@@ -138,6 +200,77 @@ final class LabRuntimeTests: IndexFixture {
       XCTAssertEqual(try metric("load-ms",v1)["p50"] as? Double,1200)
       XCTAssertEqual(try metric("ttft-ms",v1)["p50"] as? Double,125)
     }
+  }
+
+  func testStreamProgressIsNotAnotherRequestAndFractionalLatenciesRoundTrip() throws {
+    try isolated { _ in
+      func result(_ id:String, delay:Double) -> Row {
+        let stats:Row = ["input_tokens":12,"total_output_tokens":6,"tokens_per_second":18.625,
+                         "time_to_first_token_seconds":delay/1_000,"model_load_time_seconds":0.000125]
+        return ["model_instance_id":"demo","response_id":id,"created":now-10,
+                "stats":stats,"duration_ms":1.625,"agentmeter":["queue_ms":0.375]]
+      }
+      let events = ["prompt_processing.start","prompt_processing.progress","prompt_processing.end",
+                    "model_load.progress","reasoning.delta","tool_call.arguments","message.end"]
+      var records = events.enumerated().map { index,event -> Row in
+        var row = result("intermediate-\(index)",delay:0.75)
+        row["type"] = event
+        row["progress"] = Double(index % 3) / 2
+        return row
+      }
+      let final:Row = ["type":"chat.end","result":result("finished",delay:0.125)]
+      records += [final,final,result("second",delay:0.625)]
+      let saved = try ingest(records,expected:2)
+      XCTAssertEqual(saved.map { $0.counts.total },[18,18])
+      XCTAssertEqual(saved.compactMap { $0.counts.telemetry?["ttft-ms"] }.sorted(),[0,1])
+      XCTAssertEqual(saved.compactMap { $0.counts.telemetry?["ttft-nanos"] }.sorted(),[125_000,625_000])
+      var selection = FleetToolQuery(name:.lab)
+      selection.selections = ["--details":""]
+      let range = try XCTUnwrap(selection.interval(at:now))
+      func date(_ time:Int) -> String { ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:Double(time))) }
+      let report = try query(["--since",date(range.lowerBound),"--until",date(range.upperBound)])
+      let exported = try FleetProjection(query:selection,key:[UInt8](repeating:42,count:32)).project(report)
+      let managed = try FleetToolReports.checked(selection,exported,at:now)
+      for row in [try first(report),try first(managed)] {
+        XCTAssertEqual(row["completed"] as? Int,2)
+        XCTAssertEqual(try metric("ttft-ms",row)["p50"] as? Double,0.125)
+        XCTAssertEqual(try metric("ttft-ms",row)["p95"] as? Double,0.625)
+        XCTAssertEqual(try metric("load-ms",row)["p50"] as? Double,0.125)
+        XCTAssertEqual(try metric("queue-ms",row)["p50"] as? Double,0.375)
+        XCTAssertEqual(try metric("total-ms",row)["p50"] as? Double,1.625)
+        XCTAssertEqual(try metric("reported-tps",row)["p50"] as? Double,18.625)
+        XCTAssertEqual(row["meanReportedTPS"] as? Int,19)
+        XCTAssertTrue(row["weightedDecodeTPS"] is NSNull)
+        let bin = try XCTUnwrap((row["timeline"] as? [Row])?.first)
+        XCTAssertEqual(bin["ttft-msKnown"] as? Int,2)
+        XCTAssertEqual(bin["ttft-ms"] as? Double,0.375)
+      }
+    }
+  }
+
+  func testLatencyThresholdUsesFractionalMeasurementsAndAComparableBaseline() {
+    func result(_ old:[String:Int],_ new:[String:Int],_ metric:String = "ttft-ms") -> (summary:Row,state:String) {
+      let pair = LabPair()
+      for i in 0..<8 {
+        pair.before.add(time:i,evidence:nil,counts:Counts(output:10,telemetry:old))
+        pair.after.add(time:i+10,evidence:nil,counts:Counts(output:10,telemetry:new))
+      }
+      return pair.comparison(metric,partial:false)
+    }
+    let old = ["ttft-ms":200,"ttft-nanos":490_000]
+    let new = ["ttft-ms":250,"ttft-nanos":510_000]
+    XCTAssertEqual(result(old,new).state,"no-signal")
+    XCTAssertEqual(result(["ttft-ms":200],["ttft-ms":250]).state,"slower")
+    // 200.008 × 1.25 and (10 / 33) × 0.8 are not exact in binary.
+    let border = ["ttft-ms":200,"ttft-nanos":8_000]
+    XCTAssertEqual(result(border,["ttft-ms":250,"ttft-nanos":10_000]).state,"slower")
+    XCTAssertEqual(result(border,["ttft-ms":250,"ttft-nanos":9_999]).state,"no-signal")
+    XCTAssertEqual(result(["eval-ms":33],["eval-ms":41,"eval-nanos":250_000],"decode-tps").state,"slower")
+    XCTAssertEqual(result(["eval-ms":33],["eval-ms":41,"eval-nanos":249_999],"decode-tps").state,"no-signal")
+    let zero = result(["ttft-ms":0],["ttft-ms":60])
+    XCTAssertTrue(zero.summary["medianChangePct"] is NSNull)
+    XCTAssertEqual(zero.state,"insufficient")
+    XCTAssertEqual(result(["ttft-ms":0,"ttft-nanos":500_000],new).state,"insufficient")
   }
 
   func testLlamaNativeCompletionAndOpenAICompatibleDurationsStayPaired() throws {
@@ -343,6 +476,24 @@ final class LabRuntimeTests: IndexFixture {
       XCTAssertEqual(speed["weightedTPS"] as? Int,100)
       let runtime = try XCTUnwrap((result["rows"] as? [Row])?.first { $0["model"] is NSNull })
       XCTAssertEqual(runtime["failures"] as? Int,1)
+    }
+  }
+
+  func testWrappedBatchKeepsUsageWithoutPerStreamRates() throws {
+    try isolated { _ in
+      let response:Row = ["id":"batch","model":"demo","created_at":now-10,"n":1,
+        "usage":["input_tokens":4,"output_tokens":6],
+        "metrics":["time_to_first_token_ms":3,"generation_time_ms":10,"queue_time_ms":8,"mean_itl_ms":2]]
+      let stream:Row = ["type":"response.completed","response":response,"prompt":[[1,2],[3,4]]]
+      let terminal = try XCTUnwrap(LabResponse.terminal(stream))
+      XCTAssertNil(terminal["prompt"])
+      XCTAssertTrue(LabResponse.multipleStreams(terminal))
+      let saved = try ingest([stream],expected:1)
+      XCTAssertEqual(saved.first?.counts.total,10)
+      let group = try first(query())
+      XCTAssertEqual(group["multipleStreams"] as? Int,1)
+      XCTAssertTrue(group["weightedDecodeTPS"] is NSNull)
+      XCTAssertNil((group["metrics"] as? [String:Row])?["ttft-ms"])
     }
   }
 

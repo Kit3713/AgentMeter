@@ -189,7 +189,8 @@ struct Savings {
     try views(db, now, indices).rolling
   }
 
-  static let assumptions = "One record per prompt. Haiku rates are 5× above 100,000 input tokens including cache reads. Cache writes use standard input rates."
+  static let assumptions = "One record per prompt. Haiku rates are 5× above 100,000 input tokens including cache reads. Cache writes use standard input rates. " +
+    "Current reports exclude marked remote requests. Older or unmarked records can include remote work."
   var numeric: [[String: Int]] { periods.map(\.numeric) }
   var widget: ObjectMap {
     let rows = ClaudePrice.list.map { price -> ObjectMap in

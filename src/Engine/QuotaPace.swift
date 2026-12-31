@@ -137,7 +137,7 @@ struct QuotaPace: Codable, Sendable, Equatable {
     let interval = duration(asOf-from)
     let count = samples == 1 ? "1 reading" : "\(samples) readings"
     switch state {
-    case "exhausted": return ("Allowance used","Provider reports 100% used · \(count)")
+    case "exhausted": return ("Allowance used","No allowance remaining · \(count)")
     case "idle": return ("No recent use","No change in \(interval) · \(count)")
     case "insufficient":
       return ("Learning pace",asOf-from < Self.minimumSpan
@@ -263,7 +263,7 @@ struct QuotaPace: Codable, Sendable, Equatable {
     let count:Int
     if sample.used == 100 {
       // Preserve the interval that led to exhaustion for Explain change.
-      // No time-to-empty prediction is needed once the provider reports 100%.
+      // No time-to-empty prediction is needed once the allowance is gone.
       count = near.last?.used == 100 ? tail.count : near.count
     } else if let first = flat.last, sample.time-first.time >= pause {
       count = flat.count

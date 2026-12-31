@@ -2,6 +2,8 @@
 
 Open **Local AI → Overview** for recent runtime activity and **Local AI → Model lab** for indexed requests from enabled local sources. One record is a completed request or an explicit lifecycle observation. A running server, allocated GPU memory or an active GPU cannot establish that a request was served. No command below calls a provider or starts a benchmark.
 
+The [measurement audit](audit-lab.md) includes reproducible error bounds and a saved-request replay. Current clients keep requests explicitly marked as forwarded in feed totals and exclude them from local speed, energy coverage and hypothetical price comparisons. Their remote cost stays unpriced. Older reports and unmarked requests can include work that ran elsewhere.
+
 ## Inspect a workload
 
 ```sh
@@ -72,7 +74,7 @@ Write the final response once. When a stream puts the result in an envelope, the
 
 Choose two exact versions. Requests must match source, host, platform, runtime, backend when present, model, the other build identifier, quantization, context, concurrency, start state and input, cache-read and output size bands. Positive token bands start at powers of two, so 32–63 is one band. Zero is distinct from unknown. Queue depths must agree when known. A missing required field excludes the request. Results report unmatched requests and keep separate workloads separate.
 
-For each cohort the last earlier-version request must precede the first later-version request. Mixed versions, a partial index, or missing observations can prevent a finding. For each metric require at least eight measurements and 80% coverage on both sides. A slowdown requires either a median rate drop of at least 20% or a median latency rise of at least 25% and 50 ms. The middle halves of the two distributions must also be disjoint in the same direction. These are investigation thresholds. Check simultaneous work, hardware changes and throttling before attributing a cause. A controlled repeat requires separate authorization.
+For each cohort the last earlier-version request must precede the first later-version request. Mixed versions, a partial index, or missing observations can prevent a finding. Each metric needs a positive baseline median, at least eight measurements and 80% coverage on both sides. A slowdown requires either a median rate drop of at least 20% or a median latency rise of at least 25% and 50 ms. The middle halves of the two distributions must also be disjoint in the same direction. These are investigation thresholds. Check simultaneous work, hardware changes and throttling before attributing a cause. A controlled repeat requires separate authorization.
 
 Even within a size band, a median prompt or output size change over 10% suppresses conclusions about the corresponding elapsed times and the overall rate. For example, twice as many output tokens can take twice as long at unchanged decode speed. The response includes before and after median token counts, the number of assessed metrics, confidence and a suggested follow-up. Unknown cache coverage or queue depth limits confidence. The best available observational assessment is moderate.
 

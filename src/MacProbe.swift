@@ -17,7 +17,7 @@ final class MacProbe {
   private var clock = ResourceSampleClock()
   private var priorCPU: (UInt64, UInt64)?
   private var priorIO: (read:Int, write:Int, identity:UInt64)?
-  private let cores = ProcessInfo.processInfo.activeProcessorCount
+  private var previousCores = 0
   private let physical = Int(ProcessInfo.processInfo.physicalMemory)
   private let multiplier: Double = {
     var time = mach_timebase_info_data_t()
@@ -78,13 +78,8 @@ final class MacProbe {
       guard let info = identity(pid), info.pbi_start_tvsec > 0 else { continue }
       let name = basename(info)
       guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
-      var r = rusage_info_v2()
-      let ok =
-        withUnsafeMutablePointer(to: &r) { ptr in
-          ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-            proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
-          }
-        } == 0
+      var r = AMMacTaskCounters()
+      let ok = am_mac_task_counters(pid,!diskOnly,&r)
       // A PID may have been reused, reparented or exec'd while rusage was
       // being read. Accept only the same user and exact process lifetime.
       guard let checked = identity(pid),
@@ -98,7 +93,8 @@ final class MacProbe {
         cpu: ok && !diskOnly ? (Double(r.ri_user_time) + Double(r.ri_system_time)) * multiplier : nil,
         memory: ok && !diskOnly ? Int(exactly: r.ri_phys_footprint) : nil,
         read: ok ? Int(exactly: r.ri_diskio_bytesread) : nil,
-        written: ok ? Int(exactly: r.ri_diskio_byteswritten) : nil)
+        written: ok ? Int(exactly: r.ri_diskio_byteswritten) : nil,
+        taskEnergyNJ: ok && !diskOnly && r.ri_energy_nj > 0 ? r.ri_energy_nj : nil)
       if checked.pbi_status == SZOMB || r.ri_proc_exit_abstime != 0 {
         guard diskOnly, ok, Self.isFinalReading(item, prior:tracker.last[id], start:r.ri_proc_start_abstime,
           exit:r.ri_proc_exit_abstime, after:previous, through:tick) else { continue }
@@ -155,6 +151,9 @@ final class MacProbe {
   func sample(_ stamp: Int = epoch(), children: Bool, extra: Set<String> = []) -> Impact {
     let (now,dt) = clock.acquire(wall:stamp)
     if dt == 0 { priorIO = nil; priorCPU = nil }
+    let cores = ProcessInfo.processInfo.activeProcessorCount
+    if previousCores != cores { priorCPU = nil }
+    previousCores = cores
     // Take the whole-machine deltas before the variable-length process walk.
     let system = diskOnly ? nil : cpu()
     let power = !diskOnly && dt > 0 ? PowerSensor.capture(at:now) : nil
@@ -181,7 +180,7 @@ final class MacProbe {
       swap: hasSwap ? Int(swap.xsu_used) : nil, thermal: heat,
       diskRead: diffCounter(io?.read, priorIO?.read), diskWrite: diffCounter(io?.write, priorIO?.write),
       direct: nil, children: nil, other: nil, visible: records.count, sampled: 0,
-      availableMemory:available,processScopeComplete:diskOnly ? nil : complete)
+      availableMemory:available,processScopeComplete:complete)
     priorIO = io
     var result = tracker.update(
       records, load: l, monitor: Int(getpid()), children: children, extra: extra, trackGPUPairs:gpu != nil)

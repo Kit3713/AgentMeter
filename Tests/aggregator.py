@@ -1,4 +1,5 @@
 """Isolated on macOS and Linux Qt. Use a disposable hosted runner for Windows."""
+from contextlib import ExitStack
 import http.client
 import json
 import os
@@ -9,7 +10,7 @@ import tempfile
 import time
 
 def check(cli, reader):
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
         env=dict(os.environ,HOME=tmp,CFFIXED_USER_HOME=tmp,XDG_CONFIG_HOME=tmp+"/config")
         root=Path(tmp)/"Library/Application Support/AgentMeter"
         if sys.platform=="linux": root=Path(tmp)/".local/share/AgentMeter"
@@ -18,6 +19,11 @@ def check(cli, reader):
             root=Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop"
             if any((root/f).exists() for f in ("aggregator.json","DirectFleet","FleetConnections","HubLocal.json")):
                 raise RuntimeError("Expected an empty runner profile")
+            # Later Windows tests share this Known Folder even if this test
+            # fails. Only clean up files introduced by this fixture.
+            for name in ("DirectFleet/work.agentmeter.json","DirectFleet/sleep.agentmeter.json",
+                         "DirectFleet/family.linked","FleetConnections/family.json","FleetConnections/family.paused"):
+                cleanup.callback((root/name).unlink,missing_ok=True)
         def run(*args, exe=cli, ok=True):
             result=subprocess.run([exe,"fleet",*args,"--json"],env=env,capture_output=True,timeout=15)
             if not ok:
@@ -159,13 +165,27 @@ def check(cli, reader):
         bundle=dict(schema=1,generated=now,machines=[remote,dict(sample,id="work"),dict(sample,id="my-mac")])
         link=direct/"family.linked"
         link.write_text(json.dumps(bundle))
+        # Pausing the hub also pauses each linked host. Keep its saved report
+        # available, but exclude measurements from live findings and totals.
+        for exe in [cli,reader]:
+            diags=run("--by","diagnostics","--details","--host","studio",exe=exe)
+            assert diags["fresh"]==0 and diags["stale"]==1,diags
+            coverage,=diags["rows"]
+            assert coverage["metric"]=="coverage" and coverage["state"]=="paused" and coverage["paused"]
+            assert "recentMedian" not in coverage and "baselineMedian" not in coverage
+            view=run(exe=exe)
+            assert view["tokens"]==80 and view["fresh"]==1 and view["stale"]==2,view
+            studio=next(r for r in view["rows"] if r["host"]=="studio")
+            assert studio["paused"] and not studio["fresh"] and studio["tokens"]==80
+        assert run("resume","family",exe=reader)=={"id":"family","paused":False}
+        assert not run("list")["connections"][0]["paused"]
         for exe in [cli,reader]:
             diags=run("--by","diagnostics","--details","--host","studio",exe=exe)
             findings={f["metric"]:f for f in diags["rows"]}
             cpu=findings["cpuPct"]
             assert cpu["state"]=="high" and cpu["recentMedian"]==90 and cpu["baselineMedian"]==11
             assert cpu["recentSamples"]==5 and cpu["baselineSamples"]==15
-            assert cpu["refreshTarget"]=="family" and cpu["paused"]
+            assert cpu["refreshTarget"]=="family" and not cpu["paused"]
             assert findings["runtimeCPUPercent"]["state"]=="insufficient"
             assert findings["memoryBytes"]["state"]==findings["writeBps"]["state"]=="increase"
             assert "Windows" in findings["writeBps"]["action"]
@@ -182,8 +202,6 @@ def check(cli, reader):
         for exe in [cli,reader]:
             checks=run("--by","diagnostics","--host","studio",exe=exe)["rows"]
             assert len(checks)==4 and all(r["state"]=="within-range" for r in checks)
-        assert run("resume","family",exe=reader)=={"id":"family","paused":False}
-        assert not run("list")["connections"][0]["paused"]
         print("PASS",cli,"· linked diagnostic routing, medians, missing metrics, stale reports and pause/resume")
         link.write_text(json.dumps(dict(bundle,machines=[remote,remote])))
         assert run()["tokens"]==80

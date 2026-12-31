@@ -72,17 +72,23 @@ struct TimedTokens {
   var durationMS: Double { Double(milliseconds) + Double(adjustmentNS)/1_000_000 }
   var rate: Int { Int(preciseTimedRate(Int64(count),Int64(milliseconds),Int64(adjustmentNS))) }
 
+  // Native durations are split into the existing nearest-ms field and
+  // their positive ns remainder. A remainder >= 0.5 ms rounded up.
+  // Phase latencies use this same representation even without token counts.
+  static func correction(ms: Int, remainder: Int?) -> Int? {
+    guard ms >= 0 else { return nil }
+    guard let remainder else { return 0 }
+    guard (1..<1_000_000).contains(remainder), ms <= 86_400_000 else { return nil }
+    let correction = remainder < 500_000 ? remainder : remainder - 1_000_000
+    guard ms < 86_400_000 || correction < 0, ms > 0 || correction > 0 else { return nil }
+    return correction
+  }
+
   init?(prefill: Bool, counts: Counts) {
     let key = prefill ? "prefill" : "eval"
-    guard let fields = counts.telemetry,
-          let ms = fields[key+"-ms"], ms >= 0 else { return nil }
-    // Native durations are split into the existing nearest-ms field and
-    // their positive ns remainder. A remainder >= 0.5 ms rounded up.
-    if let remainder = fields[key+"-nanos"] {
-      guard (1..<1_000_000).contains(remainder), ms <= 86_400_000 else { return nil }
-      adjustmentNS = remainder < 500_000 ? remainder : remainder - 1_000_000
-      guard ms < 86_400_000 || adjustmentNS < 0 else { return nil }
-    } else { adjustmentNS = 0 }
+    guard let fields = counts.telemetry, let ms = fields[key+"-ms"],
+          let adjustment = Self.correction(ms:ms,remainder:fields[key+"-nanos"]) else { return nil }
+    adjustmentNS = adjustment
     guard ms > 0 || adjustmentNS > 0 else { return nil }
     if prefill {
       if let explicit = fields["prefill-count"], explicit < 0 { return nil }

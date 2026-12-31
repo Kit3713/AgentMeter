@@ -58,12 +58,72 @@ enum ChartGeometry {
     return value == 0 ? 0 : extent*CGFloat(value/peak)
   }
   static func slot(_ x:CGFloat,width:CGFloat,count:Int) -> Int? {
-    guard width > 0,x >= 0,x <= width,count > 0 else { return nil }
-    return min(count-1,Int(x/width*CGFloat(count)))
+    guard width.isFinite,width > 0,x >= 0,x <= width,count > 0 else { return nil }
+    // Multiply before dividing. 140/200*90 rounds below the exact slot 63.
+    return Int(exactly:(x*CGFloat(count)/width).rounded(.down)).map { min(count-1,$0) }
   }
   static func heat(_ value:Double?,peak:Double) -> Double? {
     guard let ratio = height(value,peak:peak,extent:1) else { return nil }
     return 0.18 + 0.82*sqrt(Double(ratio))
+  }
+  static func rate(_ bytes:Int?,_ seconds:Double?) -> Double? {
+    guard let bytes,bytes >= 0,let seconds,seconds.isFinite,seconds > 0 else { return nil }
+    let result = Double(bytes)/seconds
+    return result.isFinite ? result:nil
+  }
+  static func rateLabel(_ value:Int?,_ seconds:Double?) -> String {
+    rateLabel(rate(value,seconds))
+  }
+  static func rateLabel(_ rate:Double?) -> String {
+    guard let n = rate,n >= 0,n < Double(Int.max) else { return "—" }
+    return n < 1000 ? LabFormat.number(n,suffix:" B") : bytes(Int(n))
+  }
+  // Keep explicit failed polls on the axis. Dropping one could join two
+  // valid neighbors and hide a gap shorter than the timing heuristic.
+  static func timeline(_ samples:[Load],_ value:(Load) -> Double?) -> [(Int,Double)] {
+    var known = false
+    let points = samples.map { sample -> (Int,Double) in
+      guard let n = value(sample),n.isFinite,n >= 0 else { return (sample.t,-1) }
+      known = true
+      return (sample.t,n)
+    }
+    return known ? points : []
+  }
+  // Period.add anchors each clock interval to the start of that civil
+  // day. A non-hour offset or a short last hour must survive inspection.
+  static func usageInterval(_ time:Int,step:Int,daily:Bool,using cal:Calendar = .autoupdatingCurrent) -> Range<Int> {
+    let day = midnight(time,using:cal), next = midnight(time,1,using:cal)
+    if daily { return day..<next }
+    let width = max(1,step)
+    let start = day + (time-day)/width*width
+    return start..<min(next,start+width)
+  }
+  static func allowanceLabel(_ remaining:Double?) -> String {
+    guard let remaining,(0...100).contains(remaining) else { return "—" }
+    if remaining > 0,remaining < 1 { return "<1%" }
+    if remaining > 99,remaining < 100 { return ">99%" }
+    return "\(Int(remaining.rounded()))%"
+  }
+  // The three segments must partition the very same observed bytes.
+  // A missing comparator, even in one contributing poll, invalidates the
+  // percentage but leaves all separately measured byte totals available.
+  static func writeShares(_ samples:[Load]) -> (direct:Double,child:Double,other:Double)? {
+    var direct = 0.0, child = 0.0, other = 0.0
+    for sample in samples {
+      if sample.written == nil && sample.other == nil && sample.direct == nil && sample.children == nil { continue }
+      let d = sample.direct ?? 0, c = sample.children ?? 0
+      guard let linked = sample.written,let unlinked = sample.other,
+            sample.storageSeconds(\.written) == sample.seconds,
+            sample.storageSeconds(\.other) == sample.seconds,
+            sample.direct == nil || sample.storageSeconds(\.direct) == sample.seconds,
+            sample.children == nil || sample.storageSeconds(\.children) == sample.seconds,
+            d >= 0,c >= 0,unlinked >= 0,d <= linked,c == linked-d else { return nil }
+      direct += Double(d)
+      child += Double(c)
+      other += Double(unlinked)
+    }
+    let total = direct + child + other
+    return total > 0 ? (direct/total,child/total,other/total):nil
   }
 }
 
@@ -71,6 +131,7 @@ enum ChartGeometry {
 /// Adjacent occupied minutes can be anywhere from 1 to 119 seconds apart.
 struct PlotBucket {
   let seconds:Double,origin:Double
+  static let minute = PlotBucket(["bucketOrigin":0,"bucketSeconds":60])
   init?(_ chart:ObjectMap?) {
     guard let step = QuotaPolicy.number(chart?["bucketSeconds"]) as? Int,(1...4_102_444_800).contains(step),
           let start = QuotaPolicy.number(chart?["bucketOrigin"]) as? Int,(0...4_102_444_800).contains(start) else { return nil }
@@ -122,7 +183,7 @@ struct PlotTimeAxis<Point> {
     return max(0,seconds)/span
   }
 
-  func nearest(_ x: Double) -> Int? {
+  func nearest(_ x: Double,barFill:Double = 0.82) -> Int? {
     guard !points.isEmpty,x.isFinite else { return nil }
     let t = start + min(1,max(0,x)) * span
     var lo = 0, hi = points.count - 1
@@ -136,6 +197,13 @@ struct PlotTimeAxis<Point> {
       if lo > 0,abs(time(lo-1)-instant) < 1e-6 { return lo-1 }
       let cell = bucket.index(instant)
       if lo > 0,!connected(lo-1,lo) {
+        // An observation near the edge of its clock bucket can have
+        // visible bar pixels on the other side. A hit on that bar still
+        // names the original timestamp. Keep the blank gap unselectable.
+        if bars {
+          if time(lo)-instant <= span*width(lo)*barFill/2 { return lo }
+          if instant-time(lo-1) <= span*width(lo-1)*barFill/2 { return lo-1 }
+        }
         if bucket.index(time(lo-1)) == cell { return lo-1 }
         return bucket.index(time(lo)) == cell ? lo:nil
       }
@@ -198,10 +266,13 @@ final class PlotSeries {
     (x-inset)/max(1,width-2*inset)
   }
   func nearest(_ x:Double) -> Int? { axis.nearest(x) }
+  func connected(_ i:Int,_ j:Int) -> Bool {
+    points[i].1 >= 0 && points[j].1 >= 0 && axis.connected(i,j)
+  }
 }
 
 // Hover moves the overlay independently of the chart, even with months of history.
-private struct PlotSurface: View, Equatable {
+struct PlotSurface: View, Equatable {
   let series: PlotSeries, color: Color
   static func == (a: Self, b: Self) -> Bool { a.series === b.series && a.color == b.color }
   var body: some View {
@@ -241,6 +312,7 @@ private struct PlotSurface: View, Equatable {
       var line = Path(), area = Path(), dots = Path()
       var i = 0
       while i < points.count {
+        guard points[i].1 >= 0 else { i += 1; continue }
         let start = i
         let first = point(i)
         line.move(to: first)
@@ -248,13 +320,20 @@ private struct PlotSurface: View, Equatable {
         area.addLine(to: first)
         repeat {
           let column = Int(series.fraction(i) * w)
+          let entry = i
           var low = i, high = i
           i += 1
           while i < points.count && Int(series.fraction(i) * w) == column
-            && series.axis.connected(i-1,i) {
+            && series.connected(i-1,i) {
             if points[i].1 < points[low].1 { low = i }
             if points[i].1 > points[high].1 { high = i }
             i += 1
+          }
+          // Keep the entry and exit values too. Otherwise a peak crowded
+          // into one column can extend into a long gap before its neighbor.
+          if entry != start,entry < min(low,high) {
+            line.addLine(to:point(entry))
+            area.addLine(to:point(entry))
           }
           let a = point(min(low, high))
           line.addLine(to: a)
@@ -264,7 +343,11 @@ private struct PlotSurface: View, Equatable {
             line.addLine(to: b)
             area.addLine(to: b)
           }
-        } while i < points.count && series.axis.connected(i-1,i)
+          if i-1 > max(low,high) {
+            line.addLine(to:point(i-1))
+            area.addLine(to:point(i-1))
+          }
+        } while i < points.count && series.connected(i-1,i)
         if i == start + 1 {
           dots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
         }
@@ -572,9 +655,8 @@ struct SessionView: View {
                 .accessibilityLabel("Hourly tokens, last 24 hours")
             }
             if processor {
-              Plot("AI CPU · \(store.chartMinutes)m",palette[0],store.liveTrend(d).compactMap { l in
-                l.machineShare.map { (l.t,$0) }
-              },"%")
+              Plot("AI CPU · \(store.chartMinutes)m",palette[0],
+                   ChartGeometry.timeline(store.liveTrend(d)) { $0.machineShare },"%")
               .accessibilityLabel("AI share of CPU capacity over \(store.chartMinutes) minutes")
             }
           }.frame(height:tight ? 135:164)
@@ -601,8 +683,8 @@ private struct SampleInspector: View {
       HStack(spacing:16) {
         Text("AI CPU  " + pct(sample.machineShare))
         Text("RAM  " + bytes(sample.memory))
-        Text("Read  " + bytes(perSecond(sample.read,sample.seconds)) + "/s")
-        Text("Write  " + bytes(perSecond(sample.written,sample.seconds)) + "/s")
+        Text("Read  " + ChartGeometry.rateLabel(sample.storageRate(\.read)) + "/s")
+        Text("Write  " + ChartGeometry.rateLabel(sample.storageRate(\.written)) + "/s")
         Text("GPU  " + gpuText(sample.aiGPUMsPerSecond) + " ms/s")
       }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
       if let traffic = store.overlap {
@@ -628,13 +710,10 @@ struct SystemView: View {
   @ObservedObject var store: Store
   let d: ViewData, disk: Bool
   @State private var gpuExpanded = false
-  func writeFraction(_ linked: Int?, _ other: Int?) -> String {
-    guard let linked, let other, linked + other > 0 else { return "—" }
-    return pct(100.0 * Double(linked) / Double(linked + other))
-  }
   func series(_ samples: [Load], _ key: KeyPath<Load, Int?>) -> [(Int, Double)] {
-    samples.compactMap { l in perSecond(l[keyPath: key], l.seconds).map { (l.t, Double($0)) } }
+    ChartGeometry.timeline(samples) { $0.storageRate(key) }
   }
+  private var archiveGrid:PlotBucket? { store.span == "Live" ? nil:PlotBucket.minute }
   var body: some View {
     ScrollView {
       VStack(alignment:.leading,spacing:12) { sections }
@@ -667,8 +746,8 @@ struct SystemView: View {
   // Keep the local sample resolution and the existing sample inspector.
   // The process filters below never change the whole-machine history.
   @ViewBuilder private func hostCharts(_ samples:[Load],selection:Int?,pick:@escaping (Int)->Void) -> some View {
-    let cpu = samples.compactMap { l in l.systemCPU.map { (l.t,$0) } }
-    let memory = samples.compactMap { l in l.availableMemory.map { (l.t,Double($0)) } }
+    let cpu = ChartGeometry.timeline(samples) { $0.systemCPU }
+    let memory = ChartGeometry.timeline(samples) { $0.availableMemory.map(Double.init) }
     let reads = series(samples,\.diskRead)
     let writes = series(samples,\.diskWrite)
     let linked = !disk && samples.contains { $0.machineShare != nil || $0.memory != nil }
@@ -678,25 +757,25 @@ struct SystemView: View {
     }
     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
       if !cpu.isEmpty {
-        Plot("System CPU",disk ? accent:palette[0],cpu,"%",selected:selection,select:pick).frame(height:136)
+        Plot("System CPU",disk ? accent:palette[0],cpu,"%",selected:selection,bucket:archiveGrid,select:pick).frame(height:136)
       }
       if aiCPU {
         Plot(store.span == "Live" ? "AI CPU · capacity" : "AI CPU · mean",palette[0],
-             samples.compactMap { l in l.machineShare.map { (l.t,$0) } },"%",selected:selection,select:pick)
+             ChartGeometry.timeline(samples) { $0.machineShare },"%",selected:selection,bucket:archiveGrid,select:pick)
           .frame(height:136)
       }
       if !memory.isEmpty {
-        Plot("Available memory (est.)",palette[3],memory,"B",selected:selection,select:pick).frame(height:136)
+        Plot("Available memory (est.)",palette[3],memory,"B",selected:selection,bucket:archiveGrid,select:pick).frame(height:136)
       }
       if linked {
-        Plot("AI memory",palette[3],samples.compactMap { l in l.memory.map { (l.t,Double($0)) } },
-             "B",selected:selection,select:pick).frame(height:136)
+        Plot("AI memory",palette[3],ChartGeometry.timeline(samples) { $0.memory.map(Double.init) },
+             "B",selected:selection,bucket:archiveGrid,select:pick).frame(height:136)
       }
       if !reads.isEmpty {
-        Plot("Host disk reads",disk ? palette[0]:palette[2],reads,"B/s",selected:selection,select:pick).frame(height:136)
+        Plot("Host disk reads",disk ? palette[0]:palette[2],reads,"B/s",selected:selection,bucket:archiveGrid,select:pick).frame(height:136)
       }
       if !writes.isEmpty {
-        Plot("Host disk writes",palette[1],writes,"B/s",selected:selection,select:pick).frame(height:136)
+        Plot("Host disk writes",palette[1],writes,"B/s",selected:selection,bucket:archiveGrid,select:pick).frame(height:136)
       }
     }
   }
@@ -738,26 +817,31 @@ struct SystemView: View {
         }
         if samples.contains(where:{ $0.read != nil || $0.written != nil }) {
           HStack {
-            Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,select:pick)
-            Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,select:pick)
+            Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,bucket:archiveGrid,select:pick)
+            Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,bucket:archiveGrid,select:pick)
           }.frame(height:141)
         }
         VStack(alignment: .leading, spacing: 7) {
-          let all = Double(max(1, (writes ?? 0) + (other ?? 0)))
+          let shares = ChartGeometry.writeShares(samples)
           HStack {
             Text("Share of sampled writes").bold()
             Spacer()
-            let share = writeFraction(writes, other)
-            let summary: String = "Observed \(duration(Int(dt)))   ·   \(share) linked to AI"
+            let share = shares.map { pct(100 * ($0.direct + $0.child)) + " linked to AI" } ?? "Share unavailable"
+            let summary: String = "Observed \(duration(Int(dt)))   ·   \(share)"
             Text(summary).foregroundStyle(soft)
           }
-          GeometryReader { geo in
-            HStack(spacing: 0) {
-              Rectangle().fill(accent).frame(width: geo.size.width * Double(clients ?? 0) / all)
-              Rectangle().fill(palette[3]).frame(width: geo.size.width * Double(tools ?? 0) / all)
-              Rectangle().fill(palette[1]).frame(width: geo.size.width * Double(other ?? 0) / all)
-            }.clipShape(Capsule())
-          }.frame(height: 7)
+          if let shares {
+            GeometryReader { geo in
+              HStack(spacing: 0) {
+                Rectangle().fill(accent).frame(width: geo.size.width * shares.direct)
+                Rectangle().fill(palette[3]).frame(width: geo.size.width * shares.child)
+                Rectangle().fill(palette[1]).frame(width: geo.size.width * shares.other)
+              }.clipShape(Capsule())
+            }.frame(height: 7)
+          } else {
+            Text("A share needs paired AI and other process readings with a positive total.")
+              .font(.caption).foregroundStyle(soft)
+          }
           if live {
             Text("Direct " + bytes(clients) + " · Child tools " + bytes(tools) + " · Other processes " + bytes(other)
                  + " · Device disk0 " + bytes(measuredSum(samples.map { $0.diskWrite })))
@@ -778,11 +862,11 @@ struct SystemView: View {
             live ? "Installed RAM " + bytes(l?.physical) : "Process footprints", palette[3])
           Stat(
             live ? "AI reads / sec" : "AI reads",
-            bytes(live ? l.flatMap { perSecond($0.read,$0.seconds) } : measuredSum(samples.map { $0.read })),
+            live ? ChartGeometry.rateLabel(l?.storageRate(\.read)) : bytes(measuredSum(samples.map { $0.read })),
             live ? "System swap " + bytes(l?.swap) : "Observed " + duration(Int(dt)), palette[0])
           Stat(
             live ? "AI writes / sec" : "AI writes",
-            bytes(live ? l.flatMap { perSecond($0.written,$0.seconds) } : writes),
+            live ? ChartGeometry.rateLabel(l?.storageRate(\.written)) : bytes(writes),
             live ? "Thermal · " + (l?.thermal ?? "—") : "Observed intervals", palette[1])
         } }
         if !samples.isEmpty { hostCharts(samples,selection:selection,pick:pick) }
@@ -803,10 +887,10 @@ struct SystemView: View {
         HStack {
           Plot(
             disk ? "Direct writes" : "AI reads", disk ? accent:palette[2], series(samples, disk ? \.direct : \.read),
-            "B/s",selected:selection,select:pick)
+            "B/s",selected:selection,bucket:archiveGrid,select:pick)
           Plot(
             disk ? "Child writes" : "AI writes", disk ? palette[3]:palette[1],
-            series(samples, disk ? \.children : \.written), "B/s",selected:selection,select:pick)
+            series(samples, disk ? \.children : \.written), "B/s",selected:selection,bucket:archiveGrid,select:pick)
         }
         Text(
           "Minute summaries begin when monitoring starts. Only sampled intervals are shown. Select Live to inspect current processes."
@@ -855,8 +939,8 @@ private struct GPUContext: View {
     let pick: (Int) -> Void = { t in
       store.selectResource(t == store.selectedLoad?.t ? nil : samples.first { $0.t == t })
     }
-    let device = samples.compactMap { s in s.systemGPUPercent.map { (s.t,$0) } }
-    let linked = samples.compactMap { s in s.aiGPUMsPerSecond.map { (s.t,$0) } }
+    let device = ChartGeometry.timeline(samples) { $0.systemGPUPercent }
+    let linked = ChartGeometry.timeline(samples) { $0.aiGPUMsPerSecond }
     if load.systemGPUPercent != nil || load.aiGPUMsPerSecond != nil {
       VStack(alignment:.leading,spacing:6) {
         HStack {
@@ -1016,8 +1100,8 @@ struct ProcessTable: View {
                 } label: {
                   line(
                     c.id, "\(c.count-c.tools) direct   ·   \(c.tools) " + (c.tools == 1 ? "child" : "children"), String(c.count),
-                    pct(l.share(c.cpu)), bytes(c.memory), bytes(perSecond(c.read, l.seconds)),
-                    bytes(perSecond(c.written, l.seconds)), store.sorting == "GPU" ? gpuText(c.gpuMsPerSecond) : l.coreLabel(c.cpu)
+                    pct(l.share(c.cpu)), bytes(c.memory), ChartGeometry.rateLabel(c.read,l.seconds),
+                    ChartGeometry.rateLabel(c.written,l.seconds), store.sorting == "GPU" ? gpuText(c.gpuMsPerSecond) : l.coreLabel(c.cpu)
                   )
                   .font(.callout).padding(.vertical, 9)
                   .background(alignment: .leading) {
@@ -1040,8 +1124,8 @@ struct ProcessTable: View {
                 } label: {
                   line(
                     r.provider, prefix + r.name, String(r.id), pct(l.share(r.cpu)),
-                    bytes(r.memory), bytes(perSecond(r.read, l.seconds)),
-                    bytes(perSecond(r.written, l.seconds)), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
+                    bytes(r.memory), ChartGeometry.rateLabel(r.read,l.seconds),
+                    ChartGeometry.rateLabel(r.written,l.seconds), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
                   )
                   .font(.callout).padding(.vertical, 6)
                   .background(alignment: .leading) {
@@ -1056,7 +1140,7 @@ struct ProcessTable: View {
                 if selected {
                   if let tree {
                     let branch = ClientLoad("Branch",tree.branch(r.id))
-                    Text("Visible branch · \(branch.count) processes · \(pct(l.share(branch.cpu))) CPU · \(bytes(branch.memory)) RAM · \(bytes(perSecond(branch.written,l.seconds)))/s writes")
+                    Text("Visible branch · \(branch.count) processes · \(pct(l.share(branch.cpu))) CPU · \(bytes(branch.memory)) RAM · \(ChartGeometry.rateLabel(branch.written,l.seconds))/s writes")
                       .font(.callout.monospacedDigit()).foregroundStyle(.white)
                   }
                   Text(description(r)).font(.caption).foregroundStyle(accent)
@@ -1440,22 +1524,28 @@ struct HistoryView: View {
       UsageDetailRow(label:name,usage:v,total:total,mode:store.historyDetail)
     }
   }
-  func plot(_ p: Period) -> [(Int, Double)] {
+  func plot(_ p: Period,using cal:Calendar = .autoupdatingCurrent) -> [(Int, Double)] {
     let hourly = !p.dailyChart
     let values = hourly ? p.hours : p.days
     guard let a = values.keys.min(), let b = values.keys.max() else { return [] }
     var result = [(Int, Double)]()
     let unknown = metricKey != nil || store.value == "Avg output"
-    var t = a
+    var t = a, dayEnd = midnight(a,1,using:cal)
     while t <= b && result.count < 10000 {
       result.append((t, Double(values[t].map(score) ?? (unknown ? -1 : 0))))
-      t = hourly ? t + p.step : midnight(t, 1)
+      guard dayEnd > t else { break }
+      t = hourly ? min(t+max(1,p.step),dayEnd) : dayEnd
+      if t == dayEnd && t <= b { dayEnd = midnight(t,1,using:cal) }
     }
     return result
   }
   func partialSlots(_ p: Period) -> Set<Int> {
-    guard cacheMetric else { return [] }
-    return Set((p.dailyChart ? p.days : p.hours).compactMap { $0.value.cachePartial ? $0.key : nil })
+    let cost = metricKey == "api-microusd"
+    guard cacheMetric || cost else { return [] }
+    return Set((p.dailyChart ? p.days : p.hours).compactMap { time,usage in
+      let partial = cost ? usage.cost.priced > 0 && usage.cost.priced < usage.requests : usage.cachePartial
+      return partial ? time:nil
+    })
   }
   var body: some View {
     let series = store.usageScope == store.period.scope && store.modelFilter == store.period.model ? store.period : Period()
@@ -1516,11 +1606,11 @@ struct HistoryView: View {
     Plot(
       store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
       plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter.map { range in
-        series.dailyChart ? midnight(range.lowerBound) : range.lowerBound - range.lowerBound % series.step
+        ChartGeometry.usageInterval(range.lowerBound,step:series.step,daily:series.dailyChart).lowerBound
       }, partial:partialSlots(series),compactHeight:compactHeight
     ) { t in
-      let end = series.dailyChart ? midnight(t,1) : t + series.step
-      store.inspect(store.timeFilter?.lowerBound == max(t,series.window?.lowerBound ?? t) ? nil : t..<end)
+      let interval = ChartGeometry.usageInterval(t,step:series.step,daily:series.dailyChart)
+      store.inspect(store.timeFilter?.lowerBound == max(t,series.window?.lowerBound ?? t) ? nil : interval)
     }.frame(height:compactHeight ? 94:134)
     if let range = store.timeFilter {
       HStack {

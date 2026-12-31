@@ -567,6 +567,7 @@ private extension MachineUsagePanel {
       sections[index]["paceRows"] = paceRows
     }
     let alternatives = local["alternatives"] as? [Row] ?? []
+    if !alternatives.isEmpty { notes.append("Local alternatives use the recorded feed. " + LabCommand.originNote) }
     table("Local alternatives",["Scenario","API equivalent","Difference","Basis"],alternatives.map { row in
       [Self.masked(row["model"],"Model"),Self.price(row["estimatedUSD"]),Self.price(row["differenceUSD"]),
        row["basis"] as? String ?? Self.missing]

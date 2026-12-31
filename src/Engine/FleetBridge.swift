@@ -216,7 +216,7 @@ enum FleetBridge {
     document["savingsHosts"] = count
     if decorated {
       document["accounts"] = FleetAccount.rollup(reports, now).map(\.fields)
-      document["estimatedLabel"] = total.estimatedUSD.map(APICost.usd)
+      document["estimatedLabel"] = total.apiLabel
       if count > 0 { document["localComparison"] = local.comparison(display: true) }
     }
     document["machines"] = try reports.map { r -> [String: Any] in
@@ -224,12 +224,22 @@ enum FleetBridge {
       if let quotas = copy.readings?["quotas"] {
         copy.readings?["quotas"] = quotas.filter { $0.current(now) }
       }
+      if decorated {
+        copy.tools = copy.tools?.map(\.withMeasuredCPU)
+        if let processes = copy.readings?["processes"] {
+          copy.readings?["processes"] = processes.map(\.withMeasuredCPU)
+        }
+      }
       var fields = try object(copy)
       fields["connection"] = inventory.connections[r.id.lowercased()]
       fields["fresh"] = r.fresh(now)
       if r.routePaused { fields["paused"] = true }
       fields["ageSeconds"] = max(0,now - r.timestamp)
       if decorated {
+        fields["aiCPUPercent"] = MachineReport.cpu(r.aiCPUPercent)
+        fields["systemCPUPercent"] = MachineReport.cpu(r.systemCPUPercent)
+        fields["runtimeCPUPercent"] = MachineReport.cpu(r.runtimeCPUPercent)
+        fields["history"] = r.history?.map(MachineReport.measuredPoint)
         fields["freshUntil"] = r.routePaused ? min(now,r.timestamp+151) : r.timestamp+151
         if r.fresh(now), let usage = r.savings { fields["localComparison"] = usage.comparison(display: true) }
         fields["diagnostics"] = r.diagnostics(at: now).map { diagnostic -> [String:Any] in

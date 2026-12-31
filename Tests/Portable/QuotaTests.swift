@@ -84,10 +84,60 @@ final class QuotaTests: XCTestCase {
       account["limitId"] = "other"
       XCTAssertTrue(PlanParser.codexWindows(account,account:true,index:0,at:now).isEmpty)
       account["limitId"] = "codex"
-      for invalid: Any in [false, true, "3.2", -1, 101, Double.nan] as [Any] {
+      for invalid: Any in [false, true, "3.2", -1, 101.25, Int64(Int32.max)+1, Double.nan, Double.infinity] as [Any] {
         account["primary"] = ["windowDurationMins":300, "usedPercent":invalid, "resetsAt":now+200]
         XCTAssertTrue(PlanParser.codexWindows(account,account:true,index:0,at:now).isEmpty)
       }
+    }
+  }
+
+  func testCodexOverageRetiresAPositiveBalanceAndStaysWithinTheAllowance() throws {
+    try isolated { _ in
+      let prior = sample(0,300,70,now-900)
+      let limit = try XCTUnwrap(QuotaWait.Threshold(["--window":"5h","--below":"100","--timeout":"0"]))
+      XCTAssertTrue(limit.satisfied(prior.used))
+      for value in [100.0,101.0] {
+        let payload:ObjectMap = ["primary":["windowDurationMins":300,"usedPercent":value,"resetsAt":prior.reset] as ObjectMap,
+                                 "secondary":["windowDurationMins":10080,"usedPercent":35,"resetsAt":now+86400]]
+        let data = try JSONSerialization.data(withJSONObject:["id":2,"result":["rateLimitsByLimitId":["codex":payload]]] as ObjectMap)
+        let rows = PlanParser.codex(data,now:now)
+        let next = try XCTUnwrap(QuotaPolicy.latest([prior]+rows,now:now)["0/300"])
+        XCTAssertEqual(next.time,now)
+        XCTAssertEqual(next.used,100)
+        XCTAssertEqual(next.leftPct,0)
+        XCTAssertFalse(limit.satisfied(next.used))
+        let pace = try XCTUnwrap(QuotaPace.recent([prior],through:next,at:now))
+        XCTAssertEqual(pace.state,"exhausted")
+        XCTAssertNil(pace.remainingSeconds)
+        XCTAssertTrue(try XCTUnwrap(pace.presentation(at:now)).detail.contains("No allowance remaining"))
+        let windows = QuotaBridge.windows([prior]+rows,now:now)
+        XCTAssertEqual(try object(windows["0/300"])["remainingPct"] as? Double,0)
+        XCTAssertEqual(try object(windows["0/10080"])["remainingPct"] as? Double,65)
+        XCTAssertEqual(QuotaBridge.samples(windows,now:now).first { $0.minutes == 300 }?.used,100)
+      }
+
+      let event:ObjectMap = ["type":"event_msg","timestamp":ISO8601DateFormatter().string(from:dateAt(now)),
+        "payload":["type":"token_count","rate_limits":["primary":["window_minutes":300,"used_percent":100.25,
+          "resets_at":prior.reset] as ObjectMap]] as ObjectMap]
+      let history = History()
+      history.tick(now)
+      history.observe(prior)
+      LogReader(history).parse(try JSONSerialization.data(withJSONObject:event),"CX-example",false)
+      let current = try XCTUnwrap(history.snapshot().meter.limit(0,300))
+      XCTAssertEqual(current.time,now)
+      XCTAssertEqual(current.used,100)
+      XCTAssertEqual(current.leftPct,0)
+
+      // Only the two raw provider shapes have overage semantics.
+      let unsupported:ObjectMap = ["0/300":["usedPct":101,"observed":now,"reset":prior.reset]]
+      XCTAssertTrue(QuotaBridge.samples(unsupported,now:now).isEmpty)
+      XCTAssertFalse(QuotaPolicy.valid(sample(0,300,101,now)))
+      XCTAssertTrue(ClaudeFeed.parseRates(["five_hour":["used_percentage":101,"resets_at":prior.reset]],now:now).isEmpty)
+      for malformed:Any in [true,"101",Double.infinity,-Double.infinity,Double.nan] as [Any] {
+        let body:ObjectMap = ["primary":["window_minutes":300,"used_percent":malformed,"resets_at":prior.reset]]
+        XCTAssertTrue(PlanParser.codexWindows(body,account:false,index:0,at:now).isEmpty)
+      }
+      XCTAssertTrue(PlanParser.codex(Data("{bad".utf8),now:now).isEmpty)
     }
   }
 

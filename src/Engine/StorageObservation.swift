@@ -293,9 +293,10 @@ struct StorageWindow {
   private var tracker = StorageWorkTracker()
   private var items: [Load] = []
   private var duration = 0.0
+  private var gap = 0.0
   private var profile: URL?
   private var lastScheduleCheck: Int?
-  private var lastAccepted: Int?
+  private var timeline = StorageSpan.Timeline()
   private(set) var pending: [Load] = []
 
   mutating func observe(_ impact: Impact, profile: URL, capacity: Bool = true, meter:Meter? = nil) {
@@ -307,15 +308,23 @@ struct StorageWindow {
       StorageSchedule.enqueue(l.t,profile:profile,includeProjects:true)
     }
     let valid = am_process_seconds(l.seconds) && l.t > 0
-    if let last = items.last,
-       !valid || l.t <= last.t || abs(Double(l.t) - Double(last.t) - l.seconds) > StorageSpan.tolerance {
-      flush(capacity:false)
+    var nextGap = 0.0
+    if let last = items.last {
+      let separation = Double(l.t) - Double(last.t) - l.seconds
+      nextGap = max(0,gap+separation)
+      // If the polls cannot fit one contiguous window, retain both
+      // measurements as separate rows. A gap adds no observed seconds.
+      if !valid || l.t <= last.t || separation < -StorageSpan.tolerance ||
+          nextGap > StorageSpan.tolerance + 1e-9 {
+        flush(capacity:false)
+        nextGap = 0
+      }
     }
     let batch = tracker.observe(impact,meter:meter,matchFolders:capacity)
     // Once two polls have been merged the archive cannot detect their
     // overlap. Retain the previous end across both flush and commit.
-    guard valid, StorageSpan.follows(lastAccepted,end:l.t,seconds:l.seconds) else { return }
-    lastAccepted = l.t
+    guard valid, timeline.accept(end:l.t,seconds:l.seconds) else { return }
+    gap = nextGap
     let reading = impact.storageReading(batch:batch)
     items.append(reading)
     duration += l.seconds
@@ -332,6 +341,7 @@ struct StorageWindow {
     pending.append(value)
     items.removeAll(keepingCapacity:true)
     duration = 0
+    gap = 0
   }
 
   mutating func committed() { pending.removeAll(keepingCapacity:true) }
@@ -340,6 +350,10 @@ struct StorageWindow {
     pending.removeAll { $0.t < cutoff }
     items.removeAll { $0.t < cutoff }
     duration = items.reduce(0) { $0 + $1.seconds }
+    gap = 0
+    for (previous,next) in zip(items,items.dropFirst()) {
+      gap = max(0,gap+Double(next.t-previous.t)-next.seconds)
+    }
   }
 }
 
@@ -354,9 +368,10 @@ extension Load {
     }
     result.seconds = items.reduce(0) { $0 + $1.seconds }
     result.power = PowerSample.rollup(items)
+    result.powerSlices = PowerSlices.make(items,total:result)
     // Weight a second rollup by the actual observation time as well. A
     // missing CPU measurement cannot extend the preceding reading.
-    func cpuMean(_ value:KeyPath<Load,Double?>,_ duration:KeyPath<Load,Double?>) -> (Double?,Double?) {
+    func weightedMean(_ value:KeyPath<Load,Double?>,_ duration:KeyPath<Load,Double?>) -> (Double?,Double?) {
       var dt = 0.0, sum = 0.0
       for item in items {
         guard let rate = item[keyPath:value], let seconds = item[keyPath:duration] else { continue }
@@ -366,11 +381,21 @@ extension Load {
       guard dt > 0, sum.isFinite else { return (nil,nil) }
       return (sum/dt,dt < result.seconds ? dt : nil)
     }
-    (result.cpu,result.cpuObservedSeconds) = cpuMean(\.cpu,\.processCPUDuration)
+    (result.cpu,result.cpuObservedSeconds) = weightedMean(\.cpu,\.processCPUDuration)
+    let mixedCapacity = items.contains { $0.cores != result.cores || $0.meanMachineShare != nil }
+    result.meanMachineShare = mixedCapacity ? Load.averageCPU(items) : nil
     result.sampleSkew = items.contains { $0.sampleSkew == true } ? true : result.cpu.map { _ in false }
-    result.systemGPUPercent = mean(\.systemGPUPercent)
-    result.runtimeGPUMsPerSecond = mean(\.runtimeGPUMsPerSecond)
-    result.aiGPUMsPerSecond = mean(\.aiGPUMsPerSecond)
+    (result.systemGPUPercent,result.gpuObservedSeconds) = weightedMean(\.systemGPUPercent,\.hostGPUDuration)
+    (result.aiGPUMsPerSecond,result.linkedGPUObservedSeconds) = weightedMean(\.aiGPUMsPerSecond,\.linkedGPUDuration)
+    // A subset calculated on fewer seconds can exceed its parent. Retain
+    // the linked rate and compare the worker subset only on matching time.
+    let matchedWorkers = items.allSatisfy { item in
+      guard item.linkedGPUDuration != nil else { return true }
+      guard let workers = item.runtimeGPUMsPerSecond, let linked = item.aiGPUMsPerSecond else { return false }
+      return workers >= 0 && workers <= linked
+    }
+    result.runtimeGPUMsPerSecond = matchedWorkers
+      ? weightedMean(\.runtimeGPUMsPerSecond,\.linkedGPUDuration).0 : nil
     result.runtimeGPUProcesses = nil
     result.workerProcesses = nil
     // Integrate only measured intervals. A measured zero is different from a gap.
@@ -389,7 +414,7 @@ extension Load {
     result.childCPU = mean(\.childCPU)
     result.peakCPUPercent = items.compactMap { $0.peakCPUPercent ?? $0.machineShare }.max()
     result.peakMemoryBytes = items.compactMap { $0.peakMemoryBytes ?? $0.memory }.max()
-    (result.systemCPU,result.systemCPUObservedSeconds) = cpuMean(\.systemCPU,\.hostCPUDuration)
+    (result.systemCPU,result.systemCPUObservedSeconds) = weightedMean(\.systemCPU,\.hostCPUDuration)
     result.read = total(\.read)
     result.written = total(\.written)
     result.direct = total(\.direct)
@@ -401,6 +426,7 @@ extension Load {
     result.monitorWrites = total(\.monitorWrites)
     let evidence = items.compactMap(\.storage)
     result.storage = evidence.isEmpty ? nil : StorageEvidence(evidence)
+    result.ioTiming = StorageTiming.rollup(items,total:result)
     return result
   }
 }

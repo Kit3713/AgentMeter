@@ -132,15 +132,6 @@ struct PlotAxis {
     }
 };
 
-inline int nearest(const QList<Point> &points,double x,int width,Scope scope,bool percent,
-                   const TimeBuckets &buckets,bool bars=false)
-{
-    if (points.isEmpty()) return -1;
-    const PlotAxis geometry(width,scope,percent);
-    return buckets.nearest(int(points.size()),(x-geometry.pad-geometry.axis)/geometry.span,
-                           [&](int i){return points[i].at;},bars);
-}
-
 inline double barWidth(const QList<Point> &points,int i,double pixels,double cap,double ratio,
                        const TimeBuckets &buckets)
 {
@@ -150,6 +141,28 @@ inline double barWidth(const QList<Point> &points,int i,double pixels,double cap
     if (i>0) step=qMin(step,double(points[i].at-points[i-1].at));
     if (i+1<points.size()) step=qMin(step,double(points[i+1].at-points[i].at));
     return qMin(cap,ratio*step*pixels/double(span));
+}
+
+inline int sampleAt(const QList<Point> &points,double fraction,double span,const TimeBuckets &buckets,
+                    bool bars,double cap,double ratio)
+{
+    const int index=buckets.nearest(int(points.size()),fraction,[&](int i){return points[i].at;},bars);
+    if (index>=0 || !bars) return index;
+    // A bar close to a bucket boundary can extend into the neighboring
+    // empty slot. Keep the painted width selectable at its actual time.
+    for (int i=0;i<points.size();++i) {
+        const auto radius=barWidth(points,i,span,cap,ratio,buckets)/2;
+        if (qAbs(position(points,i)-fraction)*span<=radius) return i;
+    }
+    return -1;
+}
+
+inline int nearest(const QList<Point> &points,double x,int width,Scope scope,bool percent,
+                   const TimeBuckets &buckets,bool bars=false)
+{
+    const PlotAxis geometry(width,scope,percent);
+    return sampleAt(points,(x-geometry.pad-geometry.axis)/geometry.span,geometry.span,buckets,
+                    bars,typeSize(11),.68);
 }
 
 inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &title,Scope scope,

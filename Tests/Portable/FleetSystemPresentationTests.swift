@@ -46,6 +46,8 @@ final class FleetSystemPresentationTests:XCTestCase {
     let partial = try XCTUnwrap(FleetSystemPresentation.shared(.savings,report:incomplete))
     let groups = try XCTUnwrap(partial["sections"] as? [ObjectMap])
     let usage = try XCTUnwrap(groups.last?["rows"] as? [[String]])
+    XCTAssertEqual(groups.last?["title"] as? String,"Local AI feed since reporter midnight")
+    XCTAssertTrue((partial["notes"] as? [String])?.contains(LabCommand.originNote) == true)
     XCTAssertEqual(usage.first,["Local AI","44","—","11","1"])
   }
 

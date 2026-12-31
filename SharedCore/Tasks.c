@@ -5,6 +5,33 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <sys/resource.h>
+
+bool am_mac_task_counters(int32_t pid, bool include_energy, AMMacTaskCounters *out) {
+    if (!out || pid <= 0) return false;
+    *out = (AMMacTaskCounters){0};
+    // XNU exports the task's CPU energy ledger in nJ. ri_penergy_nj is
+    // already included. Never add the counters for reaped children.
+#if defined(RUSAGE_INFO_V6) && defined(__arm64__)
+    if (include_energy) {
+        struct rusage_info_v6 full = {0};
+        if (proc_pid_rusage(pid,RUSAGE_INFO_V6,(rusage_info_t *)&full)==0) {
+            *out=(AMMacTaskCounters){full.ri_user_time,full.ri_system_time,full.ri_phys_footprint,
+                full.ri_diskio_bytesread,full.ri_diskio_byteswritten,
+                full.ri_proc_start_abstime,full.ri_proc_exit_abstime,full.ri_energy_nj};
+            return true;
+        }
+    }
+#else
+    (void)include_energy;
+#endif
+    struct rusage_info_v2 basic = {0};
+    if (proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&basic)!=0) return false;
+    *out=(AMMacTaskCounters){basic.ri_user_time,basic.ri_system_time,basic.ri_phys_footprint,
+        basic.ri_diskio_bytesread,basic.ri_diskio_byteswritten,
+        basic.ri_proc_start_abstime,basic.ri_proc_exit_abstime,0};
+    return true;
+}
 
 // Only inspect stdout/stderr targets of direct children of this user's Claude.
 // No arguments, task output, command titles or paths leave this function.

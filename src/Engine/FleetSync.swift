@@ -166,7 +166,7 @@ enum FleetSync {
       for load in try db.loads(start,end) where load.t >= start && load.t < end && load.seconds >= 0.1 {
         func tenths(_ value: Double?) -> Int { MachineReport.cpu(value).flatMap { Int(exactly:($0 * 10).rounded()) } ?? -1 }
         points[load.t / 60] = [load.t, tenths(load.machineShare), load.memory ?? -1,
-                              perSecond(load.written,load.seconds) ?? -1, tenths(load.share(load.runtimeCPU))]
+                              load.storageRateBytes(\.written) ?? -1, tenths(load.share(load.runtimeCPU))]
       }
       var rows = [String:FleetTimeline.Usage]()
       var breakdown:FleetSync.Breakdown?

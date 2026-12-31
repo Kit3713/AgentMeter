@@ -81,3 +81,35 @@ Run the [desktop parity check](../Tests/measurement-parity.md) to reproduce the 
 The 0.9.3 changes apply to newly recorded events. They do not rewrite a user's index or source logs. An older Gemini event with archived `tool-prompt = K > 0` in an API or local feed omitted exactly `K` input tokens under the earlier formula. New Gemini rows carry `tool-prompt-included = 1`. Older cached reports can also lack cache-write detail, understate separate Grok reasoning, overstate malformed cache hits or omit tool calls. Missing evidence cannot be inferred from totals alone.
 
 A possible **opt-in repair**, outside this change, would preview only validated legacy API and local Gemini rows carrying the positive tool-prompt counter and no inclusion marker. The correction is `ΣK` additional fresh tokens across that set. It would require a current backup, an unchanged index revision, the writer lease, bounded batches and atomic per-row updates of the count and marker. Updating both together makes the second pass add zero. Rebuild affected daily, price and dashboard caches and preserve all original event IDs. Unsupported, ambiguous or already marked rows would remain untouched.
+
+## Independent protocol replay
+
+The [second ledger](../Tests/protocol_ledger.py) exercises the public CLI in a marked temporary profile. Its expected values come from fixed counts, timestamps and decimal tariffs. It reads neither AgentMeter’s database nor its pricing header. Use Python 3.10 or later and a built CLI.
+
+```sh
+python3 -B Tests/protocol_ledger.py .build/release/agentmeter
+swift test --filter ProtocolLedgerTests
+```
+
+The first import presents 96 terminal responses twice plus one incomplete stream chunk, for 193 input lines. A second indexing pass must add zero events. The one-minute slice starts at 12:00 UTC on June 1, 2025. A further six requests in the same month straddle price changes. The monthly reference is 11,705 tokens. A check of the latest completed minute rejects any leak from this historical traffic.
+
+| Domain | Largest absolute difference before the second pass | After correction | Acceptance limit |
+|---|---:|---:|---:|
+| Token counts, including the month | 73 | 0 | 0 |
+| Record and coverage counts | 1 | 0 | 0 |
+| Explicit tool calls | 0 | 0 | 0 |
+| Prefill and decode tokens/s | 12,000 | 0 | 0.5 at whole-rate display |
+| Cache percentage points | 0.003334 or less | 0.003334 or less | 0.005 |
+| Missing versus present fields | 20 mismatches | 0 mismatches | 0 mismatches |
+| Absent or extra model groups | 1 | 0 | 0 |
+
+The comparison is between the first and second 0.9.3 development builds on macOS. The script compares like numeric fields and tracks missing values separately. A missing model never silently contributes a measured zero. Only the last two rows count mismatches. All other rows report maxima over comparable values. See [the price replay](audit-costs.md#independent-invoice-and-rounding-replay) for the monetary results and larger addition test.
+
+### Falsifiable cases
+
+* [Bedrock TokenUsage](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_TokenUsage.html) can supply a [retention breakdown](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CacheDetail.html) even when the aggregate write field is absent. For 20 ordinary input, 10 reads, 15 one-hour writes, 5 five-minute writes and 10 output, the independent total is 60. The earlier reader dropped this split-only event. The current reader accepts one entry per supported lifetime and checks both possible input conventions against the total. A supplied empty array establishes zero writes. Conflicting, duplicate or unsupported detail supplies no lifetime price.
+* [Claude cache creation](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) counts separately from ordinary input. A null aggregate with complete lifetime counts of 10 and 3, ordinary input 3 and output 8 yields 24 tokens. Losing those 13 writes and the Bedrock event explained the entire 73-token deficit.
+* An API response can expose the same cache or reasoning field through several aliases. Equal values contribute once. Incompatible aliases leave the subset unknown. Conflicting mandatory input or output aliases prevent a reliable base count. For 55 claimed hits on a 30-token prompt, a separate timing hint of 10 hits and 20 processed tokens cannot restore a cache observation, prefill speed or price. Independently measured output remains eligible. Duplicate [call IDs](https://developers.openai.com/api/docs/guides/function-calling) in the same response count once. An output for that call contributes no invocation.
+* [llama.cpp timing fields](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) can contain fractional milliseconds. Twenty processed tokens in 0.625 ms give 32,000 tokens/s. Six output tokens in 1.5 ms give 4,000 tokens/s. Rounding durations first gave 20,000 and 3,000. Recognized llama.cpp and [Ollama](https://docs.ollama.com/api/generate) timing now preserves nanosecond remainders in API feeds as well as dedicated Local AI records. The [paired-rate test](../Tests/Portable/ProtocolLedgerTests.swift) adds five processed tokens in 0.375 ms and two output tokens in 0.5 ms. Summing eligible numerators and durations gives 25,000 prefill and 4,000 decode tokens/s. A failed response, multiple streams and an explicitly remote Ollama execution contribute no matching local phase rate.
+
+For a positive stored duration the final whole-rate conversion introduces at most half a token/s of rounding error relative to the stored ratio. Conversion of a supplied fractional millisecond to the nearest nanosecond has a separate quantization error of at most half a nanosecond per converted value, apart from binary input representation. For `K` timed records and a true combined duration of `D` nanoseconds, the relative rate error from that quantization alone is at most `(K/2) / (D − K/2)` when `D > K/2` and the eligible set stays fixed. This follows by substituting the smallest possible rounded duration into the denominator. No finite bound here covers missing responses, false upstream timing, ambiguous batches or data lost before import. Older rows keep their recorded precision and coverage.

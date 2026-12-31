@@ -269,26 +269,38 @@ struct QuotaPattern:Codable,Sendable,Equatable {
       let start = t, hour = Slot(t,calendar)
       let cell = model.cells[hour.index]
       let limit = min(sample.reset,hour.end)
-      while t < limit && left > 0 {
-        let dt = min(900,limit-t)
-        var rate = recent
-        if let cell {
-          let activity = 0.9 * exp(-(Double(t-sample.time)+Double(dt)/2)/decay)
-          rate = activity*recent + (1-activity)*cell.rate
+      let span = limit-t
+      // Integrate the continuously decaying recent weight over this
+      // constant calendar cell. A midpoint approximation understates the
+      // weight, which can turn a near-limit forecast into "lasts to reset".
+      let initial = cell == nil ? 0 : 0.9*exp(-Double(t-sample.time)/decay)
+      func spent(_ seconds:Double) -> Double {
+        guard let cell, cell.rate != recent else { return recent*seconds/3600 }
+        let recentSeconds = -initial*decay*expm1(-seconds/decay)
+        return (recent*recentSeconds + cell.rate*(seconds-recentSeconds))/3600
+      }
+      let change = spent(Double(span))
+      if change >= left {
+        // Spend is nondecreasing. Compare at half seconds to round the
+        // first crossing once, ties upward. At most 12 comparisons.
+        // Only the entire forecast has a one-second minimum. A crossing
+        // just after an hour boundary can round to that boundary.
+        var low = t == sample.time ? 1:0, high = span
+        while low < high {
+          let middle = (low+high)/2
+          if spent(Double(middle)+0.5) > left { high = middle }
+          else { low = middle+1 }
         }
-        let spend = rate * Double(dt)/3600
-        if spend >= left && rate > 0 {
-          let step = min(dt,max(1,Int((left*3600/rate).rounded())))
-          if cell != nil { matchedSeconds += step }
-          t += step
-          left = 0
-          if t < sample.reset { eta = t-sample.time }
-        } else {
-          if cell != nil { matchedSeconds += dt }
-          left -= spend
-          t += dt
-        }
-        if let cell { matches = min(matches,cell.dates) }
+        t += low
+        left = 0
+        if t < sample.reset { eta = t-sample.time }
+      } else {
+        left -= change
+        t = limit
+      }
+      if let cell {
+        matchedSeconds += t-start
+        matches = min(matches,cell.dates)
       }
       // Many daytime observations cannot fill an unobserved night. Only
       // name a personal depletion time inside a supported hour. The reset

@@ -89,6 +89,168 @@ final class PerformanceAuditTests: XCTestCase {
     }
   }
 
+  func testLinuxCounterUnitsAndPerFieldMonotonicity() {
+    let before = am_linux_host_ticks("cpu 100 0 0 100 20 0 0 0 100 0")
+    XCTAssertTrue(before.valid)
+    let normal = am_linux_host_ticks("cpu 130 0 0 170 20 0 0 0 130 0")
+    XCTAssertEqual(am_linux_host_percent(before,normal),30)
+    let rollback = am_linux_host_ticks("cpu 130 0 0 175 15 0 0 0 130 0")
+    // Idle plus iowait increased by 70. Looking only at that aggregate
+    // hides the five-tick rollback and fabricates a plausible 30% sample.
+    XCTAssertEqual(am_host_cpu_percent(before.busy,before.total,rollback.busy,rollback.total),30)
+    XCTAssertEqual(am_linux_host_percent(before,rollback),-1)
+    XCTAssertEqual(am_linux_host_percent(before,before),-1)
+    for raw in ["cpu0 1 2 3 4 5 6 7 8","cpu 1 2 3 4 -5 6 7 8","cpu 1 2 3 4 5 6 7",
+                "cpu 1 2 3 4 5 6 7 8ms","cpu 18446744073709551616 2 3 4 5 6 7 8"] {
+      XCTAssertFalse(am_linux_host_ticks(raw).valid)
+    }
+    XCTAssertEqual(am_linux_meminfo_bytes("\t524288 kB"),536870912)
+    XCTAssertEqual(am_linux_meminfo_bytes("0 kB"),0)
+    for raw in ["-1 kB","1","1 B","1 MB","1kB","1 kB 2","9007199254740992 kB"] {
+      XCTAssertEqual(am_linux_meminfo_bytes(raw),-1)
+    }
+  }
+
+  func testChangedCapacityRejectsOnlyTheCrossingCPUPairAndPreservesBothAverages() throws {
+    var tracker = ProcessTracker()
+    func sample(_ time:Int,_ cores:Int,_ consumed:Double,_ bytes:Int) -> Impact {
+      var l = reading(time,10)
+      l.cores = cores
+      let c = Counter(pid:1,parent:0,born:9,name:"codex",cpu:consumed,memory:800,read:nil,written:bytes)
+      return tracker.update([1:c],load:l,monitor:100,children:true)
+    }
+    _ = sample(now-30,4,0,100)
+    let a = sample(now-20,4,20,200)
+    let gap = sample(now-10,8,40,300)
+    let b = sample(now,8,60,400)
+    XCTAssertEqual(a.load.machineShare,50)
+    XCTAssertNil(gap.load.cpu)
+    XCTAssertNil(gap.rows.first?.cpu)
+    XCTAssertEqual(gap.load.memory,800)
+    XCTAssertEqual(gap.load.written,100)
+    XCTAssertEqual(b.load.machineShare,25)
+    let combined = Load.rollup([a.load,gap.load,b.load])
+    XCTAssertEqual(combined.cpu,200)
+    XCTAssertEqual(combined.machineShare,37.5)
+    XCTAssertEqual(combined.cpuObservedSeconds,20)
+    XCTAssertEqual(Load.rollup([Load.rollup([a.load,gap.load]),b.load]).machineShare,37.5)
+    try FleetFixtures.isolated {
+      for report in try archiveReports([combined]) {
+        XCTAssertEqual(report["averageCPUPercent"] as? Double,37.5)
+        XCTAssertEqual(report["averageCPUCores"] as? Double,2)
+        XCTAssertEqual(report["cpuObservedSeconds"] as? Double,20)
+      }
+    }
+  }
+
+  func testFullCPUIsNotSkewFromRepeatedDivision() {
+    var tracker = ProcessTracker()
+    var point = reading(now-1,1,host:100)
+    point.cores = 6
+    var records = [Int:Counter]()
+    for pid in 1...6 {
+      records[pid] = Counter(pid:pid,parent:0,born:UInt64(pid),name:"codex",cpu:1,
+                             memory:nil,read:nil,written:nil)
+    }
+    _ = tracker.update(records,load:point,monitor:900,children:true)
+    point.t = now
+    for pid in 1...6 { records[pid]?.cpu = 2 }
+    let current = tracker.update(records,load:point,monitor:900,children:true)
+    XCTAssertEqual(current.load.cpu,600)
+    XCTAssertEqual(current.load.machineShare,100)
+    XCTAssertEqual(current.load.sampleSkew,false)
+  }
+
+  func testNewlyIncludedDirectProcessNeedsItsOwnBaseline() throws {
+    for custom in [false,true] {
+      var tracker = ProcessTracker()
+      let monitor = Counter(pid:90,parent:1,born:1,name:"AgentMeter",cpu:1,memory:30,read:0,written:0)
+      var item = Counter(pid:91,parent:custom ? 1:90,born:2,name:custom ? "extra-client":"codex",
+                         cpu:1,memory:800,read:0,written:100,taskEnergyNJ:500)
+      let start = tracker.update([90:monitor,91:item],load:reading(now-4,2),monitor:90,
+                                 children:true,trackGPUPairs:true)
+      XCTAssertTrue(start.rows.isEmpty)
+      let selected:Set<String> = custom ? ["extra-client"] : []
+      item.parent = 1
+      item.cpu = 3
+      item.written = 500
+      item.taskEnergyNJ = 750
+      let fresh = tracker.update([90:monitor,91:item],load:reading(now-2,2),monitor:90,
+                                 children:true,extra:selected,trackGPUPairs:true)
+      let row = try XCTUnwrap(fresh.rows.first)
+      XCTAssertEqual(row.root,91)
+      XCTAssertEqual(row.memory,800)
+      XCTAssertNil(row.cpu)
+      XCTAssertNil(row.read)
+      XCTAssertNil(row.written)
+      XCTAssertNil(row.taskEnergyNJ)
+      XCTAssertTrue(tracker.pairedPIDs.isEmpty)
+      item.cpu = 4
+      item.written = 510
+      item.taskEnergyNJ = 800
+      let paired = tracker.update([90:monitor,91:item],load:reading(now,2),monitor:90,
+                                  children:true,extra:selected,trackGPUPairs:true)
+      XCTAssertEqual(paired.rows.first?.cpu,50)
+      XCTAssertEqual(paired.rows.first?.written,10)
+      XCTAssertEqual(paired.rows.first?.read,0)
+      XCTAssertEqual(paired.rows.first?.taskEnergyNJ,50)
+      XCTAssertEqual(tracker.pairedPIDs,[91])
+    }
+  }
+
+  func testGPUQueueResetsAndPartialWindowWeighting() {
+    let before:[UInt64] = [100_000_000,10_000_000]
+    let checked:[UInt64] = [300_000_000,50_000_000]
+    let rolled:[UInt64] = [1_000_000,250_000_000]
+    var delta:UInt64 = 0
+    XCTAssertTrue(am_gpu_queue_delta(before,2,checked,2,&delta))
+    XCTAssertEqual(am_gpu_rate(delta,0,2),120)
+    XCTAssertFalse(am_gpu_queue_delta(before,2,rolled,2,&delta))
+    XCTAssertFalse(am_gpu_queue_delta(before,2,checked,1,&delta))
+    XCTAssertFalse(am_gpu_queue_delta([0,0],2,[UInt64.max,1],2,&delta))
+    XCTAssertTrue(am_gpu_queue_delta(before,2,before,2,&delta))
+    XCTAssertEqual(delta,0)
+    var first = reading(now-115,5), next = reading(now-45,15)
+    first.systemGPUPercent = 40
+    first.aiGPUMsPerSecond = 500
+    first.runtimeGPUMsPerSecond = 500
+    next.systemGPUPercent = 0
+    next.aiGPUMsPerSecond = 0
+    let a = Load.rollup([first,reading(now-60,55)])
+    let b = Load.rollup([next,reading(now,45)])
+    let combined = Load.rollup([a,b])
+    XCTAssertEqual(combined.gpuObservedSeconds,20)
+    XCTAssertEqual(combined.systemGPUPercent,10)
+    XCTAssertEqual(combined.linkedGPUObservedSeconds,20)
+    XCTAssertEqual(combined.aiGPUMsPerSecond,125)
+    XCTAssertNil(combined.runtimeGPUMsPerSecond)
+    next.runtimeGPUMsPerSecond = 0
+    XCTAssertEqual(Load.rollup([a,next]).runtimeGPUMsPerSecond,125)
+  }
+
+  func testHistorySkipsOverlappingIntervalsForBothSummaryAndChart() throws {
+    let a = reading(now-60,60,cpu:100,host:50)
+    let overlapping = reading(now-30,60,cpu:400,host:100)
+    let b = reading(now,60,cpu:0,host:0)
+    try FleetFixtures.isolated {
+      for report in try archiveReports([a,overlapping,b]) {
+        XCTAssertEqual(report["samples"] as? Int,2)
+        XCTAssertEqual(report["observedSeconds"] as? Double,120)
+        XCTAssertEqual(report["cpuObservedSeconds"] as? Double,120)
+        XCTAssertEqual(report["averageCPUPercent"] as? Double,12.5)
+        let coverage = try XCTUnwrap(report["coverage"] as? ObjectMap)
+        XCTAssertEqual(coverage["invalidSamples"] as? Int,1)
+        XCTAssertEqual(coverage["measuredSeconds"] as? Int,120)
+        let series = try XCTUnwrap(report["series"] as? [ObjectMap])
+        XCTAssertEqual(series.compactMap { $0["samples"] as? Int }.reduce(0,+),2)
+        XCTAssertEqual(series.first?["cpuPercent"] as? Double,12.5)
+        XCTAssertEqual(series.first?["systemCPUPercent"] as? Double,25)
+      }
+    }
+    XCTAssertThrowsError(try ResourceSeries.checked(
+      [["sampleEnd":now,"samples":1,"systemCPUPercent":101]],range:(now-60)..<(now+1),samples:1))
+  }
+
   func testInvalidCPUWeightsAreNeverExpandedIntoAFullWindow() throws {
     let old = reading(now,10,cpu:0,host:0)
     let data = try JSONEncoder().encode(old)

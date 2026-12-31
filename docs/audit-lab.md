@@ -25,12 +25,133 @@ Unidentified runtimes in a dedicated source remain unattributed.
 | Reported speed | An arithmetic mean of runtime-reported LM Studio generation rates. vLLM’s overall rate includes prefill and stays separate. |
 | Energy | Sum only exporter-provided request Wh, including measured failures. Multiply by USD/kWh and divide by 1,000 for electricity cost. The energy sample count shows coverage. No whole-device readings are assigned to requests. |
 
-New dedicated records preserve sub-millisecond timing for native prefill
-and decode measurements. The archive keeps the rounded ms field plus an
-optional sub-ms remainder in ns. A remainder at least 500,000 means the
+New dedicated records preserve sub-millisecond timing for native prefill,
+decode, queue, time to first token, load and total duration. The archive
+keeps the rounded ms field plus an optional sub-ms remainder in ns.
+A remainder at least 500,000 means the
 ms field rounded up. Subtract 1,000,000 ns from that remainder before
 adding it to the rounded duration. Older records keep their original
-precision. Other latency counters can still be whole-ms readings.
+precision. The general usage summary retains whole-ms counters. The Lab
+uses the remainder for ranks, comparisons and mean latency per timeline
+bin. Inspect the accompanying sample counts for missing evidence.
+
+## Second audit of saved requests
+
+The [decimal replay](../Tests/lab_accuracy.py) writes synthetic JSONL in
+a disposable test profile, checks the profile before importing, indexes
+twice and queries the public CLI in new processes. The second import must
+read zero bytes and insert zero events. The oracle uses decimal arithmetic
+on the input quantities, independently of the Swift calculation. To repeat
+the check, run `python3 Tests/lab_accuracy.py /path/to/agentmeter`. Add
+`--baseline` to print discrepancies from an earlier build.
+
+| Synthetic quantity | Before the second pass | Corrected result |
+|---|---:|---:|
+| Eight delays from 0.125 to 1 ms in steps of 0.125, each tested as queue, first token, load and total duration | 28 of 32 changed | 0 of 32 changed |
+| Mean absolute error across those 32 observations | 0.25 ms | 0 ms |
+| Maximum absolute error across those 32 observations | 0.50 ms | 0 ms |
+| Ollama load and total at 375,000 and 1,625,000 ns | 0 and 2 ms | 0.375 and 1.625 ms |
+| vLLM queue time of 12.375 ms | 12 ms | 12.375 ms |
+| LM Studio stream with three cumulative progress events and one final response replayed twice | 4 completions | 1 completion |
+| Per-stream decode samples inferred from a two-prompt envelope | 1 | 0 |
+| Matched medians of 200.49 and 249.51 ms | Slower | No signal |
+| 10 decode intervals taking 33 and 41.25 ms | No signal | Slower |
+| Queue median rising from 0 to 60 ms | Slower | Insufficient baseline |
+| Eligible local tokens in two feed records and one marked remote request | 200,209 | 110 |
+| Long prompts in the same local price comparison | 1 | 0 |
+| Coverage of request-attributed energy | 1 of 3 | 1 of 2 |
+
+These are exact outcomes on the listed fixtures. The 0.5 ms rounding
+error at 0.5 ms doubled that measurement. Rounding 0.125 ms to zero lost
+the whole duration. On the near-threshold comparison, 200 and 250 ms
+appeared to meet both criteria. The actual increase was 49.02 ms or
+24.4501%. Eight measurements per version with full coverage yielded
+the same corrected medians after reopening the archive.
+
+An independent rate check uses 137 requests with unequal token counts
+and durations. Thirteen omit duration. Both builds selected 124 samples
+(90.51% coverage), 8,582 timed tokens and 66,985,598 ns. The exact ratio
+is about 128,117.091677 tok/s. Both returned 128,117 after rounding.
+Across nearest-rank P25, P50, P75, P90, P95 and P99, the largest relative
+difference between the JSON result and the decimal oracle was below
+`1 × 10⁻¹⁶` on the tested Mac. This measures numerical agreement on
+fixed input, without placing any limit on the accuracy of the source timer.
+
+Two distinct limits matter when comparing results.
+
+- **Recorded precision.** Ollama integer ns survive exactly in the split
+  counters. Floating-point seconds or ms are converted to nearest ns,
+  so the quantization error against the converted value is at most
+  0.5 ns before floating-point display error. The source can have far
+  coarser resolution. At fixed token count, a duration error bounded by
+  `e` gives a relative rate error no larger than `e / (T − e)` for
+  `T > e`, from the ratio `T / (T ± e)`. With T = 0.4 ms and e = 0.5 ns
+  the bound is about 0.0001251%. A duration rounded to zero supplies no
+  rate. Older archive rows lacking remainders cannot recover the
+  original fraction.
+- **Summary precision.** Final weighted rates round to whole tok/s, with
+  at most 0.5 tok/s absolute rounding error. The replay's exact prefill
+  rate is 35,555 5/9 tok/s. Its displayed 35,556 differs by 4/9 tok/s,
+  or 0.00125%. The 3,000 tok/s decode example below has zero rounding
+  error. LM Studio rates are retained at 0.001 tok/s resolution, giving
+  up to 0.0005 tok/s error per sample and up to 0.5005 tok/s after
+  rounding the arithmetic mean. vLLM's separately reported overall
+  rate in the replay is 74.625 tok/s, while 20 measured intervals over
+  200 ms yield 100 tok/s decode. The two denominators have different
+  meanings. [vLLM metric definitions](https://docs.vllm.ai/en/latest/features/per_request_metrics/).
+
+The [comparison](../src/Engine/LabStatistics.swift) applies the 20% and
+25% thresholds inclusively. It allows four representable floating-point
+steps at the larger operand for conversion and arithmetic error. For
+example, `200.008 × 1.25` can evaluate just above 250.010. Similarly,
+`(10 / 0.033) × 0.8` can fall just below `10 / 0.04125`. Both qualify
+at equality. The [boundary tests](../Tests/Portable/LabRuntimeTests.swift)
+change the second measurement by one nanosecond toward a smaller
+slowdown and verify that neither qualifies. Quartile separation remains
+strict. A zero baseline has no defined relative change.
+
+The [stream parser](../src/Engine/LabResponse.swift) treats progress
+values of 0, 0.5 and 1 as 0%, 50% and 100% of a stage. Only the final
+chat result closes the request. Repeated cumulative tokens on a progress
+notification cannot add another completion. [LM Studio stream events](https://lmstudio.ai/docs/developer/rest/streaming-events).
+A two-prompt wrapper with six output tokens and a 10 ms aggregate span
+cannot establish a single stream's rate. The earlier 500 tok/s result
+assumed five sequential intervals. The corrected record retains the four
+input and six output tokens, with no per-stream speed.
+
+### Local source and execution location
+
+The separate location replay uses these three records.
+
+| Record | Fresh input | Cached input | Output | Total |
+|---|---:|---:|---:|---:|
+| Native response with 0.5 Wh | 20 | 30 | 10 | 60 |
+| Older response without location or energy evidence | 40 | 4 | 6 | 50 |
+| Ollama forwarding marked by the runtime | 160,000 | 40,000 | 99 | 200,099 |
+
+All three remain in source totals. The [rolling speed panel](../src/History.swift),
+[price scenarios](../src/Archive.swift) and [monthly local estimates](../src/Engine/FinanceReport.swift)
+now omit the explicit forwarding. The same two eligible records supply
+both the cost numerator and the coverage denominator. The local scenario
+has 60 fresh, 34 cached and 16 output tokens. A coverage count of 1/2
+leaves the measured 0.5 Wh as a subtotal. The forwarded request is
+unpriced because the local model alias cannot establish its remote bill.
+The prior overcount was 200,099 tokens, entirely removed on this fixture.
+
+An unmarked request remains eligible. Its location cannot be independently
+confirmed. Older reporters may have retained only token totals. A
+controller cannot retroactively separate forwarded work from such
+aggregates. The [archive tests](../Tests/Portable/LabRuntimeTests.swift)
+check both calendar and rolling summaries, cached intervals and the
+permissioned Fleet projection. The [live window tests](../Tests/Portable/LabTests.swift)
+repeat the count after restoring a saved observation.
+
+These tests establish calculation and storage accuracy for supplied
+counters. They provide no calibration for a runtime's timer, batching,
+scheduler, tokenizer, electricity meter or underlying device. An omitted
+or repeated request ID, partial export or unobserved parallel work can
+change the real result by an unknown amount. The replay starts no
+inference, measures no real model speed and supports no hardware ranking.
 
 ## Reproducible calculations
 
@@ -67,8 +188,9 @@ precision. Other latency counters can still be whole-ms readings.
 Each percentile uses the value at one-based rank `ceil(p × n / 100)` among
 measured requests sorted ascending. With 1 through 10 ms, P50 is 5 ms
 and P95 is 10 ms. Compare requires at least eight observations and 80%
-coverage per metric on each build. It checks version order, host, runtime,
-configuration, concurrency, start state and token bands. A partial index
+coverage per metric on each build and a positive baseline median.
+It checks version order, host, runtime, configuration, concurrency,
+start state and token bands. A partial index
 blocks findings. Within-band median size changes over 10% suppress affected
 elapsed-time and overall-rate assessments. A slower signal needs disjoint
 middle halves plus a 20% median rate loss or a median delay increase of

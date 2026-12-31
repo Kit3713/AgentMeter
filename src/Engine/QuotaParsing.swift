@@ -326,11 +326,19 @@ enum PlanParser {
             let m = QuotaPolicy.number(obj[account ? "windowDurationMins" : "window_minutes"]) as? Int,
             QuotaPolicy.windows.contains(m),
             let pct = QuotaPolicy.number(obj[account ? "usedPercent" : "used_percent"]),
-            (0...100).contains(pct.doubleValue),
+            pct.doubleValue >= 0,
             let reset = QuotaPolicy.number(obj[account ? "resetsAt" : "resets_at"]) as? Int,
             QuotaPolicy.validReset(reset,after:at) else { return nil }
+      // Codex RateLimitWindow.used_percent can exceed 100. The account
+      // server forwards it rounded to Int32. An overage leaves zero
+      // allowance and must retire an older positive balance. Keep this
+      // normalization at the provider boundary.
+      // https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2622-L2631
+      // https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L900-L914
+      if account,pct.doubleValue > 100,Int32(exactly:pct.doubleValue) == nil { return nil }
+      let used = min(100,pct.doubleValue)
       let only = m == 10080 && key == "primary" && plan["secondary"] is NSNull
-      return Sample(provider:index, minutes:m, used:pct.doubleValue, reset:reset, time:at,
+      return Sample(provider:index, minutes:m, used:used, reset:reset, time:at,
                     feed:account ? "Codex account" : nil,
                     weeklyOnlyPlan:only ? codexTier(plan[account ? "planType" : "plan_type"]) : nil,
                     profileKey:keys[index])

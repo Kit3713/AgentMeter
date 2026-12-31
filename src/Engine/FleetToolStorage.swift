@@ -52,6 +52,38 @@ extension FleetProjection {
     }
   }
 
+  // Preserve older reports which omit operands. When the readings are
+  // supplied, a percentage must describe those very same readings.
+  private func checkComparison(_ item:inout ObjectMap, basis:String) {
+    func agrees(_ value:Any?,_ part:Int,_ whole:Int) -> Bool {
+      guard let number = value as? NSNumber, part >= 0, whole > 0, part <= whole else { return false }
+      return abs(number.doubleValue - 100 * Double(part) / Double(whole)) < 1e-7
+    }
+    if let start = item["from"] as? Int, let end = item["until"] as? Int, start >= 0, end > start {
+      for (field,key) in [("coveragePct","measuredSeconds"),("observerCoveragePct","observerSeconds")] {
+        if item[field] is NSNumber, let seconds = item[key] as? Int, !agrees(item[field],seconds,end-start) {
+          item[field] = nil
+        }
+      }
+    }
+    if item["indirectPct"] is NSNumber, let total = item["aiWriteBytes"] as? Int,
+       let child = item["childWriteBytes"] as? Int, let direct = item["directWriteBytes"] as? Int,
+       (!agrees(item["indirectPct"],child,total) || total-child != direct) {
+      item["indirectPct"] = nil
+    }
+    if basis != "storage" {
+      // Windows process transfers include network and other devices.
+      for key in ["aiSharePct","otherWriteBytes"] where item[key] is NSNumber { item[key] = nil }
+    } else if let host = item["matchedHostWriteBytes"] as? Int, let ai = item["matchedAIWriteBytes"] as? Int {
+      let consistent = agrees(item["aiSharePct"],ai,host) &&
+        host <= (item["hostWriteBytes"] as? Int ?? host) && ai <= (item["aiWriteBytes"] as? Int ?? ai) &&
+        (item["matchedSeconds"] as? Int ?? 1) > 0
+      if !consistent && item["aiSharePct"] is NSNumber { item["aiSharePct"] = nil }
+      if item["otherWriteBytes"] is NSNumber,
+         !consistent || (item["otherWriteBytes"] as? Int) != host-ai { item["otherWriteBytes"] = nil }
+    }
+  }
+
   /// Scheduled work is never launched by a report. Forward the bounded
   /// status only, with no filesystem locations or executable actions.
   private func storageSchedule(_ raw:ObjectMap) -> ObjectMap? {
@@ -120,6 +152,44 @@ extension FleetProjection {
     return result
   }
 
+  // Reconcile the claimed trend with every visible cumulative reading.
+  // Older or very large counters may lack a signed chart value. The
+  // current exact counter and the elapsed-time checks remain authoritative.
+  private func writeTrend(_ raw:ObjectMap, device:ObjectMap) -> ObjectMap? {
+    let values = fields(raw,"from samples hostBytesWritten")
+    guard device["driveID"] != nil, device["protocol"] as? String == "NVMe",
+          let history = device["history"] as? [ObjectMap],
+          let end = device["sampledAt"] as? Int, let status = device["state"] as? String,
+          status == "fresh" || status == "stale",
+          let start = values["from"] as? Int, let count = values["samples"] as? Int,
+          let bytes = values["hostBytesWritten"] as? Int,
+          let trend = StorageDeviceHistory.writeTrend(from:start,until:end,samples:count,
+                                                      bytes:bytes,fresh:status == "fresh"),
+          let exact = device["hostBytesWrittenExact"] as? String,
+          let current = StorageCounter(dataUnitBytes:exact), Int(exact) == device["hostBytesWritten"] as? Int,
+          let delta = StorageCounter(dataUnitBytes:String(bytes)),
+          let initial = current.subtract(delta), initial.text != "0" else { return nil }
+    let visible = min(count-1,32)
+    guard history.count >= visible else { return nil }
+    var time = end, upper = current
+    for point in history.suffix(visible).reversed() {
+      guard let stamp = point["sampledAt"] as? Int, stamp < time, stamp >= start else { return nil }
+      if let value = point["hostBytesWritten"] as? Int {
+        guard let counter = StorageCounter(dataUnitBytes:String(value)),
+              counter >= initial, counter <= upper else { return nil }
+        upper = counter
+      } else {
+        // The bounded chart does not carry 128-bit decimal companions.
+        guard point["hostBytesWritten"] is NSNull, Int(upper.bytes) == nil else { return nil }
+      }
+      time = stamp
+    }
+    if count-1 == visible {
+      guard time == start, upper == initial || Int(initial.bytes) == nil else { return nil }
+    } else if time-start < count-1-visible { return nil }
+    return trend
+  }
+
   private func devices(_ raw:ObjectMap) throws -> ObjectMap {
     var result = fields(raw,"sampledAt")
     result["schedule"] = storageSchedule(raw)
@@ -181,16 +251,6 @@ extension FleetProjection {
          let threshold = item["spareThresholdPct"] as? Int, (0...100).contains(spare), (0...100).contains(threshold) {
         item["spareMarginPoints"] = spare - threshold
       }
-      if expandedStorage, let trend = reading["writeTrend"] as? ObjectMap, item["driveID"] != nil,
-         let end = item["sampledAt"] as? Int, let status = item["state"] as? String,
-         status == "fresh" || status == "stale" {
-        let values = fields(trend,"from samples hostBytesWritten")
-        if let start = values["from"] as? Int, let count = values["samples"] as? Int,
-           let bytes = values["hostBytesWritten"] as? Int {
-          item["writeTrend"] = StorageDeviceHistory.writeTrend(from:start,until:end,samples:count,
-                                                               bytes:bytes,fresh:status == "fresh")
-        }
-      }
       if let change = reading["change"] as? ObjectMap {
         var delta = media(change,interval:true)
         delta.merge(fields(change,"seconds previousAt percentUsedPoints")) { _,new in new }
@@ -208,6 +268,9 @@ extension FleetProjection {
       }
       if expandedStorage, let window = reading["enduranceWindow"] as? ObjectMap {
         item["enduranceWindow"] = enduranceWindow(window,device:item)
+      }
+      if expandedStorage, let trend = reading["writeTrend"] as? ObjectMap {
+        item["writeTrend"] = writeTrend(trend,device:item)
       }
       return item
     }
@@ -566,7 +629,10 @@ extension FleetProjection {
       throw FleetTools.corrupt
     }
     var result = fields(input,"from until asOf comparable archivePresent writerGroups writersLimited matches limited")
-    result["summary"] = storageSample(summary)
+    var aggregate = storageSample(summary)
+    checkComparison(&aggregate,basis:basis)
+    result["summary"] = aggregate
+    if basis != "storage", result["comparable"] as? Bool == true { result["comparable"] = false }
     result["source"] = "archive"
     result["bucket"] = bucket
     // Echo the caller's verified zone. Do not disclose the reporter's
@@ -599,6 +665,7 @@ extension FleetProjection {
         }
       }
       checkCoverage(&point)
+      checkComparison(&point,basis:basis)
       return point
     }
     let note = basis == "transfer" ? "Windows process transfers include network and other device I/O." :

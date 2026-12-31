@@ -98,3 +98,48 @@ At the default 80% warning boundary, 0.08 kWh against 0.10 kWh must warn. At 0.7
 Request counts, signed billing cents and Unix seconds use integers. API prices, attributed energy and rates use binary floating point. Finance JSON rounds monetary values and energy quantities to nine decimal places. Separate rounding of components and totals can differ by a few last places. Extremely large accumulated sums can lose smaller increments. The CLI's microdollar metric and the dashboard currency labels have their own display precision. Preserve raw counts and the applicable rate revision when reconciling a bill.
 
 The [audit tests](../Tests/Portable/FinanceAuditTests.swift) exercise the hand calculations, unknowns, dated prices and local versus permissioned Fleet results. [Finance tests](../Tests/Portable/FinanceTests.swift), [energy tests](../Tests/Portable/FinanceEnergyTests.swift) and [savings tests](../Tests/Portable/SavingsTests.swift) cover archive boundaries, credits, date changes, partial coverage, conflicting evidence and stale hosts. An older reporter can omit newer detail. The viewer cannot fill missing fields from another machine. See [monthly costs](finance.md) and [managed finance](managed-finance.md) for the supported controls.
+
+The [independent price check](../Tests/price_oracle.py) reads the published table in this repository as decimal literals and uses 50-digit precision. It subtracts two complete invoice estimates to check the signed effect against the implementation's direct formula. A fixed seed of 9231 generates 300 cases per model, including prompt boundaries, read and write splits, the scheduled weekday hours and the UTC year change. On the reviewed table the 27,600 cases over 92 models had a maximum absolute component error of `1.7 × 10⁻¹⁴` USD, below the `10⁻¹¹` USD failure threshold. This finite test checks arithmetic against the supplied rate data. It cannot establish that an external vendor charged a particular price.
+
+Run from the repository root on Linux or macOS with Python 3.9 or newer and a C11 compiler.
+
+```sh
+python3 -B Tests/price_oracle.py
+swift test --filter FinanceAuditTests
+```
+
+## Independent invoice and rounding replay
+
+The [CLI replay](../Tests/protocol_ledger.py) supplies an external synthetic tariff and raw responses. It calculates reference charges with 50-digit decimal arithmetic and compares the [event-time prices](../src/Engine/FinancePriceBook.swift), compact rankings and closed-month Finance total. This complements the C catalog check above by including import, archive replay, dated revisions and reporting.
+
+[Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html) groups cache creation by lifetime. For a synthetic tariff of 2 USD per million ordinary input tokens, 0.50 for reads, 3 for five-minute writes, 8 for one-hour writes and 4 for output, one reference request costs
+
+```
+(20 × 2 + 10 × 0.5 + 5 × 3 + 15 × 8 + 10 × 4) / 1,000,000 = 0.000220 USD
+```
+
+The previous calculation treated all 20 writes as short-lived and gave 0.000145 USD. The difference was 75 microdollars. Missing retention details still require an explicit assumption when writes are priced separately. Inconsistent detail prevents an estimate. A valid base count can survive a pricing conflict.
+
+Six 1,000-token prompts before and at three successive price changes cost 0.002, 0.007, 0.007, unknown, unknown and 0.002 USD. Their priced subtotal is 0.018 USD with four of six priced. The [boundary tests](../Tests/Portable/ProtocolLedgerTests.swift) also cover dated model families, exact snapshots, exclusions and resets.
+
+| Error domain on the synthetic ledger | First 0.9.3 development build | Corrected build |
+|---|---:|---:|
+| Monthly estimate against 0.022211 USD | 0.022061 USD | 0.022211 USD |
+| Maximum absolute dollar error across published values | 0.000150 USD | 0.0000000001 USD |
+| Maximum absolute ranking error | 75 microdollars | 0 |
+| Incorrect half ties among 70 single-response groups | 17 | 0 |
+| Incorrect half ties among 27 multi-size groups | 12 | 0 |
+
+The two deliberate near-ties are 7.4999 and 7.5001 microdollars. Both display as 0.000007500 USD at nine decimal places. Their integer ranks remain 7 and 8. The script allows half a nanodollar for a nine-decimal amount and requires the exact expected integer for each rank. These limits describe the display and the tested inputs. They do not establish an invoice tolerance for a provider.
+
+### Why addition matters
+
+At 0.50 USD per million input tokens, 15 tokens cost exactly 7.5 microdollars. In binary arithmetic the per-million conversion can place this amount one representable value below the tie. The [compact conversion](../src/Query.swift) treats that particular predecessor as a tie only if the floating-point step is at most 0.0005 microdollars. The bound equals half a displayed nanodollar. A true price within this single step is indistinguishable from a conversion error by this rule. The dollar fields are calculated independently of the integer conversion. See Swift’s [next representable value](https://developer.apple.com/documentation/swift/double/nextup) and [unit in the last place](https://developer.apple.com/documentation/swift/double/ulp).
+
+The separate addition test imports 24,455 one-token responses into 27 groups of 1 through 5,001 responses. For each odd group size `n` the expected rank is `(n + 1) / 2`. Correcting the final conversion alone still missed 11 ties. For example, 2,327 responses gave 1,163 instead of 1,164 microdollars. Each Swift cost component now retains the low-order error of addition and folds it into subsequent subtotals, following [Neumaier’s compensated summation](https://doi.org/10.1002/zamm.19740540106). The [Swift fixture](../Tests/Portable/ProtocolLedgerTests.swift) compares ranks before and after encoding each group and checks the same seven serialized fields. Only the corrected components are stored. The running correction is temporary. Combining the groups gives 12,228 microdollars for 0.0122275 USD. Summing individually rounded charges would instead give 24,455 microdollars.
+
+The [Qt minute combiner](../Desktop/meter.cpp) applies the same correction when it assembles dashboard groups. The [Qt fixture](../Desktop/resource_tests.cpp) assigns one half-microdollar charge to each of 2,327 distinct minutes. A standalone Qt 6.11.2 check measured 1,164 microdollars for all minutes. Excluding just the first minute gave 1,163. Selecting only the first 41 gave 21. Recombining the unrounded subtotals for the first 41 and the remaining 2,286 minutes returned 1,164.
+
+To isolate the addition step, keep the same revised Swift integer conversion and compare the two Qt combiners. After each addition from 1 through 5,001 charges, the expected rank is the integer quotient `(n + 1) / 2`. The earlier combiner missed 740 of those 5,001 values by one microdollar. The compensated combiner matched all 5,001. Run the `agent-policy` CTest in a Qt test build to check the revised behavior.
+
+The numerical results cover the specified local CLI fixtures and Qt aggregation check. Older archived token splits, incomplete feeds, contracts, rebates and non-token charges can change a real comparison by far more than numerical rounding. No provider account or bill was queried.

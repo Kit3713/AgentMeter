@@ -143,6 +143,57 @@ final class StorageDeviceEvidenceTests: XCTestCase {
     }
   }
 
+  func testRoundingBoundsEncloseAllPossibleUnderlyingSectorPairs() throws {
+    // Reconstruct actual cumulative sectors from every possible position
+    // within both thousand-sector units, independent of the bound formula.
+    for change in [0,1,100] {
+      let delta = sample(0,80+change).change(from:sample(10,80),now:now)
+      let low = try XCTUnwrap(delta["hostBytesWrittenLower"] as? Int)
+      let high = try XCTUnwrap(delta["hostBytesWrittenUpper"] as? Int)
+      var minimum = Int.max, maximum = 0
+      for before in 79_001...80_000 {
+        for offset in 1...1_000 {
+          let after = (79+change)*1_000 + offset
+          guard after >= before else { continue }
+          let actual = (after-before)*512
+          minimum = min(minimum,actual)
+          maximum = max(maximum,actual)
+        }
+      }
+      XCTAssertEqual(low,minimum)
+      XCTAssertEqual(high,maximum)
+    }
+  }
+
+  func testManagedTrendVerifiesHistoryAcrossChartLimitAndLargeCounters() throws {
+    let query = try FleetToolQuery(FleetControlCommand.Options(["inspect","studio","storage","health"]),now:now)
+    let projection = FleetProjection(query:query,key:[UInt8](repeating:8,count:32))
+    for count in [2,31,32,33,128] {
+      let step = min(day/2,30*day/count)
+      let older = (1...count).map { sample($0*step,20_000-$0*100) }
+      let row = snapshot(sample(0,20_000),older)
+      let payload = try projection.project(["devices":[row]])
+      let checked = try FleetToolReports.checked(query,payload,at:now)
+      var managed = try XCTUnwrap((checked["devices"] as? [ObjectMap])?.first)
+      let trend = try XCTUnwrap(managed["writeTrend"] as? ObjectMap)
+      XCTAssertEqual(trend["samples"] as? Int,count+1)
+      var history = try XCTUnwrap(managed["history"] as? [ObjectMap])
+      XCTAssertEqual(history.count,min(32,count))
+      history[0]["hostBytesWritten"] = 512_000 // lower than the purported earlier baseline
+      managed["history"] = history
+      var broken = payload
+      broken["devices"] = [managed]
+      XCTAssertThrowsError(try FleetToolReports.checked(query,broken,at:now))
+    }
+    let base = Int.max / 512_000 + 1
+    let row = snapshot(sample(0,base+200),[sample(day/2,base+100),sample(day,base)])
+    let payload = try projection.project(["devices":[row]])
+    let checked = try FleetToolReports.checked(query,payload,at:now)
+    let large = try XCTUnwrap((checked["devices"] as? [ObjectMap])?.first)
+    XCTAssertTrue(large["hostBytesWritten"] is NSNull)
+    XCTAssertEqual((large["writeTrend"] as? ObjectMap)?["hostBytesWritten"] as? Int,102_400_000)
+  }
+
   func testCommandsPowerCyclesAndWearCanBreakContinuity() throws {
     let before = sample(day,100)
     var middle = sample(day/2,150)
@@ -172,6 +223,36 @@ final class StorageDeviceEvidenceTests: XCTestCase {
     middle.percentUsed = 255
     latest.percentUsed = 255
     XCTAssertNil(latest.change(from:middle,now:now)["percentUsedPoints"])
+  }
+
+  func testSameSecondReplacementCannotEraseEvidenceOfDeviceReset() {
+    for source:Reading.Source in [.apple,.windows,.linuxNVMe,.imported] {
+      var old = sample(day,100,source:source)
+      old.powerCycles = StorageCounter("4")
+      var first = sample(0,300,source:source)
+      first.powerCycles = StorageCounter("3")
+      let previous = StorageDeviceHistory(sampledAt:now,current:[first],earlier:[old])
+      // Losing a field and overtaking an old counter are distinct ways
+      // the first check could disappear from a one-row-per-second log.
+      for cycles in [nil,"5"] as [String?] {
+        var newest = sample(0,310,source:source)
+        newest.powerCycles = cycles.flatMap { StorageCounter($0) }
+        var log = StorageDeviceHistory(sampledAt:now,current:[newest])
+        log.include(previous)
+        let change = log.snapshot(newest,now:now)["change"] as? ObjectMap
+        XCTAssertEqual(change?["state"] as? String,"baseline")
+        XCTAssertNil(change?["hostBytesWritten"])
+        XCTAssertTrue(log.earlier.isEmpty)
+      }
+      // A monotone complete replacement remains comparable.
+      first.powerCycles = StorageCounter("5")
+      var newest = first
+      newest.unitsWritten = StorageCounter("310")
+      var log = StorageDeviceHistory(sampledAt:now,current:[newest])
+      log.include(StorageDeviceHistory(sampledAt:now,current:[first],earlier:[old]))
+      let change = log.snapshot(newest,now:now)["change"] as? ObjectMap
+      XCTAssertEqual(change?["hostBytesWritten"] as? Int,210*512_000)
+    }
   }
 
   func testTrendUsesElapsedTimeAndNeverForecastsAfterAStaleSample() throws {
@@ -281,6 +362,14 @@ final class StorageDeviceEvidenceTests: XCTestCase {
     XCTAssertEqual(managed["powerCycles"] as? Int,11)
     XCTAssertEqual((managed["change"] as? ObjectMap)?["hostBytesWrittenUpper"] as? Int,511_488)
     XCTAssertEqual((managed["writeTrend"] as? ObjectMap)?["averageHostWriteBytesPerDay"] as? Int,351*512_000)
+    var altered = managed
+    // The supplied average and difference agree with one another. The
+    // cumulative readings still prove that 351 units, not 350, were added.
+    altered["writeTrend"] = StorageDeviceHistory.writeTrend(from:now-day,until:now,samples:3,
+                                                            bytes:350*512_000,fresh:true)
+    var payload = raw
+    payload["devices"] = [altered]
+    XCTAssertThrowsError(try received(payload))
     for (key,forgery) in ["spareMarginPoints":85,"criticalWarningReasons":["private note"],
                           "writeTrend":["seconds":1],"hostBytesWrittenLower":0] as ObjectMap {
       var changed = managed

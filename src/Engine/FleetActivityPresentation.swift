@@ -19,9 +19,10 @@ struct FleetActivityPresentation {
   typealias Row = ObjectMap
   typealias Name = FleetToolQuery.Name
   private let transfer:Bool
-  private let estimatedMemory:Bool
   private let memoryBasis:ResourceMemoryBasis
-  private var memoryTitle:String { estimatedMemory ? "Available memory (est.)" : "Available memory" }
+  private var memoryTitle:String {
+    memoryBasis == .footprint || memoryBasis == .rss ? "Available memory (est.)" : "Available memory"
+  }
   private var metrics = [Row]()
   private var notes = [String]()
   private var columns = [String]()
@@ -39,7 +40,6 @@ struct FleetActivityPresentation {
 
   private init(platform:String) {
     transfer = platform == "Windows"
-    estimatedMemory = platform == "macOS"
     memoryBasis = ResourceMemoryBasis(platform:platform)
   }
 
@@ -380,11 +380,12 @@ struct FleetActivityPresentation {
       }
       let installed = data.physical.map {
         let gib = $0 / 1_073_741_824
-        return (gib < 0.01 ? "<0.01" : number(gib)) + (estimatedMemory ? " GiB installed" : " GiB total")
+        return (gib < 0.01 ? "<0.01" : number(gib)) + (memoryBasis == .footprint ? " GiB installed" : " GiB total")
       } ?? "Total unknown"
       let basis = data.available != nil ? memoryBasis.available + " · " : ""
       let memory = data.available == nil && data.physical != nil
-        ? host("Installed memory",amount(data.physical),installed + " · Availability unknown")
+        ? host(memoryBasis == .footprint ? "Installed memory" : "Total memory",
+               amount(data.physical),installed + " · Availability unknown")
         : host(data.available == nil ? "Available memory" : memoryTitle,amount(data.available),basis + installed)
       let load = [host("System CPU",number(data.cpu,"%"),"All workloads"),memory]
       let io = [host("Host disk reads",amount(data.reads,rate:true),"All workloads"),

@@ -110,6 +110,9 @@ enum PowerPresentation {
           p.childrenW == nil ? "No separate reading" : watts(p.localChildW) + " from local AI"),
       row("Other system",watts(p.otherW),"Idle and unassigned work")
     ]
+    if let taskCPU = p.taskCPUW {
+      rows.append(row("Linked CPU energy rate",watts(taskCPU),"macOS task accounting · Included in AI"))
+    }
     if let w = p.serviceW, !p.serviceOnly {
       rows.append(row("Largest service",watts(w),"Estimated separately · May overlap"))
     }
@@ -123,7 +126,10 @@ enum PowerPresentation {
     if p.source == .device && p.systemSensor == nil {
       notes.append("Component sensors cover part of this computer. The system total is modeled.")
     }
-    if p.gpuLinked { notes.append("Estimated from CPU and GPU time. GPU work can overlap.") }
+    if p.gpuLinked {
+      notes.append(p.taskCPUW == nil ? "Estimated from CPU and GPU time. GPU work can overlap." :
+        "macOS CPU energy counters and estimated GPU activity. GPU work can overlap.")
+    }
     else if p.gpuActive { notes.append("GPU activity lacks a matching process counter. Its power stays unassigned.") }
     if p.partial { notes.append("Limited attribution. Some work could not be separated or observed.") }
     if p.source == .modeled { notes.append("For a better estimate, enter idle and full CPU watts in Usage → Costs.") }
@@ -167,7 +173,7 @@ enum PowerPresentation {
     return history(total,series:series.rows)
   }
   static func history(_ e:PowerEnergy,series:[ObjectMap]) -> ObjectMap {
-    let rows = [
+    var rows = [
       row("AI share",energy(e.aiWh),"Estimated on this machine"),
       row("Local AI",energy(e.localDirectWh),e.serviceIncluded ? "Includes service samples" : "Direct runtimes"),
       row("Other AI clients",energy(e.clientWh),"Direct apps, including cloud clients"),
@@ -175,6 +181,7 @@ enum PowerPresentation {
           energy(e.localChildWh) + " from local AI"),
       row("Other system",energy(e.otherWh),"Idle and unassigned work")
     ]
+    if let cpu = e.taskCPUWh { rows.append(row("Linked CPU energy",energy(cpu),"macOS task accounting · Included in AI")) }
     let evidence = basis(e)
     var notes = e.partial ? ["Partial coverage. Gaps are excluded and may hide additional work."] : []
     if let note = coverageNote(e) { notes.append(note) }

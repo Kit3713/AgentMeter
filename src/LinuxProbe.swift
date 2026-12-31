@@ -7,14 +7,14 @@ import AgentMeterCore
 final class LinuxProbe {
   private var tracker = ProcessTracker()
   private var clock = ResourceSampleClock()
-  private var priorCPU: (busy: Double, total: Double)?
+  private var priorCPU: AMLinuxHostTicks?
+  private var priorCores = 0
   private let storage = LinuxLiveStorage()
   private var priorServices = AMLinuxServiceSet()
   private let readServices = ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil
   private let uid = geteuid()
   private let ticks = sysconf(Int32(_SC_CLK_TCK))
   private let page = sysconf(Int32(_SC_PAGESIZE))
-  private let cores = max(1, sysconf(Int32(_SC_NPROCESSORS_ONLN)))
   private var buffer = [UInt8](repeating: 0, count: 4096)
 
   // procfs files commonly advertise a zero length. Only the first few fields are needed.
@@ -83,7 +83,7 @@ final class LinuxProbe {
     return (result,complete && result[Int(getpid())] != nil)
   }
 
-  private func services(seconds:Double) -> [RuntimeServiceReading]? {
+  private func services(seconds:Double,cpuPair:Bool) -> [RuntimeServiceReading]? {
     guard readServices else { return nil }
     var current = AMLinuxServiceSet()
     let disks = storage.sampledDisks
@@ -95,7 +95,7 @@ final class LinuxProbe {
     var result = [RuntimeServiceReading]()
     for row in metrics.prefix(Int(count)) {
       guard let name = am_linux_service_name(row.index) else { return nil }
-      let service = RuntimeServiceReading(id:String(cString:name),cpu:row.cpu >= 0 ? row.cpu : nil,
+      let service = RuntimeServiceReading(id:String(cString:name),cpu:cpuPair && row.cpu >= 0 ? row.cpu : nil,
         memory:row.memory >= 0 ? Int(exactly:row.memory) : nil,read:row.read >= 0 ? Int(exactly:row.read) : nil,
         written:row.written >= 0 ? Int(exactly:row.written) : nil)
       guard service.valid else { return nil }
@@ -104,21 +104,25 @@ final class LinuxProbe {
     return result
   }
 
-  static func hostTicks(_ raw: String) -> (busy: Double, total: Double)? {
-    guard let line = raw.split(separator: "\n", maxSplits: 1).first, line.hasPrefix("cpu ")
-    else { return nil }
-    // guest and guest_nice are included in user and nice. Treat iowait as idle.
-    let fields = line.split(separator: " ").dropFirst().prefix(8).compactMap { UInt64($0) }
-    guard fields.count == 8 else { return nil }
-    let total = fields.reduce(0.0) { $0 + Double($1) }
-    return (total - Double(fields[3]) - Double(fields[4]), total)
+  static func hostTicks(_ raw: String) -> AMLinuxHostTicks? {
+    guard !raw.utf8.contains(0) else { return nil }
+    let ticks = am_linux_host_ticks(raw)
+    return ticks.valid ? ticks : nil
+  }
+
+  static func memoryBytes(_ name:String,in raw:String) -> Int? {
+    let key = name+":"
+    guard let line = raw.split(separator:"\n").first(where:{ $0.hasPrefix(key) }),
+          !line.utf8.contains(0) else { return nil }
+    let value = am_linux_meminfo_bytes(String(line.dropFirst(key.count)))
+    return value < 0 ? nil : Int(exactly:value)
   }
 
   private func systemCPU() -> Double? {
     let next = text("/proc/stat").flatMap(Self.hostTicks)
     defer { priorCPU = next }
     guard let next, let priorCPU else { return nil }
-    let used = am_host_cpu_percent(priorCPU.busy,priorCPU.total,next.busy,next.total)
+    let used = am_linux_host_percent(priorCPU,next)
     return used >= 0 ? used : nil
   }
 
@@ -132,17 +136,21 @@ final class LinuxProbe {
   func sample(_ stamp: Int = epoch(), children: Bool, extra: Set<String> = []) -> Impact {
     let (now,dt) = clock.acquire(wall:stamp)
     let continuous = dt > 0
-    if !continuous { priorCPU = nil }
+    let online = sysconf(Int32(_SC_NPROCESSORS_ONLN))
+    let cores = (1...65536).contains(online) ? online : max(1,ProcessInfo.processInfo.activeProcessorCount)
+    let cpuPair = continuous && online > 0 && priorCores == online
+    priorCores = online
+    if !cpuPair { priorCPU = nil }
     let system = systemCPU()
     storage.startPoll()
     let disk = storage.disks(continuous:continuous)
-    let serviceMetrics = services(seconds:dt)
+    let serviceMetrics = services(seconds:dt,cpuPair:cpuPair)
     let mem = text("/proc/meminfo") ?? ""
     func bytes(_ key: String) -> Int? {
-      guard let kb = Self.field(key, in: mem), kb <= Int.max / 1024 else { return nil }
-      return kb * 1024
+      Self.memoryBytes(key,in:mem)
     }
-    let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
+    let physical = bytes("MemTotal").flatMap { $0 > 0 ? $0 : nil }
+      ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
     let available = bytes("MemAvailable").flatMap { $0 <= physical ? $0 : nil }
     let (records,complete) = counters()
     let load = Load(t: now, seconds: dt, cores: cores, physical: physical,

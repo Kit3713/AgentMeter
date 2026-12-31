@@ -4,9 +4,35 @@ import AgentMeterCore
 struct APICost: Codable {
   var input = 0.0, cached = 0.0, output = 0.0, writes = 0.0
   var priced = 0, records = 0, assumed = 0
+  private enum CodingKeys:String,CodingKey { case input,cached,output,writes,priced,records,assumed }
+  // These low-order terms belong to the running sum only. Each stored
+  // component already includes the representable part of its correction.
+  private var carry = (input:0.0,cached:0.0,output:0.0,writes:0.0)
+  init(input:Double = 0,cached:Double = 0,output:Double = 0,writes:Double = 0,
+       priced:Int = 0,records:Int = 0,assumed:Int = 0) {
+    self.input = input
+    self.cached = cached
+    self.output = output
+    self.writes = writes
+    self.priced = priced
+    self.records = records
+    self.assumed = assumed
+  }
   var total: Double { input + cached + output + writes }
   static func += (a: inout Self, b: Self) {
-    a.input += b.input; a.cached += b.cached; a.output += b.output; a.writes += b.writes
+    // Neumaier's magnitude-ordered error term also handles a new amount
+    // larger than the running subtotal. Fold it back before serialization.
+    func merge(_ sum:inout Double,_ remainder:inout Double,_ next:Double,_ tail:Double) {
+      let high = sum + next
+      let low = abs(sum) >= abs(next) ? (sum-high) + next : (next-high) + sum
+      let correction = low + (remainder + tail)
+      sum = high + correction
+      remainder = correction - (sum-high)
+    }
+    merge(&a.input,&a.carry.input,b.input,b.carry.input)
+    merge(&a.cached,&a.carry.cached,b.cached,b.carry.cached)
+    merge(&a.output,&a.carry.output,b.output,b.carry.output)
+    merge(&a.writes,&a.carry.writes,b.writes,b.carry.writes)
     a.priced += b.priced; a.records += b.records; a.assumed += b.assumed
   }
   static func usd(_ value: Double) -> String {
@@ -14,7 +40,15 @@ struct APICost: Codable {
   }
   var label: String { priced == 0 ? "—" : Self.usd(total) + (priced < records ? "*" : "") }
   var coverage: String { "\(priced.formatted()) / \(records.formatted()) priced" }
-  var micro: Int? { priced > 0 ? Int(exactly:(total * 1e6).rounded()) : nil }
+  var micro: Int? {
+    let amount = total * 1e6
+    guard priced > 0, amount.isFinite, amount >= 0 else { return nil }
+    // The per-million conversion can put an exact half one floating-point
+    // step below the tie. Never correct by more than half a displayed
+    // nanodollar, and leave the underlying dollar estimate untouched.
+    let nearHalf = amount.ulp <= 0.0005 && amount.nextUp - amount.rounded(.down) == 0.5
+    return Int(exactly:(nearHalf ? amount.nextUp : amount).rounded())
+  }
   static let fields = ["estimatedUSD","inputUSD","cachedUSD","outputUSD","writeUSD","pricedRecords","assumedRecords"]
   var details: [String:Any] {
     func dollars(_ d:Double) -> Any {
@@ -220,8 +254,8 @@ struct Report {
     Output share is % of all tokens. Thinking/write shares are % of output/fresh
     input on reporting records only. Ranked percentages round to whole numbers.
     -ms values are mean milliseconds on reporting records. Codex turn and first
-    token times attach to the final matched response. Cache-5m and cache-1h are
-    Claude creation tokens. Searches and fetches are server-side request counts.
+    token times attach to the final matched response. Cache-5m and cache-1h count
+    Claude and Bedrock writes by lifetime. Searches and fetches count server requests.
     Details show reported write/thinking subtotals with known record counts.
     Available indexed history. Dates are local. Intraday labels include the UTC offset.
     Model groups with --details --json include distributions by size and timing.

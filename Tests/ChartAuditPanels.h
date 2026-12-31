@@ -19,6 +19,37 @@ inline void key(QWidget &view,int code) {
     QApplication::sendEvent(&view,&event);
 }
 
+// Same timestamp fixtures as the native test, independent Qt geometry.
+// Check positions before rounding to a physical screen column.
+inline bool roundTrips() {
+    using namespace Dashboard::Performance;
+    int probes=0;
+    double largest=0;
+    for (int start:{0,17,1'800'000'017}) for (int step:{60,61,300,720,5040,10080}) {
+        const TimeBuckets clock{start,step};
+        QList<Point> points;
+        for (int i=0;i<120;++i) if (i%7!=3)
+            points.append({start+step*i+(19*i+5)%step,double(i),{}});
+        for (bool bars:{false,true}) for (double width:{100.,219.,288.5,341.,578.,932.5,1256.,2880.}) {
+            const auto span=width-10;
+            for (int i=0;i<points.size();++i) {
+                const auto x=5+span*position(points,i);
+                const auto fraction=(x-5)/span;
+                const auto time=points.first().at+fraction*(points.last().at-points.first().at);
+                largest=qMax(largest,qAbs(time-points[i].at));
+                if (sampleAt(points,fraction,span,clock,bars,11,.68)!=i) return false;
+                if (bars && i) {
+                    const auto radii=(barWidth(points,i,span,11,.68,clock)+
+                                      barWidth(points,i-1,span,11,.68,clock))/2;
+                    if (span*(position(points,i)-position(points,i-1))<radii) return false;
+                }
+                ++probes;
+            }
+        }
+    }
+    return probes==29'664 && largest<1e-6;
+}
+
 inline bool continuity() {
     using namespace Dashboard;
     using namespace Dashboard::Performance;
@@ -42,6 +73,11 @@ inline bool continuity() {
     const QList<Point> clustered{{100,0,{}},{820,0,{}},{826,0,{}}};
     if (barWidth(clustered,1,726,12.,.66,{0,720})>4. ||
         barWidth(clustered,2,726,12.,.66,{0,720})>4.) return false;
+    const QList<Point> skipped{{59,30,{}},{120,50,{}}};
+    if (sampleAt(skipped,.03,134,{0,60},true,11,.68)!=0 ||
+        sampleAt(skipped,.97,134,{0,60},true,11,.68)!=1 ||
+        sampleAt(skipped,.50,134,{0,60},true,11,.68)!=-1 ||
+        sampleAt(skipped,.03,134,{0,60},false,11,.68)!=-1) return false;
     // The same two observations render either as a segment or as two
     // isolated points. Only bucket metadata differs between each image.
     for (const auto scope:{Scope::Standard,Scope::System,Scope::Power}) {
@@ -81,7 +117,7 @@ inline bool continuity() {
 inline bool run() {
     using namespace Dashboard;
     const auto fail=[](int line){qWarning()<<"Chart audit failed at line"<<line;return false;};
-    if (!continuity()) return fail(__LINE__);
+    if (!roundTrips() || !continuity()) return fail(__LINE__);
     QScopedValueRollback<bool> quiet(accessibility.quietLiveUpdates,true);
     QLabel caption;
     QJsonArray positions;

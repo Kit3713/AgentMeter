@@ -57,7 +57,7 @@ void applyAppearance(int color, bool compactCards)
     if (css != qApp->styleSheet()) qApp->setStyleSheet(css);
 }
 
-QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
+QIcon icon(double percent = -1, QString color=accents.first(), bool ringOnly=false)
 {
     if (percent<0 && !TestProfile::interactive()) return QIcon(":/AgentMeter.png");
     QPixmap px(64,64);
@@ -84,14 +84,15 @@ QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
     p.drawEllipse(QRect(6,6,52,52));
     p.setPen(QPen(QColor(color),ringOnly?10:5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
     {
-        p.drawArc(QRect(6,6,52,52),90*16,-qBound(0,percent,100)*360*16/100);
+        p.drawArc(QRect(6,6,52,52),90*16,-qRound(qBound(0.,percent,100.)*57.6));
         if (ringOnly) { p.end(); return QIcon(px); }
         p.setPen(Qt::white);
         QFont font;
         font.setBold(true);
-        font.setPixelSize(percent < 100 ? 26 : 20);
+        const auto label=Limits::gaugeNumber(percent);
+        font.setPixelSize(label.size() < 3 ? 26 : 20);
         p.setFont(font);
-        p.drawText(px.rect(),Qt::AlignCenter,QString::number(percent));
+        p.drawText(px.rect(),Qt::AlignCenter,label);
     }
     return QIcon(px);
 }
@@ -170,14 +171,10 @@ QString reading(int id, const Snapshot &s)
         return QString::number(n);
     }
     default: {
-        const auto &limits = s.quotas; // Freshness is evaluated once for the complete display sample.
-        double left = 101;
-        int window = 0;
-        for (int minutes : {300,10080}) {
-            const auto v = limits.value(Limits::key(id-16,minutes))["remainingPct"].toDouble(101);
-            if (v<left) { left = v; window = minutes; }
-        }
-        return !window ? QString("—") : QString::number(left,'f',1)+(window==300 ? "% 5h" : "% 7d");
+        if (id<16 || id>19) return QString("—");
+        const auto quota=Limits::tightest(s.quotas,id-16);
+        return quota.minutes ? Limits::gaugeNumber(quota.left,1)+(quota.minutes==300 ? "% 5h" : "% 7d")
+                             : QString("—");
     }
     }
 }
@@ -652,12 +649,20 @@ class Window : public QWidget {
         const auto error=Hub::inventoryError(view.inventory);
         const auto f=error.isEmpty() ? view.inventory : QJsonObject{};
         const auto live=f["hosts"].toInt();
-        const QStringList titles{"Remote AI CPU","AI memory","AI writes / sec","API estimate"};
+        const auto reporting=f["reporting"].toObject();
+        const auto transfers=f["windowsTransferBps"].isDouble();
+        const QStringList titles{"Remote AI CPU","AI memory",transfers ? "Process I/O out" : "AI writes / sec","API estimate"};
         const QStringList values{f["aiCPUPercent"].isDouble()?QString::number(f["aiCPUPercent"].toDouble(),'f',1)+"%":QString("—"),
             byteLabel(f["memoryBytes"]),byteLabel(f["writeBps"],true),
             f["estimatedLabel"].toString("—")};
-        const QStringList notes{"Weighted by cores",QString("%1 live machines").arg(live),
-            QString("%1 shell jobs").arg(f["jobs"].toInteger()),QString("%1 / %2 priced").arg(f["priced"].toInteger()).arg(f["records"].toInteger())};
+        const auto jobCount=reporting["jobs"].toInt() ? QString::number(f["jobs"].toInteger()) : QString("—");
+        const auto priced=reporting["incompletePricing"].toInt() ? QString("Partial pricing") :
+            f["records"].toInteger() ? QString("%1 / %2 priced").arg(f["priced"].toInteger()).arg(f["records"].toInteger()) :
+            QString("No priced records");
+        const auto cores=f["reportingCores"].toInt();
+        const QStringList notes{cores ? QString("%1 reporting cores").arg(cores) : QString("No CPU readings"),
+            QString("%1 / %2 reporting").arg(reporting["memoryBytes"].toInt()).arg(live),
+            QString("%1 shell jobs").arg(jobCount),priced};
         for (int i=0;i<cards.size();++i) {
             const auto note=!error.isEmpty() ? QString("Unavailable") : live ? notes[i] : QString("No live remotes");
             setReading(i, titles.at(i), values.at(i), note);
@@ -676,8 +681,9 @@ class Window : public QWidget {
         fleetBanner->setToolTip(error);
         fleetBanner->setText(!error.isEmpty() ? "Fleet inventory unavailable. "+error :
             f["machines"].toArray().isEmpty() ? "Add a trusted computer or select a reports folder." :
-            QString("Remote fleet   ·   %1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
-            .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
+            QString("Remote fleet   ·   %1 live hosts  ·  %2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
+            .arg(f["hosts"].toInt()).arg(reporting["estimatedAgents"].toInt() ? QString("≈%1").arg(f["estimatedAgents"].toInteger()) : QString("—"))
+            .arg(reporting["tokens"].toInt() ? compact(f["tokens"].toInteger()) : QString("—"))
             .arg(f["partialHosts"].toInt()).arg(f["ignored"].toInt()));
         if (f.value("incomplete").toBool())
             fleetBanner->setText(fleetBanner->text()+"\nIncomplete inventory. Some remote reports are unavailable.");
@@ -687,10 +693,13 @@ class Window : public QWidget {
                 QString label=row["host"].toString("—");
                 if (!row.isEmpty()) label+=" "+(key=="cpuPercent" ? QString::number(row["value"].toDouble(),'f',1)+"%" :
                     byteLabel(row["value"],key=="writeBps"));
+                else if (reporting[key].toInt()) label=key=="cpuPercent" ? "0%" : key=="writeBps" ? "0 B/s" : "0 B";
                 return caption+"  "+label+QString(" (%1/%2)").arg(f["reporting"][key].toInt()).arg(f["hosts"].toInt());
             };
             fleetBanner->setText(fleetBanner->text()+"\n"+leader("cpuPercent","Top CPU")+"    ·    "+
-                leader("memoryBytes","Memory")+"    ·    "+leader("writeBps","Writes"));
+                leader("memoryBytes","Memory")+"    ·    "+leader("writeBps",transfers ? "Process I/O out":"Writes"));
+            if (transfers)
+                fleetBanner->setText(fleetBanner->text()+"\nWindows transfers include file, network and device activity.");
             fleetBanner->setToolTip("Highest positive measurements on fresh hosts. Counts show reporting hosts / live hosts.");
         }
         auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
@@ -753,7 +762,7 @@ class Window : public QWidget {
                 const auto findings=r["diagnostics"].toArray();
                 const auto target=via.startsWith("hub:") ? via.mid(4) : via=="ssh" ? id : QString();
                 const QMap<QString,QString> names{{"cpuPct","AI CPU"},{"runtimeCPUPercent","Runtime CPU"},
-                    {"memoryBytes","AI memory"},{"writeBps","AI writes"},{"coverage","Report"}};
+                    {"memoryBytes","AI memory"},{"writeBps",r["platform"]=="Windows" ? "AI transfers":"AI writes"},{"coverage","Report"}};
                 if (!findings.isEmpty()) {
                     auto group=new QTreeWidgetItem(host,QStringList{"Diagnostics",findings.first()["state"].toString()});
                     group->setExpanded(true);
@@ -1571,11 +1580,8 @@ class Window : public QWidget {
         double percent=-1;
         if (badge==1) percent=data.impact["cpuPct"].toDouble(-1);
         if (badge==2) percent=data.all.json()["cachePct"].toDouble(-1);
-        if (badge>=3 && badge<=6) {
-            const auto left=reading(badge+13,data);
-            if (left.contains('%')) percent=left.section('%',0,0).toDouble();
-        }
-        return icon(percent<0 ? -1 : qRound(percent),color,ringOnly);
+        if (badge>=3 && badge<=6) percent=Limits::tightest(data.quotas,badge-3).left;
+        return icon(percent,color,ringOnly);
     }
     QString widgetValue(int k,int layout,const QString &color) const {
         if (k<0) return {};

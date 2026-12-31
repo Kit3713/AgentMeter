@@ -111,8 +111,9 @@ struct FleetSystemPresentation {
         let reads = CacheReading(item["cached"] as? Int ?? -1,known:item["cacheKnown"] as? Int,records:count)
         return [name,value(item["input"]),reads.label,value(item["output"]),value(count)]
       }
-      page.table("Local usage since reporter midnight",["Tool","Input","Cache reads","Output","Records"],usage)
+      page.table("Local AI feed since reporter midnight",["Tool","Input","Cache reads","Output","Records"],usage)
       if !usage.isEmpty && report["tokensPartial"] as? Bool == true { page.notes.append("Local usage coverage is partial.") }
+      if !usage.isEmpty || report["localUsage"] != nil { page.notes.append(LabCommand.originNote) }
       page.notes.append("Runtime activity alone cannot establish how many tokens a model generated.")
     case .diagnose:
       let labels = ["cpuPct":"AI CPU","memoryBytes":"AI memory","writeBps":transfers ? "AI transfers":"AI writes",
@@ -151,7 +152,7 @@ struct FleetSystemPresentation {
     let labels = [("Tokens","total"),("Fresh input","input"),("Cache reads","cached"),("Output","output"),
                   ("Requests","records"),("Long prompts","longPrompts"),("Long input","longInput"),
                   ("Long cache reads","longCached"),("Long output","longOutput")]
-    table("Recorded local usage",["Measurement"] + periods,labels.map { label,key in
+    table("Local AI feed for comparison",["Measurement"] + periods,labels.map { label,key in
       [label] + rows.map { Self.value($0[key]) }
     })
     guard prices else { return }
@@ -162,7 +163,7 @@ struct FleetSystemPresentation {
       }
     }
     table("Estimated Claude API equivalent",["USD · List prices"] + periods,quotes)
-    notes.append("These alternative estimates cover the same local workload. Actual costs depend on the provider and subscription.")
+    notes.append("These estimates cover the same feed. Actual costs depend on the provider and subscription. " + LabCommand.originNote)
   }
 
   static func managed(_ name:FleetToolQuery.Name,report:ObjectMap,platform:String) -> ObjectMap? {
@@ -309,8 +310,9 @@ struct FleetSystemPresentation {
     }
     let compare = name == .compare
     let rows = report["rows"] as? [Row] ?? []
-    card("Observations",Self.value(report["observations"]),"Recorded local requests")
-    card("Remote excluded",Self.value(report["remoteExcluded"]),"Outside this machine")
+    card("Observations",Self.value(report["observations"]),"Local AI feed")
+    card("Remote excluded",Self.value(report["remoteExcluded"]),"Marked by Ollama")
+    notes.append(LabCommand.originNote)
     if compare {
       card("Unmatched",Self.value(report["unmatchedRequests"]),"Excluded from pairs")
     } else {

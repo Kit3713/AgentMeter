@@ -66,10 +66,12 @@ struct ResourceSeries {
         if power.attributed == 1, let ai = power.aiW { aiPower.observe(ai*dt,seconds:dt) }
         else { fullAttribution = false }
       }
-      reads.observe(l.read.map(Double.init),seconds:l.seconds)
-      writes.observe(l.written.map(Double.init),seconds:l.seconds)
-      direct.observe(l.direct.map(Double.init),seconds:l.seconds)
-      children.observe(l.children.map(Double.init),seconds:l.seconds)
+      // Byte deltas and their observed seconds stay together, even when
+      // the end timestamp places the whole reading in a shorter bucket.
+      if let dt = l.storageSeconds(\.read) { reads.observe(l.read.map(Double.init),seconds:dt) }
+      if let dt = l.storageSeconds(\.written) { writes.observe(l.written.map(Double.init),seconds:dt) }
+      if let dt = l.storageSeconds(\.direct) { direct.observe(l.direct.map(Double.init),seconds:dt) }
+      if let dt = l.storageSeconds(\.children) { children.observe(l.children.map(Double.init),seconds:dt) }
     }
     var json:ObjectMap {
       var point:ObjectMap = ["sampleEnd":latest,"samples":samples]
@@ -113,6 +115,7 @@ struct ResourceSeries {
       for (key,value) in row where key != "samples" && key != "sampleEnd" {
         guard keys.contains(key), let number = value as? NSNumber, !isBoolean(number),
               number.doubleValue.isFinite, number.doubleValue >= 0, number.doubleValue < Double(Int.max),
+              key != "systemCPUPercent" || number.doubleValue <= 100,
               key != "peakMemoryBytes" || number as? Int != nil else { throw FleetTools.corrupt }
       }
       if let w = row["systemW"] as? NSNumber {
@@ -134,7 +137,8 @@ private struct ResourceHistory {
   var runtimeSeconds = 0.0, runtimeCoreSeconds = 0.0, runtimeUnknown = false
   var peakCPU: Double?, peakAt: Int?, peakMemory: Int?
   var totals = [String: Int](), reported = [String: Int]()
-  var first: Int?, last: Int?, coveredSeconds = 0
+  var first: Int?, last: Int?
+  var timeline = StorageSpan.Timeline(), coverage = StorageSpan()
   var legacyProcessIO = false
 
   static let metrics: [(String, KeyPath<Load, Int?>)] = [
@@ -147,14 +151,15 @@ private struct ResourceHistory {
     load.t > 0 && (0.1...160).contains(load.seconds) && load.cores > 0
   }
 
-  mutating func append(_ load: Load) throws {
-    guard Self.valid(load), interval.contains(load.t) else { invalid += 1; return }
+  mutating func append(_ load: Load) throws -> Bool {
+    guard Self.valid(load), interval.contains(load.t),
+          timeline.accept(end:load.t,seconds:load.seconds) else { invalid += 1; return false }
     samples += 1
     if ArchiveProcessIO.inclusive(load) { legacyProcessIO = true }
     if load.sampleSkew == true { skewed += 1 }
     observed += load.seconds
     let start = max(interval.lowerBound, load.t + 1 - max(1, Int(load.seconds.rounded())))
-    coveredSeconds += max(0, load.t + 1 - max(start, (last ?? -1) + 1))
+    coverage.observe(load.seconds,through:load.t,in:interval)
     first = min(first ?? start, start)
     last = load.t
     if let value = load.machineShare, let cpu = load.cpu, let dt = load.processCPUDuration {
@@ -183,10 +188,12 @@ private struct ResourceHistory {
       totals[field] = sum
       reported[field, default: 0] += 1
     }
+    return true
   }
 
   var json: ObjectMap {
     let start = interval.lowerBound == 0 ? first : interval.lowerBound
+    let coveredSeconds = coverage.count
     let gaps = start.map { max(0, interval.upperBound - $0 - coveredSeconds) }
     var result: ObjectMap = [
       "schema": 1, "from": interval.lowerBound, "until": interval.upperBound, "source": "archive",
@@ -248,8 +255,7 @@ extension ProcessReport {
         try db.visitLoads(interval.lowerBound, min(now+1,interval.upperBound+tail), storage:.totals) { load in
           if options.topic != "disk" { energy.add(load) }
           guard load.t < interval.upperBound else { return }
-          try summary.append(load)
-          series?.append(load)
+          if try summary.append(load) { series?.append(load) }
         }
         var result = summary.json
         result["series"] = series?.rows

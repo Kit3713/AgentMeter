@@ -114,6 +114,18 @@ struct MachineUsageView: View {
 
 /// An optional chart uses the same row indexes as its accessible table.
 /// Missing cells stay empty and valid zero readings have a baseline mark.
+enum MachineHourCell {
+  static func slot(_ point:CGPoint,size:CGSize) -> Int? {
+    guard let hour = ChartGeometry.slot(point.x-40,width:size.width-40,count:24),
+          let day = ChartGeometry.slot(point.y-20,width:size.height-20,count:7) else { return nil }
+    return day*24+hour
+  }
+  static func missing(_ slot:Int,days:[String]) -> String? {
+    guard (0..<168).contains(slot),days.count == 7 else { return nil }
+    return days[slot/24] + String(format:" %02d:00  ·  No reading on this page",slot%24)
+  }
+}
+
 private struct MachineUsageChart:View {
   @Environment(\.agentMeterQuietUpdates) private var quiet
   @Environment(\.agentMeterReducedMotion) private var reduced
@@ -125,14 +137,17 @@ private struct MachineUsageChart:View {
   let slots:[Int]
   let days:[String]
   @Binding var selected:Int?
+  @State private var emptySlot:Int?
   private var colors:[Color] { [accent,Color(red:0.57,green:0.55,blue:0.86),.orange,soft] }
 
   private var focused:Int {
     if let selected, cells.indices.contains(selected) { return selected }
+    if mode == "heatmap",emptySlot != nil { return -1 }
     return mode == "time" ? cells.count-1 : 0
   }
 
   private func detail(_ i:Int) -> String {
+    if i < 0,let emptySlot { return MachineHourCell.missing(emptySlot,days:days) ?? "" }
     guard cells.indices.contains(i) else { return "" }
     let row = cells[i]
     let values = zip(columns.dropFirst(),row.dropFirst()).prefix(4).map { $0 + " " + $1 }
@@ -170,12 +185,30 @@ private struct MachineUsageChart:View {
         }
       }
       .contentShape(Rectangle())
+      .onTapGesture { point in
+        if let i = ChartGeometry.slot(point.x,width:space.size.width,count:points.count),
+           cells.indices.contains(i) { selected = i }
+      }
       .onContinuousHover { event in
         guard !quiet, !reduced, case .active(let point) = event, space.size.width > 0 else { return }
         if let i = ChartGeometry.slot(point.x,width:space.size.width,count:points.count),
            cells.indices.contains(i),selected != i { selected = i }
       }
     }.frame(height:115)
+  }
+
+  private func inspect(_ point:CGPoint,size:CGSize) {
+    guard let slot = MachineHourCell.slot(point,size:size),slots.indices.contains(slot) else { return }
+    let index = slots[slot]
+    if cells.indices.contains(index) {
+      emptySlot = nil
+      selected = index
+    } else {
+      // Empty slots are still real clock locations. Do not leave the
+      // previous reading selected or accidentally highlight all gaps.
+      emptySlot = slot
+      selected = nil
+    }
   }
 
   private var calendar:some View {
@@ -206,18 +239,18 @@ private struct MachineUsageChart:View {
               context.fill(Path(ellipseIn:CGRect(x:rect.midX-2,y:rect.midY-2,width:4,height:4)),with:.color(tint))
             }
           } else { context.fill(path,with:.color(panelEdge)) }
-          if chosen == index { context.stroke(path,with:.color(.white),lineWidth:1.5) }
+          if chosen >= 0 ? chosen == index : emptySlot == position {
+            context.stroke(path,with:.color(.white),lineWidth:1.5)
+          }
         }
       }
       .contentShape(Rectangle())
+      .onTapGesture { point in inspect(point,size:frame.size) }
       .onContinuousHover { event in
-        guard !quiet, !reduced, case .active(let point) = event, frame.size.width > 40,
-              point.x >= 40, point.y >= 20 else { return }
-        guard let col = ChartGeometry.slot(point.x-40,width:frame.size.width-40,count:24),
-              let row = ChartGeometry.slot(point.y-20,width:frame.size.height-20,count:7) else { return }
-        let index = slots[row*24+col]
-        if cells.indices.contains(index), selected != index { selected = index }
+        guard !quiet, !reduced, case .active(let point) = event else { return }
+        inspect(point,size:frame.size)
       }
+      .onChange(of:slots) { _,_ in emptySlot = nil }
     }.frame(height:174)
   }
 
@@ -291,7 +324,7 @@ private struct MachineUsageSection:View {
   private var columns:[String] { section["columns"] as? [String] ?? [] }
   private var points:[[Double?]] {
     let rows = section["bars"] as? [[Any]] ?? []
-    return rows.map { row in row.map { ($0 as? NSNumber)?.doubleValue } }
+    return rows.map { row in row.map { QuotaPolicy.number($0)?.doubleValue } }
   }
   private func widths(_ rows:[[String]],columns:[String]) -> [CGFloat] {
     columns.indices.map { index in

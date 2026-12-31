@@ -18,7 +18,7 @@ struct PerformancePoint {
             let value = QuotaPolicy.number(point["value"])?.doubleValue,
             value >= 0, value < Double(Int.max) else { continue }
       let linked = QuotaPolicy.number(point["linked"])?.doubleValue
-      result.append(Self(time:time,value:value,linked:linked.flatMap { $0 >= 0 ? $0:nil },
+      result.append(Self(time:time,value:value,linked:linked.flatMap { (0...value).contains($0) ? $0:nil },
                          text:point["text"] as? String ?? "—"))
     }
     return result
@@ -53,7 +53,7 @@ struct PerformanceTrace:View {
   var inset:CGFloat { paired ? 5:0 }
   func nearest(at x:CGFloat,width:CGFloat) -> Int? {
     guard width > 2*inset else { return nil }
-    return axis.nearest((x-inset)/(width-2*inset)).map { axis.points[$0].time }
+    return axis.nearest((x-inset)/(width-2*inset),barFill:0.78).map { axis.points[$0].time }
   }
 
   var body:some View {
@@ -417,8 +417,10 @@ struct MachinePowerSummary:View {
     let period = power["title"] as? String == "System energy"
     var result = [Figure(label:label("systemLabel",in:power) ?? "System",value:period ? energy ?? "—":watts,color:palette[0])]
     if let ai = rows.first(where:{ $0["title"] as? String == "AI share" }) {
-      let suffix = fraction.map {
-        " · " + ($0 > 0 && $0 < 0.001 ? "<0.1%":$0.formatted(.percent.precision(.fractionLength(0...1))))
+      let suffix = fraction.map { ratio -> String in
+        if ratio > 0 && ratio < 0.001 { return " · <0.1%" }
+        if ratio > 0.999 && ratio < 1 { return " · >99.9%" }
+        return " · " + ratio.formatted(.percent.precision(.fractionLength(0...1)))
       } ?? ""
       result.append(Figure(label:(label("aiLabel",in:power) ?? "AI share") + suffix,
                            value:ai["value"] as? String ?? "—",color:palette[2],note:ai["note"] as? String ?? ""))

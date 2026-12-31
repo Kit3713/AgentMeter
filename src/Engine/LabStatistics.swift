@@ -155,13 +155,9 @@ final class LabStatistics {
     observe("first-content-ms", evidence?.firstContentMS)
     if c.output > 1 { observe("inter-token-ms", evidence?.meanInterTokenMS) }
     for key in Self.timingKeys {
-      guard let n = c.telemetry?[key] else { continue }
-      if key == "eval-ms" || key == "prefill-ms",
-         let timed = TimedTokens(prefill:key == "prefill-ms",counts:c) {
-        observe(key,timed.durationMS)
-      } else {
-        observe(key,Double(n))
-      }
+      guard let fields = c.telemetry, let n = fields[key],
+            let adjustment = TimedTokens.correction(ms:n,remainder:fields[String(key.dropLast(3))+"-nanos"]) else { continue }
+      observe(key,Double(n) + Double(adjustment)/1_000_000)
     }
     observe("decode-tps", LabEvidence.decodeTPS(c))
     observe("prefill-tps", LabEvidence.prefillTPS(c))
@@ -205,16 +201,29 @@ final class LabStatistics {
 private struct LabPoint {
   var requests = 0, failures = 0, restarts = 0
   var timing = Report.Values()
+  var adjustments = [String:Int]()
   mutating func add(_ counts: Counts) {
     requests += 1
     timing.add(counts)
+    guard let fields = counts.telemetry else { return }
+    for phase in ["ttft","queue","load"] {
+      let name = phase + "-ms"
+      guard let ms = fields[name], let ns = fields[phase+"-nanos"],
+            let correction = TimedTokens.correction(ms:ms,remainder:ns) else { continue }
+      adjustments[name,default:0] += correction
+    }
   }
   func json(time: Int) -> [String: Any] {
     var row: [String: Any] = ["from": time, "completed": requests, "failures": failures, "restarts": restarts]
     for name in ["decode-tps", "prefill-tps", "reported-tps", "ttft-ms", "queue-ms", "load-ms"] {
       if let value = timing.value(name) {
-        row[name] = value
-        row[name + "Known"] = timing.known(name)
+        let known = timing.known(name)
+        if name.hasSuffix("-ms"), let sum = timing.sums[name], known > 0 {
+          row[name] = (Double(sum) + Double(adjustments[name] ?? 0)/1_000_000) / Double(known)
+        } else {
+          row[name] = value
+        }
+        row[name + "Known"] = known
       }
     }
     return row
@@ -230,6 +239,11 @@ struct LabPair {
   /// even where a small sample, overlap or a coverage gap suppresses a finding.
   func comparison(_ metric: String, partial: Bool, volumeShift: Bool = false) -> (summary: [String: Any], state: String) {
     let a = before.quantiles(metric), b = after.quantiles(metric)
+    // Only the inclusive thresholds admit a few floating-point steps for
+    // conversion, division and multiplication. Quantile separation is strict.
+    func atLeast(_ value:Double,_ threshold:Double) -> Bool {
+      value >= threshold || threshold - value <= 4 * max(value.ulp,threshold.ulp)
+    }
     var delta: Double?
     if let a, let b, a.p50 > 0 {
       let change = 100 * (b.p50 / a.p50 - 1)
@@ -242,12 +256,12 @@ struct LabPair {
       state = "overlapping-versions"
     } else if volumeShift {
       state = "workload-shift"
-    } else if let a, let b, a.samples >= 8, b.samples >= 8,
+    } else if let a, let b, a.p50 > 0, a.samples >= 8, b.samples >= 8,
               a.samples * 5 >= before.completed * 4, b.samples * 5 >= after.completed * 4 {
       if metric.hasSuffix("-ms") {
-        state = b.p50 >= a.p50 * 1.25 && b.p50 - a.p50 >= 50 && b.p25 > a.p75 ? "slower" : "no-signal"
+        state = atLeast(b.p50,a.p50 * 1.25) && atLeast(b.p50,a.p50 + 50) && b.p25 > a.p75 ? "slower" : "no-signal"
       } else {
-        state = a.p50 > 0 && b.p50 <= a.p50 * 0.8 && b.p75 < a.p25 ? "slower" : "no-signal"
+        state = atLeast(a.p50 * 0.8,b.p50) && b.p75 < a.p25 ? "slower" : "no-signal"
       }
     } else {
       state = "insufficient"
@@ -295,7 +309,7 @@ struct LabPair {
       action = "The amount of work changed inside a size band. Compare more closely matched requests."
     } else {
       assessment = "insufficient"
-      action = "Collect at least eight measurements covering 80% of completed requests for the same metric on each version."
+      action = "Use a positive baseline median and at least eight measurements covering 80% of completed requests for the same metric on each version."
     }
     let confidence = assessed == 0 ? "insufficient" : cohort.cachedBand < 0 || cohort.queueDepth == nil ? "limited" : "moderate"
     return [

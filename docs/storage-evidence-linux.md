@@ -27,7 +27,7 @@ Linux [initializes task counters at creation](https://github.com/torvalds/linux/
 Starting with 0.8.1 the [shared Linux reader](../SharedCore/LinuxStorageIO.c) can use that zero baseline for a newly observed thread. It requires the following evidence.
 
 1. The observer holds both captures in memory. A restart or reboot loses the baseline. The process lifetime, name and owning agent match. The reader checks the user, process start, parent and name around task enumeration. The proc directory inode must remain stable.
-2. At least one thread matches at both ends by ID and start tick with nondecreasing counters. A previously observed ID with a different start tick is excluded.
+2. At least one thread matches at both ends by ID and start tick with nondecreasing counters. A reused ID never forms a pair with its former occupant. As of 0.9.3 a verified replacement can contribute its own initial charge under the same birth rules as another new worker.
 3. Both captures have consistent timestamps in the same time namespace. The clock advances by at most 95 seconds. The tick rate must permit [exact integer conversion](https://github.com/torvalds/linux/blob/v6.12/kernel/time/time.c#L687-L706). Other clock configurations retain the ordinary paired deltas.
 4. The new thread's start tick exceeds the previous capture's ending tick and falls at or before the new capture's end. An equal start and prior end tick cannot prove ordering.
 
@@ -49,7 +49,7 @@ These are acceptance checks. Record the host class, kernel, filesystem, reporter
 
 | Exercise | Expected evidence |
 | --- | --- |
-| [Synthetic kernel files](../Tests/StorageLinuxIO.c) and [Swift intervals](../Tests/Portable/StorageLinuxIOTests.swift) | Reject duplicated fields, reused IDs, ambiguous ticks, missing clocks, counter regressions and overflow. Include the first eligible thread charge exactly once. A large cancellation never changes gross writes. |
+| [Synthetic kernel files](../Tests/StorageLinuxIO.c) and [Swift intervals](../Tests/Portable/StorageLinuxIOTests.swift) | Reject duplicated fields, cross-lifetime pairs, ambiguous ticks, missing clocks, counter regressions and overflow. Include the first eligible thread charge exactly once. A large cancellation never changes gross writes. |
 | [Native worker tree](../Tests/storage_processes.py) with CLI replay | Request 256 KiB directly, 512 KiB in a build, 1 MiB in its compiler and 1,280 KiB in an unrelated compiler. Verify measured direct + measured children = measured linked total. Exclude the independent writer. The [reap check](../Tests/StorageProcessProbe.cpp) allows at most 64 KiB of incidental child activity after the compiler exits. |
 | Buffered overwrite, truncate before sync and delayed sync | Record task charges, file size, group submissions and whole-disk completions separately. Repeat after writeback settles. Expect timing and page rounding differences. Never assign a cancellation to another task by subtraction. |
 | [Group isolation](../Tests/Portable/StorageLinuxTests.swift) and [Linux fixture](../Tests/StorageLinuxCgroupProbe.swift) | Reject a missing member. A usable isolated group returns matched block charges with null direct and child fields. Record absent controllers, empty counters, denied access or inadequate writeback as gaps. |

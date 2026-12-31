@@ -23,6 +23,7 @@ enum PowerCommand {
                          "power":p.json,"partial":p.partial,"systemW":p.systemW]
     row["systemMeasured"] = p.systemMeasured
     row["powerBasis"] = PowerPresentation.basis(p)
+    row["taskCPUW"] = p.taskCPUW
     row["aiW"] = p.aiW
     row["otherW"] = p.otherW
     row["localTotalW"] = p.localTotalW
@@ -138,7 +139,12 @@ enum PowerCommand {
         guard flags.count == 2 else { throw EngineFailure(help) }
         let name = flags[1].lowercased()
         let exact = peer.contains { $0.machineID == name }
-        let hits = peer.filter { exact ? $0.machineID == name : $0.id.lowercased() == name }
+        let alternate = inventory.directAliases[name]
+        let hits = peer.filter { host in
+          if exact { return host.machineID == name }
+          if let alternate { return host.machineID == alternate }
+          return host.id.lowercased() == name
+        }
         guard hits.count == 1, let host = hits.first else { throw EngineFailure("No unique permitted Fleet report for this machine.",2) }
         var row = reading(host)
         row["schema"] = 1
@@ -172,6 +178,7 @@ enum PowerCommand {
       "display":PowerPresentation.history(total,series:series)]
     row["powerBasis"] = PowerPresentation.basis(total)
     row["systemWh"] = total.systemWh
+    row["taskCPUWh"] = total.taskCPUWh
     row["aiWh"] = total.aiWh
     row["childrenWh"] = total.childrenWh
     row["localWh"] = total.localWh

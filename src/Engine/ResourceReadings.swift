@@ -141,7 +141,8 @@ struct ResourceCapture {
     ["schema": 1, "asOf": updated, "updated": updated, "timestamp": updated, "ageSeconds": max(0, now - updated),
      "source": source, "liveDashboard": liveDashboard, "seconds": seconds, "sampleSeconds": seconds,
      "sampleSkew": impact?.load.sampleSkew as Any? ?? NSNull(),
-     "partial": signals.partial || impact?.rows.contains(where:{ $0.taskIOPartial == true }) == true]
+     "partial": signals.partial || impact?.load.processScopeComplete == false ||
+       impact?.rows.contains(where:{ $0.taskIOPartial == true }) == true]
   }
 
   // The managed diagnose query already grants this aggregate field set.

@@ -97,8 +97,10 @@ final class PowerEstimatorTests: XCTestCase {
                                                         calibration: calibration))
     XCTAssertEqual(battery.source, .battery)
     XCTAssertEqual(battery.systemW, 25)
-    XCTAssertEqual(battery.aiW, 17.5)
-    XCTAssertEqual(battery.otherW, 7.5)
+    // 25 W measured minus 10 W idle leaves 15 W. The linked tasks
+    // used 350/400 of the busy CPU time in this interval.
+    XCTAssertEqual(battery.aiW, 13.125)
+    XCTAssertEqual(battery.otherW, 11.875)
     XCTAssertEqual(PowerEstimator.estimate(busy, discharge: 0, calibration: (90, 10))?.source, .modeled)
     XCTAssertEqual(PowerEstimator.estimate(busy, discharge: .nan, calibration: (10, .infinity))?.source, .modeled)
     var missing = busy

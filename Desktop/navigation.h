@@ -139,18 +139,10 @@ public:
             secondary = (i == 2 || i == 3) ? QPixmap(i == 2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
         }
         total = tokens;
-        remaining = -1;
-        window.clear();
-        if (i >= 0) {
-            for (int span : {300, 10080}) {
-                const auto row = quotas.value(Limits::key(i, span)).toObject();
-                const double n = row.value("remainingPct").toDouble(-1);
-                if (n < 0 || (remaining >= 0 && n >= remaining)) continue;
-                remaining = n;
-                window = QLocale().toString(n, 'f', n > 0 && n < 1 ? 1 : 0)
-                         + (span == 300 ? tr("% · 5h") : tr("% · 7d"));
-            }
-        }
+        const auto quota=Limits::tightest(quotas,i);
+        remaining=quota.left;
+        window=quota.minutes ? Limits::gaugeNumber(remaining)+(quota.minutes==300 ? tr("% · 5h") : tr("% · 7d"))
+                             : QString();
         setAccessibleName(name + ", " + total + (total == "No logs" ? QString() : tr(" tokens today")));
         setAccessibleDescription(tip);
         setToolTip(Qt::convertFromPlainText(tip));
@@ -374,7 +366,7 @@ public:
     QString text() const { return title + " · " + number + " · " + note; }
     void setTrend(const QList<QPair<qint64,double>> &samples,Dashboard::Performance::TimeBuckets buckets={})
     {
-        if (performance && !linked && title!="Installed memory" &&
+        if (performance && !linked && title!="Installed memory" && title!="Total memory" &&
             (trend!=samples || buckets.seconds!=trendBuckets.seconds || buckets.origin!=trendBuckets.origin)) {
             trend = samples;
             trendBuckets = buckets;

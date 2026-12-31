@@ -85,9 +85,9 @@ points. Such a sample cannot establish a high-CPU warning.
 - Read the first eight `/proc/stat` CPU counters once. Guest counters already
   contribute to user and nice time. Idle and I/O wait are excluded from busy
   time. Steal remains in the non-idle figure, so a virtual machine can show
-  time denied by the hypervisor. I/O wait can regress. A nonpositive total
-  delta, a negative busy delta or a busy delta larger than the total leaves
-  this rate unknown. [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+  time denied by the hypervisor. I/O wait can regress. A decrease in any
+  of the eight source counters or a nonpositive total delta leaves the
+  pair unknown. [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 - For a same-user process, divide `utime + stime` by clock ticks per second.
   Exclude accumulated CPU of waited-for children. Multiply the current RSS
   page count by the system page size. RSS accounting can lag and includes
@@ -119,7 +119,8 @@ points. Such a sample cannot establish a high-CPU warning.
    its own counters. A tool uses its nearest visible AI ancestor. Break links
    at missing or newer births. Exclude the monitor's own tree. Short-lived
    work between polls can escape detection.
-3. GPU driver time also requires the same registry client and queue count.
+3. GPU driver time also requires a stable set of registry clients, matching
+   queue counts and nondecreasing counters in each reported queue position.
    Overlapping queues can exceed 1,000 ms/s. Worker GPU time excludes UI
    rendering and unidentified children. GPU time alone cannot establish
    local inference. A missing worker counter stays unknown.
@@ -178,6 +179,86 @@ attribution, produce 45 W system and a gap in the AI overlay. The energy
 report still includes `60 × 10 / 3,600` Wh linked to AI. A measured zero
 remains a valid point. The rule applies both within an archived minute and
 across wider graph buckets. See [power and coverage](power.md).
+
+## Second pass on calculation errors
+
+These are synthetic inputs with known arithmetic. Each difference below
+compares two calculations on exactly the same counters. The examples give
+no estimate of sensor error, capture bias or how often each case occurs.
+
+| Constructed case | Previous result | Corrected result |
+| --- | --- | --- |
+| Six processes each occupy one core for one second on six active cores. | Qt summed six rounded copies of 100 ÷ 6, yielding 100.00000000000001%. The excess of about 1.42 × 10⁻¹⁴ percentage points tripped the skew check. | Sum the one-core rates first. Both clients give 600 ÷ 6 = 100% and no skew. |
+| Two measured 10-second intervals each occupy two cores, first on four active cores and then on eight. | The final divisor gave 200 ÷ 8 = 25%, 12.5 percentage points low. | The time-weighted mean is (50 × 10 + 25 × 10) ÷ 20 = 37.5%. The mean occupied-core count stays 2. |
+| Three 60-second archive rows end at seconds 60, 90 and 120 with AI shares of 25%, 100% and 0%. | Including the overlapping middle row counted 180 seconds and reported 41.67%. | The two compatible rows cover 120 seconds and average 12.5%. The extra 60 seconds overstated coverage by 50% and CPU by about 29.17 percentage points. |
+| Two minute summaries contain 5 seconds at 40% GPU utilization and 15 seconds at 0%. The remaining time has no readings. | Equal minute weights gave 20%. | (40 × 5 + 0 × 15) ÷ 20 = 10%. For linked rates of 500 and 0 ms/s, the same correction gives 125 ms/s instead of 250 ms/s. |
+
+### When a calculation has no defensible result
+
+- **Process eligibility.** A client leaving the monitor's excluded tree or
+  being added to a custom list needs a new baseline. In a two-second
+  fixture, the process gained two CPU seconds, 400 written bytes and
+  250 nJ between an excluded poll and its first eligible poll. The native
+  reader previously attributed the entire interval. Both readers now
+  require eligibility at both endpoints. The current 800-byte memory
+  reading is still usable. On the next stable pair the same fixture gives
+  50% of one core, 10 written bytes and 50 nJ.
+- **CPU capacity.** Both readers refresh the online core count at each
+  poll. A change during a pair leaves that CPU rate unknown. Independent
+  memory, storage and GPU evidence remains usable. A summary spanning
+  different capacities keeps the weighted machine share alongside occupied
+  cores. Older summaries without this field retain their recorded divisor.
+  See [Windows active processors](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getactiveprocessorcount)
+  and [Linux online processors](https://man7.org/linux/man-pages/man3/sysconf.3.html).
+- **I/O wait.** On Linux, suppose busy ticks rise by 30, idle rises by 75
+  and I/O wait falls by five. The combined idle increase of 70 used to
+  conceal the reversal and yield an apparent 30%. The
+  [kernel documents that I/O wait can decrease](https://docs.kernel.org/filesystems/proc.html).
+  Both readers reject this pair and use the new counters as the baseline.
+- **Memory.** Linux reports an estimate of the RAM available without
+  swapping. Both clients now require the kernel's kB unit and multiply by
+  1,024. For example, 524,288 kB gives 536,870,912 bytes. A missing or
+  unexpected unit cannot establish a byte value. On Linux and macOS the
+  availability title identifies an estimate. Windows reports
+  [immediately reusable physical bytes](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex).
+  When availability is missing, an OS total remains labeled as a total.
+  For two 800 MB resident sets sharing 200 MB, the process sum is 1.6 GB.
+  With no other overlap the union is 1.4 GB. The sum alone cannot identify
+  the shared 200 MB.
+- **GPU pairing.** On macOS, Qt now takes the initial queue observation
+  during warm-up just as the native reader does. If two cumulative queue
+  times move from 100 and 10 ms to 1 and 250 ms over two seconds, subtracting
+  their sums would show 70.5 ms/s. The first queue reset, so the process
+  rate is unknown. A new, lost or unreadable client also breaks the pair.
+  [Apple's IOKit iterator guidance](https://github.com/apple-oss-distributions/IOKitUser/blob/main/IOKitLib.h)
+  calls for checking that traversal stayed valid. Invalid traversal or a
+  client allocation limit clears the baseline. The sampler bounds each
+  collection to 1,024 client entries and 256 queues per client. Driver
+  keys do not provide a portable, stable queue identity. A replacement at
+  the same position whose counter also increased can escape detection.
+  A worker rate for fewer observed seconds cannot be compared with the
+  entire linked interval, so that aggregate worker field stays unavailable.
+- **History.** Resource queries select samples by end timestamp. For
+  example, a ten-second sample ending at the first selected second still
+  represents its original ten-second average. The coverage duration is
+  clipped to the requested period. Summary and chart reject the same
+  conflicting rows. The shared timeline allows up to 1.05 seconds of
+  cumulative timestamp rounding in a contiguous sequence. An invalid
+  sample contributes no CPU, memory peak or bytes. Power integration has
+  its own interval clipping rules.
+
+The [portable regression suite](../Tests/Portable/PerformanceAuditTests.swift)
+checks the reported CPU means and overlap counts in both local and
+permissioned Fleet projections. The [Qt fixture](../Desktop/resource_tests.cpp)
+uses the same counter examples. The [Mac GPU fixture](../Tests/MacGPUCounters.c)
+substitutes synthetic registry objects and exercises the real queue
+pairing code, including disappearance, reappearance, PID reuse, reset,
+invalid traversal and recovery. Run it on macOS without starting a live
+sampler.
+
+    fixture=$(mktemp -d)
+    clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/MacGPUCounters.c -framework CoreFoundation -o "$fixture/gpu"
+    "$fixture/gpu"
 
 ## Verification
 

@@ -109,10 +109,14 @@ enum FleetDisplay {
     return forms
   }
 
-  private static func timeline(_ points: [[Int]], start: Int) -> Fields {
+  static func timeline(_ points: [[Int]], start: Int) -> Fields {
     var series = [Double?](repeating:nil, count:60)
+    var stamps = [Int](repeating:-1,count:60)
     for point in points where point.count >= 2 && point[0] >= start && point[0] < start+3600 {
-      if (0...1010).contains(point[1]) { series[(point[0]-start)/60] = Double(point[1])/10 }
+      let slot = (point[0]-start)/60
+      guard point[0] >= stamps[slot] else { continue }
+      stamps[slot] = point[0]
+      series[slot] = MachineReport.cpu(Double(point[1])/10)
     }
     let measured = series.compactMap { $0 }
     let peak = measured.max().map { String(format:"%.1f%%",$0) } ?? "—"
@@ -135,9 +139,9 @@ enum FleetDisplay {
     let role = owner.flatMap { $0.expires > now ? $0.role.rawValue : nil } ?? "observer"
     let start = now/60*60 - 3600
     let local = (try? Archive(resolveSessions:false).loads(start,now/60*60)) ?? []
-    let points = local.compactMap { load -> [Int]? in
-      guard let cpu = MachineReport.cpu(load.machineShare), let value = Int(exactly:(cpu*10).rounded()) else { return nil }
-      return [load.t,value]
+    let points = local.map { load -> [Int] in
+      let tenths = MachineReport.cpu(load.machineShare).map { Int(($0*10).rounded()) }
+      return [load.t,tenths ?? -1]
     }
     machines.append([
       "timeline":timeline(points, start:start), "id":"@local", "machineID":policy?.publicID as Any? ?? NSNull(),

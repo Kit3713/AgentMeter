@@ -114,6 +114,94 @@ static inline bool am_process_skew(double cpu, double system) {
     return cpu > 100 || (system >= 0 && cpu > system + 3);
 }
 
+// A core hot-plug leaves no unique divisor for the interval it crosses.
+// Memory, byte counters and queue time keep their independent evidence.
+static inline int am_cpu_divisor(int previous,int current) {
+    return current>0 && current<=65536 && previous==current ? current : 0;
+}
+
+// Read procfs decimal counters without accepting signed input or wrapping.
+static inline bool am_proc_unsigned(const char **text,uint64_t *out) {
+    const char *p=*text;
+    if (*p<'0' || *p>'9') return false;
+    uint64_t value=0;
+    do {
+        unsigned digit=(unsigned)(*p-'0');
+        if (value>(UINT64_MAX-digit)/10) return false;
+        value=value*10+digit;
+        ++p;
+    } while (*p>='0' && *p<='9');
+    *text=p;
+    *out=value;
+    return true;
+}
+
+// The number after a /proc/meminfo field name is in 1024-byte kB.
+static inline int64_t am_linux_meminfo_bytes(const char *text) {
+    if (!text) return -1;
+    while (*text==' ' || *text=='\t') ++text;
+    uint64_t value=0;
+    if (!am_proc_unsigned(&text,&value) || value>INT64_MAX/1024 ||
+        (*text!=' ' && *text!='\t')) return -1;
+    while (*text==' ' || *text=='\t') ++text;
+    if (*text!='k' || text[1]!='B') return -1;
+    text+=2;
+    while (*text==' ' || *text=='\t') ++text;
+    return *text ? -1 : (int64_t)value*1024;
+}
+
+typedef struct {
+    uint64_t values[8];
+    double busy,total;
+    bool valid;
+} AMLinuxHostTicks;
+
+// Linux reports guest times inside user and nice. Ignore the extra guest
+// columns. Retain all eight counters separately because iowait can decrease
+// even while the combined idle counter is rising.
+// https://docs.kernel.org/filesystems/proc.html
+static inline AMLinuxHostTicks am_linux_host_ticks(const char *text) {
+    AMLinuxHostTicks result;
+    memset(&result,0,sizeof(result));
+    if (!text || strncmp(text,"cpu",3)) return result;
+    text+=3;
+    for (int i=0;i<8;++i) {
+        if (*text!=' ' && *text!='\t') return result;
+        while (*text==' ' || *text=='\t') ++text;
+        if (!am_proc_unsigned(&text,&result.values[i])) return result;
+        result.total+=(double)result.values[i];
+        if (i!=3 && i!=4) result.busy+=(double)result.values[i];
+    }
+    result.valid=!*text || *text==' ' || *text=='\t' || *text=='\n';
+    return result;
+}
+
+static inline double am_linux_host_percent(AMLinuxHostTicks before,AMLinuxHostTicks after) {
+    if (!before.valid || !after.valid) return -1;
+    double busy=0,total=0;
+    for (int i=0;i<8;++i) {
+        if (after.values[i]<before.values[i]) return -1;
+        const double delta=(double)(after.values[i]-before.values[i]);
+        total+=delta;
+        if (i!=3 && i!=4) busy+=delta;
+    }
+    return total>0 ? (busy/total)*100.0 : -1;
+}
+
+// A rising queue must not conceal another queue's reset. A replacement
+// client or a changed number of queues cannot establish a paired interval.
+static inline bool am_gpu_queue_delta(const uint64_t *before,size_t oldCount,
+                                      const uint64_t *after,size_t count,uint64_t *delta) {
+    if (!delta || !before || !after || !count || count!=oldCount || count>256) return false;
+    uint64_t sum=0;
+    for (size_t i=0;i<count;++i) {
+        if (after[i]<before[i] || UINT64_MAX-sum<after[i]-before[i]) return false;
+        sum+=after[i]-before[i];
+    }
+    *delta=sum;
+    return true;
+}
+
 // Busy and total are cumulative ticks over the same CPUs. An idle counter
 // can move backwards (including Linux iowait). That leaves an unusable
 // denominator for this pair, not evidence of a fully occupied host.

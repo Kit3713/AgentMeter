@@ -26,7 +26,9 @@ private enum InspectionFixture {
       "hostBytesWritten":102_400_000,"hostBytesWrittenExact":"102400000","hostBytesWrittenLowerExact":"102400000",
       "hostBytesPerDataUnit":512_000,"hostBytesRounding":"up","hostWriteCommands":20,"powerCyclesExact":"5",
       "criticalWarning":1,"criticalWarningReasons":["private-marker"],"availableSparePct":9,
-      "spareThresholdPct":10,"spareMarginPoints":0,"history":[["sampledAt":now-100,"percentUsed":10]],
+      "spareThresholdPct":10,"spareMarginPoints":0,"history":[
+        ["sampledAt":now-86_400,"hostBytesWritten":51_200_000],
+        ["sampledAt":now-100,"hostBytesWritten":101_888_000,"percentUsed":10]],
       "enduranceWindow":["from":now-100,"firstPercentUsed":10,"samples":2],
       "writeTrend":["from":now-86400,"samples":3,"hostBytesWritten":51_200_000],
       "change":["state":"measured","previousAt":now-100,"hostWriteCommands":3,"powerCycles":2,
