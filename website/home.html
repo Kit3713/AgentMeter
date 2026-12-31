@@ -4,7 +4,7 @@
     <div class="pitch">
       <a class="version" href="{{release}}"><span>v{{v}}</span> What’s new {{icon:arrow}}</a>
       <h1 id="headline">Task manager <br>for <em>AI agents</em></h1>
-      <p>See when Claude Code or Codex might hit a limit. Track AI tool calls, disk writes and energy use across your computers.</p>
+      <p>Trace a busy compiler back to Claude Code or Codex. Track tokens, plan limits, disk writes and power across your computers.</p>
       <div class="actions">
         <a class="button primary" href="#download">{{icon:download}} Download free</a>
         <a class="button" href="{{repo}}">{{icon:github}} View on GitHub</a>
@@ -51,7 +51,7 @@
 <div id="features" class="wrap">
   <section class="block split privacy-sample" id="privacy-review" aria-labelledby="privacy-title">
     <div>
-      <div class="kicker">{{icon:lock}} Diagnostics · New in v{{v}}</div>
+      <div class="kicker">{{icon:lock}} Diagnostics · Privacy</div>
       <h2 id="privacy-title">Did the agent go online?</h2>
       <p>Look for reported web searches, connected helpers and remote model requests. Compare those observations with the app’s saved rules and the permissions managed by your computer.</p>
       <div class="actions">
@@ -105,9 +105,9 @@
       <a class="text-link" href="/guides/watchdogs/">Set your first alert {{icon:arrow}}</a>
     </article>
     <article class="resource energy">
-      <div class="kicker">{{icon:bolt}} Power and energy</div>
+      <div class="kicker">{{icon:bolt}} Power · New in v{{v}}</div>
       <h2>How much did that build use?</h2>
-      <p>See estimated energy for local models, AI clients and the tools they launch. Check how much time the samples cover before comparing the energy used by two builds.</p>
+      <p>Use the system sensor when available. See an estimated share for local models, AI apps and their children. Check how much of the job was observed.</p>
       <div class="energy-demo">
         <div><strong>3.47 Wh</strong><span>Estimated AI share<br>16 of 60 min observed</span></div>
         <div class="energy-strip" aria-hidden="true"></div>
@@ -222,7 +222,7 @@
     <h2 id="source-title">Six questions from developers.</h2>
     <p>Follow a worked example for plan limits, overdue work, disk growth, electricity use, shared servers or AI privacy.</p>
   </div>
-  <div class="actions"><a class="button" href="/guides/">Explore the guides {{icon:arrow}}</a><a class="text-link" href="{{docs}}/docs/usage-research-0.9.md">Forum sources {{icon:external}}</a></div>
+  <div class="actions"><a class="text-link" href="/measurements/">How we measure {{icon:arrow}}</a><a class="button" href="/guides/">Explore the guides {{icon:arrow}}</a><a class="text-link" href="{{docs}}/docs/usage-research-0.9.md">Forum sources {{icon:external}}</a></div>
 </section>
 <section class="tint" id="download">
   <div class="wrap block">
@@ -233,7 +233,35 @@
       <article id="win">{{icon:win}}<h3>Windows</h3><p>Windows 10 or 11 · x64<br>Unsigned installer and CLI</p><a class="button primary" href="{{file:win}}">{{icon:download}} Setup (.exe)</a><a href="{{file:winCLI}}">CLI only (.zip)</a></article>
       <article id="linux">{{icon:linux}}<h3>Linux</h3><p>x86-64 · X11 or XWayland<br>Ubuntu 24.04 or compatible · Unsigned</p><a class="button primary" href="{{file:linux}}">{{icon:download}} AppImage</a><a href="{{file:linuxCLI}}">CLI only (.tar.gz)</a></article>
     </div>
-    <div class="plugin-download" id="plugins"><span class="duo"><img src="/claude.svg" alt="" width="25" height="25"><img src="/codex.svg" alt="" width="25" height="25"></span><div><h3>Claude Code &amp; Codex plugins</h3><p>Install the CLI first. <a href="{{docs}}/docs/agent-plugins.md">Setup and removal {{icon:external}}</a></p></div><a class="button" href="{{file:plugins}}">{{icon:download}} Plugins ZIP</a></div>
+    <div class="packages" id="packages" aria-label="Package managers" role="group">
+      <details open>
+        <summary>Install with Homebrew</summary>
+        <p>Choose the command for your platform. Homebrew adds <a href="https://github.com/Kit3713/homebrew-tap">the AgentMeter tap</a> when you install. If AgentMeter is already installed, <a href="/support/#package-managers">check for an existing copy</a> first.</p>
+        <p><strong>macOS · Apple silicon app and CLI</strong></p>
+        <div class="paste"><code id="mac-homebrew">brew install --cask kit3713/tap/agentmeter</code><button type="button" hidden data-copy-code="mac-homebrew" aria-label="Copy mac homebrew command" aria-live="polite">Copy</button></div>
+        <p><strong>Linux · x86-64 CLI</strong></p>
+        <div class="paste"><code id="linux-homebrew">brew install --formula kit3713/tap/agentmeter-cli</code><button type="button" hidden data-copy-code="linux-homebrew" aria-label="Copy linux homebrew command" aria-live="polite">Copy</button></div>
+      </details>
+      <details>
+        <summary>Install the Windows CLI with Scoop</summary>
+        <p>From PowerShell with Scoop installed, add <a href="{{repo}}/tree/main/bucket">the project’s bucket</a>, then install the CLI.</p>
+        <div class="paste"><code id="scoop-bucket">scoop bucket add kit3713-agentmeter https://github.com/Kit3713/AgentMeter.git</code><button type="button" hidden data-copy-code="scoop-bucket" aria-label="Copy scoop bucket command" aria-live="polite">Copy</button></div>
+        <div class="paste"><code id="scoop-install">scoop install kit3713-agentmeter/kit3713-agentmeter</code><button type="button" hidden data-copy-code="scoop-install" aria-label="Copy scoop install command" aria-live="polite">Copy</button></div>
+        <p>Check <code>kit3713-agentmeter --version --json</code>. The command has a prefix to avoid replacing another command with the same name. For the dashboard, use Windows Setup above.</p>
+      </details>
+      <details>
+        <summary>Connect Claude Code or Codex</summary>
+        <p>With <code>agentmeter</code> on PATH, add the two-client plugin marketplace from the <a href="{{release}}">release tag</a>. Choose your client and run both commands in a terminal. Review the client’s tool permissions. Your client may send tool results to its model.</p>
+        <p><strong>Claude Code</strong></p>
+        <div class="paste"><code id="claude-plugin">claude plugin marketplace add Kit3713/AgentMeter#v{{v}}
+claude plugin install agentmeter@agentmeter-plugins</code><button type="button" hidden data-copy-code="claude-plugin" aria-label="Copy claude plugin command" aria-live="polite">Copy</button></div>
+        <p><strong>Codex</strong></p>
+        <div class="paste"><code id="codex-plugin">codex plugin marketplace add Kit3713/AgentMeter --ref v{{v}}
+codex plugin add agentmeter@agentmeter-plugins</code><button type="button" hidden data-copy-code="codex-plugin" aria-label="Copy codex plugin command" aria-live="polite">Copy</button></div>
+        <p>For a single MCP command, the Scoop shim or manual removal, read <a href="/support/#plugins">plugin setup</a>.</p>
+      </details>
+    </div>
+    <div class="plugin-download" id="plugins"><span class="duo"><img src="/claude.svg" alt="" width="25" height="25"><img src="/codex.svg" alt="" width="25" height="25"></span><div><h3>Claude Code &amp; Codex plugins</h3><p>Install the CLI first. <a href="{{repo}}/blob/main/docs/agent-plugins.md">Setup and removal {{icon:external}}</a></p></div><a class="button" href="{{file:plugins}}">{{icon:download}} Plugins ZIP</a></div>
     <div class="more"><a href="#mobile">Mobile beta {{icon:phone}}</a><a href="{{release}}">Release notes {{icon:external}}</a><a href="{{file:SHA256SUMS}}">SHA-256 checksums {{icon:download}}</a><a href="/support/">Installation help {{icon:arrow}}</a></div>
   </div>
 </section>

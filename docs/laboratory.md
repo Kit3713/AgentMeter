@@ -38,7 +38,7 @@ Two completed requests produce 100 and 900 output tokens using 0.01 and 0.04 Wh.
 
 ## Supply comparable records
 
-Connect a dedicated JSONL usage folder as described in the [local usage guide](../README.md#local-ai). Write a stable event ID and Unix `created` or ISO `timestamp` for each row. Omit prompts, response text, personal paths, URLs, machine names, device serials and error text. Existing logs remain usable. Older records without runtime evidence retain their measurements and an unknown runtime.
+Connect a dedicated JSONL usage folder as described in the [local usage guide](../docs/local-models.md). Write a stable event ID and Unix `created` or ISO `timestamp` for each row. Omit prompts, response text, personal paths, URLs, machine names, device serials and error text. Existing logs remain usable. Older records without runtime evidence retain their measurements and an unknown runtime.
 
 The optional `agentmeter` object below is an exporter convention. None of the runtimes needs to be modified. Include only information the exporter can verify for **that request**. A later inventory or the current default context cannot reconstruct past settings.
 

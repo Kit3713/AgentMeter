@@ -13,14 +13,14 @@ AgentMeter uses the [shared Swift engine](../docs/engine.md) and SQLite archive 
 | [Update Center](../docs/verified-updates.md) | Signed app or installer review | Unsigned Setup or CLI review | Unsigned AppImage or CLI review |
 | [Updates](../docs/verified-updates.md) | Signed installer or app ZIP | Unsigned Setup or CLI ZIP | Unsigned AppImage or CLI archive |
 | [Accessibility settings](../ACCESSIBILITY.md) | Five preferences on the viewing computer | Same | Same |
-| [Claude and Codex profiles](../README.md#multiple-accounts) | Separate folders, limits, helper filters, Fleet links | Same | Same |
+| [Claude and Codex profiles](../docs/installation.md#multiple-accounts) | Separate folders, limits, helper filters, Fleet links | Same | Same |
 | Local model API comparison | Local AI, Fleet, desktop panel, CLI | Local AI, Fleet, widget, CLI | Local AI, Fleet, widget, CLI |
 | Local comparison periods | Today, 7 days, all recorded | Same | Same |
 | Widget periods for this computer | Today, week, month, all | Same | Same |
 | Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
 | Connect machines | SSH, private folder | Same | Same |
 | [Discover names](../docs/discovery.md) on request | Bonjour | Windows DNS-SD | Optional Avahi |
-| [Dashboard](../README.md#dashboard-and-command-line) | Seven sections and fifteen views | Same | Same |
+| [Dashboard](../docs/desktop-guide.md#dashboard-and-command-line) | Seven sections and fifteen views | Same | Same |
 | [Scoped management](../docs/fleet-management.md) | Controller and approved targets | Same | Same, plus activation of approved headless packages |
 | [Fleet tool reports](../docs/fleet-coverage.md) | Selected machine, cached and live, saved views and CSV | Same | Same |
 | [Managed diagnostic sample](../docs/fleet-tools.md) | Native CLI | Latest collector reading only | Native CLI |

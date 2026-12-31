@@ -1,0 +1,126 @@
+<article class="wrap measure" aria-labelledby="measure-title">
+  <header class="measure-intro">
+    <div>
+      <p class="kicker">{{icon:cpu}} AgentMeter · v{{v}}</p>
+      <h1 id="measure-title">How we measure <em>AI activity</em></h1>
+      <p>Which agent started the build? How much did it write? How much power did it use? Each question needs a different kind of evidence.</p>
+      <div class="actions">
+        <a class="button primary" href="{{docs}}/docs/measurement-audit.md">{{icon:github}} Read the full audit</a>
+        <a class="text-link" href="#counters">Compare operating systems {{icon:arrow}}</a>
+      </div>
+    </div>
+    <dl class="measure-key">
+      <div><dt>Reported</dt><dd>A device, operating system or provider supplies a value. Examples include supported system power sensors and plan reset times.</dd></div>
+      <div><dt>Calculated</dt><dd>AgentMeter combines readings. A 1,000-byte increase over 10 observed seconds gives 100 bytes per second.</dd></div>
+      <div><dt>Estimated</dt><dd>Evidence supports an inference. Even with a system meter, the fraction of power attributable to AI is an estimate.</dd></div>
+      <div><dt>Unavailable</dt><dd>A missing counter, permission or time interval leaves a gap. A reported zero means the source actually observed zero.</dd></div>
+    </dl>
+  </header>
+
+  <nav class="measure-nav" aria-label="Measurement topics">
+    <a href="#power">Power</a><a href="#builds">Disk writes</a><a href="#counters">CPU &amp; memory</a><a href="#plans">Usage &amp; costs</a><a href="#charts">Charts &amp; Fleet</a>
+  </nav>
+
+  <section id="power" class="measure-block">
+    <div class="measure-notes">
+      <p class="kicker">{{icon:bolt}} Watts and watt-hours</p>
+      <h2>How much energy was recorded?</h2>
+      <p>Watts describe a rate. Watt-hours add up the energy used over time. For each observed interval, multiply its average watts by its duration in hours, then sum the intervals.</p>
+      <p>Suppose the computer draws <strong>75 W</strong> and the AI share is estimated at <strong>18 W</strong>. Move the slider to see how much of an hour can be counted. Unobserved minutes stay unknown.</p>
+      <a class="text-link" href="{{docs}}/docs/audit-power-errors.md">Check the integration math {{icon:arrow}}</a>
+    </div>
+    <div class="energy-lab" aria-labelledby="lab-heading" role="group">
+      <div class="lab-head"><h3 id="lab-heading">One hour of power</h3><span>Example</span></div>
+      <div class="lab-stats" aria-live="polite" aria-atomic="true">
+        <p>System energy<strong id="lab-system">50 Wh</strong></p>
+        <p>AI estimate<strong id="lab-ai">12 Wh</strong></p>
+      </div>
+      <svg class="lab-plot" viewBox="0 0 440 147" aria-hidden="true">
+        <defs><pattern id="lab-missing" width="9" height="9" patternUnits="userSpaceOnUse"><path d="M-1 1L1 -1M0 9L9 0M8 10L10 8" fill="none" stroke="#546473" stroke-width="1.25"/></pattern></defs>
+        <g fill="#bccbda" font-size="12" text-anchor="end"><text x="42" y="24">75 W</text><text x="42" y="100">18 W</text><text x="42" y="123">0</text></g>
+        <rect x="52" y="19" width="378" height="100" rx="2" fill="url(#lab-missing)"/>
+        <rect id="lab-observed" x="52" y="19" width="252" height="100" fill="#1d354d"/>
+        <rect id="lab-share" x="52" y="95" width="252" height="24" fill="#1e6059"/>
+        <path d="M52 119H430M52 19H430M52 95H430" stroke="#8195ab" stroke-opacity=".4" fill="none"/>
+        <path id="lab-host-line" d="M52 19H304" stroke="#86baff" stroke-width="3" fill="none"/>
+        <path id="lab-link-line" d="M52 95H304" stroke="#59e5c2" stroke-width="3" stroke-dasharray="7 4" fill="none"/>
+        <path id="lab-stop" d="M304 10V119" stroke="#edf4fb" stroke-width="1.5" fill="none"/>
+        <g fill="#bccbda" font-size="12"><text x="52" y="141">0 min</text><text x="241" text-anchor="middle" y="141">30</text><text x="430" text-anchor="end" y="141">60 min</text></g>
+      </svg>
+      <p class="lab-window"><label for="lab-minutes">Observed minutes</label><strong id="lab-time">40 of 60</strong></p>
+      <input id="lab-minutes" type="range" min="0" max="60" step="5" value="40" aria-describedby="lab-coverage" aria-valuetext="40 of 60 minutes observed">
+      <p class="lab-calc" id="lab-formula">75 W × 40/60 h = 50 Wh</p>
+      <p id="lab-coverage">20 minutes are missing. The AI estimate is part of the system total.</p>
+    </div>
+  </section>
+  <div class="measure-full">
+    <h3>Why two power tools can disagree</h3>
+    <p>A charger, a chip and a laptop can each report different watts at the same time. On supported Apple silicon Macs, AgentMeter reads the <code>PSTR</code> system channel used by Stats. This key is undocumented. A compatible driver and a valid reading are required. Battery charging, the screen and components outside the chip affect comparisons. Match both the measurement point and the averaging period.</p>
+    <p>Windows and Linux can use battery discharge or a qualifying whole-system input meter. A CPU package or GPU sensor alone covers only a component. When necessary, AgentMeter labels a modeled system total. It uses available task energy, processor time and graphics evidence to estimate the part linked to AI clients, local runtimes and their children. Cloud server electricity is excluded.</p>
+    <p>Even if CPU is fully occupied, a compiler can outlive its parent or run between samples. AgentMeter cannot safely infer the original agent from the compiler name alone. Unassigned power can include work started by an agent. If a sensor reading becomes unavailable, the source label may temporarily switch to an estimate.</p>
+    <details><summary>How efficient is my local model?</summary>
+      <p>When a runtime reports both request energy and output, Model lab divides eligible output tokens by their matching joules. For example, 1,000 tokens over 0.05 Wh means 1,000 ÷ 180 ≈ <strong>5.56 output tokens/J</strong>. A failed request can still consume energy but cannot contribute successful output. Check how many requests qualified, whether the workloads match and how the runtime measured them. A whole-machine wattage cannot supply request energy.</p>
+      <a href="{{docs}}/docs/audit-lab.md#output-per-joule">Follow the request-by-request calculation</a>
+    </details>
+    <div class="guide-links"><a href="/guides/power/">Compare energy per task</a><a href="{{docs}}/docs/audit-power.md">Power sources and limits</a><a href="{{docs}}/docs/power-windows-meter.md">Windows meters</a><a href="{{docs}}/docs/power-linux-meter.md">Linux meters</a></div>
+  </div>
+
+  <section id="builds" class="measure-block measure-build">
+    <div class="measure-notes">
+      <p class="kicker">{{icon:drive}} Storage</p>
+      <h2>Who wrote 314 GB?</h2>
+      <p>In this seven-day example, Claude launched <code>xcodebuild</code>, which ran <code>clang</code> four times. The process chain accounts for <strong>314 GB</strong>. Codex accounts for another 482 GB. Together those rows give 796 GB of selected writes.</p>
+      <p>The process sample is incomplete. Another 524 GB of AI process writes had no matching chain in this report. The 2.4 TB host counter covers the whole computer and can include unrelated activity. Adding it to the process totals would count some work twice.</p>
+      <a class="text-link" href="/guides/agent-storage/">Trace your own build {{icon:arrow}}</a>
+    </div>
+    <figure><a href="/compiler-writes.png"><img loading="lazy" width="1520" height="1300" src="/compiler-writes.png" alt="The Mac writer view shows 482 GB from Codex, 314 GB from a compiler child chain and 81.5% process coverage."></a>
+      <figcaption>AgentMeter v{{v}} on macOS. <a href="{{docs}}/Tests/storage-panel.fixture">Reproducible sample records</a>.</figcaption>
+    </figure>
+  </section>
+  <div class="measure-band">
+    <section><h3>Writes</h3><p>Count changes in process counters once per matched lifetime. Reused IDs and counter resets need a new baseline. Windows process transfers can include network I/O.</p><a href="{{docs}}/docs/audit-storage.md">I/O accounting</a></section>
+    <section><h3>Space</h3><p>Compare complete folder scans. Overwriting a 1 GB file ten times can write 10 GB while leaving the folder the same size. Shared blocks can affect what deleting a file would recover.</p><a href="{{docs}}/docs/storage-folders.md">Folder measurements</a></section>
+    <section><h3>SSD health</h3><p>When available, firmware reports endurance used for the whole drive. A reading of 10% cannot establish when it happened or how much was caused by AI. A health query reads counters and runs no write test.</p><a href="{{docs}}/docs/storage-health.md">Firmware evidence</a></section>
+  </div>
+
+  <section id="counters" class="measure-full measure-rule">
+    <p class="kicker">{{icon:memory}} Platform differences</p>
+    <h2>What does 25% CPU mean?</h2>
+    <p>A process using two CPU seconds in one second occupied two logical cores on average. On an eight-core machine that is 25% of capacity. A tool that reports 100% per core will show 200%. Neither scale directly measures heat, energy or the speed of the work.</p>
+    <p>Available memory describes the computer. AI memory sums readable process measurements. The two can overlap, and shared pages may count more than once. AI memory can exceed available memory without an arithmetic error.</p>
+    <div class="measure-os">
+      <section><h3>macOS</h3><p>Linked memory uses task footprints, which can include compressed pages. Available memory is estimated from free and inactive pages. Eligible CPU energy comes from matched task counters.</p></section>
+      <section><h3>Windows</h3><p>Linked memory uses working sets. Windows reports available physical memory separately. A supported disk-event check can distinguish physical requests from process transfers.</p></section>
+      <section><h3>Linux</h3><p>Linked memory uses resident size. The kernel estimates available memory. Matched thread counters help separate writes, and visible service groups can report headless workloads.</p></section>
+    </div>
+    <p>GPU queue time can overlap across processes. Adding the queue times does not give a device utilization percentage. Unsupported hardware or missing permissions can leave the graphics breakdown empty.</p>
+    <div class="guide-links"><a href="{{docs}}/docs/audit-performance.md">Process counters and GPU time</a><a href="{{docs}}/docs/execution.md">Matching a process tree</a></div>
+  </section>
+
+  <section id="plans" class="measure-full measure-rule">
+    <p class="kicker">{{icon:layers}} Usage, costs and forecasts</p>
+    <h2>Do 1,000 tokens mean a higher bill?</h2>
+    <p>The app counts input excluding cache reads, cache reads and output. If a source reports 900 input tokens including 300 cached, plus 100 output, the total is 600 + 300 + 100 = <strong>1,000 tokens</strong>. A cache breakdown does not create another 300. Reported reasoning can already be part of output.</p>
+    <p>An API equivalent multiplies each priced category by its applicable rate. A subscription, a negotiated rate and an invoice are different kinds of evidence. A local run's API equivalent is a price comparison. Actual savings depend on what you would have bought. Records without a matching price leave incomplete coverage.</p>
+    <details><summary>Can a plan forecast be wrong?</summary>
+      <p>Yes. The plan uses fresh provider percentages and reset times. A recent rate can project an earlier limit. If enough history exists, the personal model also considers observed weekdays and hours. Missing time never proves a quiet day. If depletion is projected in 30 minutes and reset in 50, the possible gap is 20 minutes. A refill or changed reset requires new evidence.</p>
+      <p>On controlled curves, integration had less than one second of mean absolute timing error. Predicting behavior is much harder. On the separate synthetic schedules with a scorable outcome, timing errors averaged about 36 minutes for short windows and 25 hours for weekly windows. This is a stress test. It cannot promise an error range for your account.</p>
+      <a href="{{docs}}/docs/audit-quotas.md#out-of-sample-forecast-error">Review the forecast scenarios and denominators</a>
+    </details>
+    <div class="guide-links"><a href="/guides/plan-limits/">Try different schedules</a><a href="{{docs}}/docs/audit-usage.md">Usage records</a><a href="{{docs}}/docs/audit-costs.md">Cost calculations</a></div>
+  </section>
+
+  <section id="charts" class="measure-full measure-rule">
+    <p class="kicker">{{icon:terminal}} Charts and Fleet</p>
+    <h2>Which machine and time am I seeing?</h2>
+    <p>The sidebar selects one machine. A plotted point can represent one sample or a time bucket. Use its timestamp, duration and labels. A pinned power marker and its two series share one time coordinate. The displayed value can be rounded even when a threshold uses the original reading.</p>
+    <p>Fleet aggregates fresh, eligible reports. If two of three computers report watts, their sum describes those two machines. An offline computer can still supply dated history if permitted. Each machine uses its own OS counters and clock. Check the number reporting each field.</p>
+    <p class="measure-cmd"><code>agentmeter power --fleet --json</code></p>
+    <div class="guide-links"><a href="{{docs}}/docs/audit-fleet.md">Fleet rules</a><a href="{{docs}}/docs/audit-charts-mac.md">Mac charts</a><a href="{{docs}}/docs/audit-charts-qt.md">Windows and Linux charts</a></div>
+  </section>
+
+  <aside class="measure-end">
+    <div><h2>Found a different reading?</h2><p>Compare the source, unit, machine, time range and coverage. Use invented numbers in public examples.</p></div>
+    <a class="button" href="{{repo}}/issues/new?template=measurement.md">Report a reading {{icon:arrow}}</a>
+  </aside>
+</article>

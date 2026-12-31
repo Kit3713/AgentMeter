@@ -4,7 +4,7 @@ The macOS app, Qt desktops and standalone clients use one Swift implementation f
 
 ## Where to start
 
-The [dashboard guide](../README.md#dashboard-and-command-line) maps seven sections to fifteen views and their CLI commands. Open a section with ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 in Qt. Move between its views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt. On small windows the tabs can collapse into a menu.
+The [dashboard guide](../docs/desktop-guide.md#dashboard-and-command-line) maps seven sections to fifteen views and their CLI commands. Open a section with ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 in Qt. Move between its views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt. On small windows the tabs can collapse into a menu.
 
 | Question | Shared implementation | Verification |
 |---|---|---|

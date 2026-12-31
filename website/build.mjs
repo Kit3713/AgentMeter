@@ -22,7 +22,8 @@ for (const file of ['site.js','waves.svg','share.png','fonts/Inter-LICENSE.txt',
   ...[400,500,600,700].map(weight=>'fonts/inter-latin-'+weight+'-normal.woff2')
 ]) copyFileSync('static/'+file,'dist/'+file)
 for (const [file, name] of [
-  ['Packaging/AgentMeter.png','icon.png'],['Desktop/screenshots/windows-agents.png','agents.png'],
+  ['Packaging/AgentMeter.png','icon.png'],['docs/images/dashboard.png','agents.png'],
+  ['docs/images/compiler-writes.png','compiler-writes.png'],
   ...['storage','storage-chain','storage-fleet'].map(name=>['Desktop/screenshots/windows-'+name+'.png',name+'.png']),
   ['Phone/docs/iphone-fleet.png','fleet.png'],['Phone/docs/iphone-models.png','models.png'],
   ['Logos/LICENSE','logos-license.txt'],['LICENSE','license.txt'],
@@ -63,7 +64,8 @@ for (const page of pages) {
   }).replace(/(href|src)="\/(?!\/)/g,'$1="'+base+'/')
   const path = page.missing?'404.html':page.route.slice(1)+'index.html'
   mkdirSync('dist/'+path.split('/').slice(0,-1).join('/'), {recursive:true})
-  writeFileSync('dist/'+path,html)
+  const current=page.file==='measurements' ? html.replace('href="'+base+'/measurements/">How we measure','href="'+base+'/measurements/" aria-current="page">How we measure') : html
+  writeFileSync('dist/'+path,current)
 }
 writeFileSync('dist/style.css',read('static/style.css').replace(/url\(\/(?!\/)/g,'url('+base+'/'))
 writeFileSync('dist/sitemap.xml',sitemap())

@@ -1,11 +1,33 @@
 # Use AgentMeter in Claude Code and Codex
 
-The 0.9.2 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
+The 0.9.3 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
 
-## Install
+## Install from GitHub
+
+Install [AgentMeter](installation.md) first. Make sure `agentmeter --version --json` runs in the same environment as the agent. Choose the full plugin **or** the [MCP-only connection](#just-the-mcp-server) in each client. The full plugin includes a skill with instructions and the local MCP tools.
+
+### Claude Code from GitHub
+
+```sh
+claude plugin marketplace add Kit3713/AgentMeter#v0.9.3
+claude plugin install agentmeter@agentmeter-plugins
+claude mcp get plugin:agentmeter:agentmeter
+```
+
+### Codex from GitHub
+
+```sh
+codex plugin marketplace add Kit3713/AgentMeter --ref v0.9.3
+codex plugin add agentmeter@agentmeter-plugins
+codex mcp get agentmeter
+```
+
+These commands use the release tag to get a specific version. They add a user-configured marketplace. They do not imply that the plugin has been reviewed or listed in either client’s official catalog. Restart the session or reload plugins if an open session does not pick up the new tools.
+
+## Install from the download instead
 
 1. Install [AgentMeter 0.9.0 or later](https://github.com/Kit3713/AgentMeter/releases/latest). Run `agentmeter --version --json` in the same environment as your agent. If the command is missing, add the installed CLI directory to the agent’s PATH and restart the client. On Windows and Linux, keep all files in the extracted CLI bundle together.
-2. Extract **AgentMeter-0.9.2-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
+2. Extract **AgentMeter-0.9.3-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
 3. Choose your client below. Review the install prompt. Restart the session or reload plugins if necessary.
 
 ### Claude Code
@@ -28,6 +50,22 @@ codex mcp list
 
 Ask Codex to use `$agentmeter`. The server name is `agentmeter`. The plugin includes a local skill and an MCP server. Availability depends on the host’s plugin and workspace policy. See [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins).
 
+## Just the MCP server
+
+This option exposes the eight tools without the plugin’s skill. Use it only when that client does not already have the AgentMeter plugin or another server named `agentmeter`. The Claude Code example uses the current user’s settings.
+
+```sh
+# Claude Code
+claude mcp add --transport stdio --scope user agentmeter -- agentmeter mcp
+
+# Codex
+codex mcp add agentmeter -- agentmeter mcp
+```
+
+Check the registration with `claude mcp get agentmeter` or `codex mcp get agentmeter`. To undo this option, run `claude mcp remove --scope user agentmeter` or `codex mcp remove agentmeter`. The plugin removal instructions below apply only to a full plugin installation.
+
+[Claude Code MCP setup](https://code.claude.com/docs/en/mcp) · [Codex MCP setup](https://developers.openai.com/codex/mcp)
+
 ## Try it
 
 - “Check both Codex windows. Tell me which one might stop this build first, and compare recent pace with my usual week.”
@@ -47,6 +85,19 @@ Ask Codex to use `$agentmeter`. The server name is `agentmeter`. The plugin incl
 | `change_watchdog` | An explicit check-in, cancellation or acknowledgment for one local ID. |
 
 The agent tools omit local timer names and private session titles. The client can send the returned numbers, host aliases and version information to the model you're using. Check your client’s tool permissions before sharing results. The installed plugin does not authorize installs, billable work, remote actions or approval of waiting agents.
+
+## How far the tools can go
+
+With 0.9.3, `power` includes the basis for a live system reading. The AI share is an estimate. `resources` separates host writes from process activity and includes a child-process rate when known. For a detailed build chain or [request-level energy comparison](laboratory.md#compare-output-per-joule), use the CLI below with the user's permission to run local commands. These queries are separate from the eight MCP tools. Prefer summaries, and avoid sharing private process labels or other machine details with an agent unnecessarily.
+
+```sh
+agentmeter storage writers --since 7d --by chain --json
+agentmeter lab --since 24h --details --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --json
+agentmeter manage inspect studio lab --since 7d --details --source cached --json
+```
+
+Replace `studio` with the selected machine. Cached results require an existing authorized report. Verify source, age and coverage before acting. The agent's developer checks cannot install updates. A managed update requires the [separate review and grant](verified-updates.md#start-a-tool-update).
 
 ## Wait without polling the conversation
 

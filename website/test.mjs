@@ -287,7 +287,7 @@ test('people and crawlers get the same ten pages, text, share images and public 
   }
   assert.equal(guides.length,6)
   assert.deepEqual(new Set(urls),canonical)
-  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,10)
+  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,11)
   const robots=await (await get('/robots.txt')).text()
   assert.equal(robots,'User-agent: *\nAllow: /\nSitemap: '+publicRoot+'sitemap.xml\n')
   const image=Buffer.from(await (await get('/share.png')).arrayBuffer())
@@ -302,7 +302,9 @@ test('the research, examples, CLI and plugins are connected to download and setu
   assert.ok(home.includes('href="/guides/"'))
   assert.ok(home.includes('href="'+docs+'/docs/usage-research-0.9.md"'))
   assert.ok(library.includes('href="'+docs+'/docs/usage-research-0.9.md"'))
-  assert.ok(home.includes('href="'+docs+'/docs/agent-plugins.md"'))
+  assert.ok(home.includes('href="'+repo+'/blob/main/docs/agent-plugins.md"'))
+  assert.ok(home.includes('href="https://github.com/Kit3713/homebrew-tap"'))
+  assert.ok(home.includes('href="'+repo+'/tree/main/bucket"'))
   assert.ok(home.includes('href="'+docs+'/ACCESSIBILITY.md"'))
   for(const guide of guides) {
     const route='/guides/'+guide.slug+'/'
@@ -362,4 +364,23 @@ test('the AI privacy guide distinguishes saved access, observations and private 
   assert.ok(privacy.includes('id="ai-review"') && privacy.includes('15 minutes'))
   for(const command of ['update --all','update --history','update --tool codex --refresh'])
     assert.ok(help.includes('<code>agentmeter '+command+'</code>'))
+})
+
+test('measurement guide, release methods and package managers are discoverable',async()=>{
+  const home=await (await get('/')).text()
+  const guide=await (await get('/measurements/')).text()
+  for(const s of ['id="lab-coverage"','id="lab-minutes"','5.56 output tokens/J','10%','Windows','macOS','Linux','PSTR','314 GB','50 Wh','12 Wh'])assert.ok(guide.includes(s),s)
+  for(const file of ['measurement-audit','audit-quotas','audit-lab','audit-power','audit-storage','audit-fleet','audit-performance','audit-charts-qt','audit-charts-mac']){
+    assert.ok(guide.includes(docs+'/docs/'+file+'.md'),file)
+    assert.ok(readFileSync(new URL('../docs/'+file+'.md',import.meta.url),'utf8').length>20)
+  }
+  for(const s of ['brew install --cask kit3713/tap/agentmeter','brew install --formula kit3713/tap/agentmeter-cli','scoop install kit3713-agentmeter/kit3713-agentmeter','codex plugin marketplace add Kit3713/AgentMeter --ref v'+version,'claude plugin marketplace add Kit3713/AgentMeter#v'+version])assert.ok(home.includes(s),s)
+  for(const page of pages){
+    const html=await (await get(page.route)).text()
+    assert.ok(html.includes('href="/measurements/"'),page.route)
+    assert.ok(html.includes('href="https://github.com/Kit3713/homebrew-tap"'),page.route)
+  }
+  assert.equal((await get('/compiler-writes.png')).status,200)
+  const index=await (await get('/llms.txt')).text()
+  assert.ok(index.includes('/measurements/'))
 })

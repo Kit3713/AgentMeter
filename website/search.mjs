@@ -13,8 +13,10 @@ const publicURL = route => new URL(route.slice(1), publicSite).href
 const escapeText = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 
 export const pages = [
-  {route:'/', file:'home', title:'AgentMeter · AI task manager for Claude Code, Codex and local AI',
-    description:'Monitor Claude Code, Codex and local AI on Mac, Windows and Linux. Forecast plan limits, review app activity and trace disk writes and energy. Free desktop and CLI.'},
+  {route:'/', file:'home', title:'AgentMeter by Kit3713 · AI task manager for Claude Code and Codex',
+    description:'Track Claude Code, Codex, Antigravity and local LLMs on macOS, Windows and Linux. Monitor token use, quotas, CPU, memory and power. Trace disk writes to builds.'},
+  {route:'/measurements/',file:'measurements',name:'How we measure',title:'How AgentMeter measures AI power, disk writes and token use',
+    description:'Check how AgentMeter counts tokens, estimates AI energy and attributes disk writes on macOS, Windows and Linux. Explore a worked example with missing readings.'},
   {route:'/guides/', file:'guides', name:'Guides', title:'AI usage, privacy, storage and energy guides · AgentMeter',
     description:'Worked examples for monitoring Claude Code, Codex and local models. Check limits, app privacy, disk writes and energy. Set watchdogs and inspect a server.'},
   ...guides.map(g=>({route:guideURL(g), file:'guides/'+g.slug, name:g.short,
@@ -61,6 +63,19 @@ export function searchHead(page){
       description:page.description,codeRepository:repo,version,
       license:repo+'/blob/v'+version+'/LICENSE',isAccessibleForFree:true,programmingLanguage:['Swift','C++','C'],
       runtimePlatform:['macOS','Windows','Linux'],url:site,subjectOf:{'@type':'WebPage',url:release}}
+    graph[1].mainEntity.author={'@type':'Person',name:'Kit3713',url:'https://github.com/Kit3713'}
+    graph[1].mainEntity.isPartOf={'@id':webID}
+    graph.push({'@type':'SoftwareApplication','@id':site+'#app',name:'AgentMeter',url:site,
+      description:page.description,softwareVersion:version,applicationCategory:'DeveloperApplication',
+      operatingSystem:['macOS','Windows','Linux'],isAccessibleForFree:true,
+      downloadUrl:release,offers:{'@type':'Offer',price:'0',priceCurrency:'USD',url:release},
+      image:publicURL('/agents.png'),subjectOf:{'@id':publicURL('/measurements/')+'#page'},
+      author:{'@type':'Person',name:'Kit3713',url:'https://github.com/Kit3713'}})
+  } else if(page.file==='measurements') {
+    Object.assign(graph[1],{'@type':'TechArticle',headline:'How we measure AI activity',
+      author:{'@type':'Organization',name:'AgentMeter contributors',url:repo},
+      image:publicURL('/compiler-writes.png'),about:{'@id':site+'#app'},
+      citation:docs+'/docs/measurement-audit.md'})
   } else if (page.file==='guides') {
     graph[1].mainEntity={'@type':'ItemList', itemListElement:guides.map((g,i)=>({
       '@type':'ListItem',position:i+1,name:g.link,url:publicURL(guideURL(g))
@@ -104,6 +119,7 @@ export function textIndex(){
     '## Guides',
     '',
     ...guides.map(g=>'- ['+g.title+']('+publicURL(guideURL(g))+')'),
+    '- [How we measure AI activity]('+publicURL('/measurements/')+')',
     '- [Setup and troubleshooting]('+publicURL('/support/')+')',
     '- [Privacy and sharing]('+publicURL('/privacy/')+')',
     '',
@@ -111,8 +127,12 @@ export function textIndex(){
     '',
     '- [AgentMeter '+version+' downloads and checksums]('+release+')',
     '- [Command reference]('+docs+'/README.md#dashboard-and-command-line)',
-    '- [Claude Code and Codex plugin setup]('+docs+'/docs/agent-plugins.md)',
+    '- [Claude Code and Codex plugin setup]('+repo+'/blob/main/docs/agent-plugins.md)',
     '- [Measurement definitions]('+docs+'/METRICS.md)',
+    '- [Measurement methods, errors and limits]('+docs+'/docs/measurement-audit.md)',
+    '- [Homebrew tap for the Mac app and Linux CLI](https://github.com/Kit3713/homebrew-tap)',
+    '- [Scoop for the Windows CLI]('+repo+'/tree/main/bucket)',
+    '- [Agent monitoring tool comparison]('+docs+'/docs/competitive-research.md)',
     '- [Fleet permissions]('+docs+'/docs/fleet-coverage.md)',
     '- [Accessibility]('+docs+'/ACCESSIBILITY.md)',
     '- [Research and feature checks]('+docs+'/docs/usage-research-0.9.md)',

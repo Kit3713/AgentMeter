@@ -10,7 +10,7 @@
 
 The nine milestones below define the original scope through 0.7.0. The first unified release introduced the shared engine. The 0.8.0 work closes gaps in Fleet drill-down, dashboard comparisons and hardware validation. The [verification guide](docs/verification-0.8.md) maps each exit criterion to its evidence and limitations. [Fleet coverage](docs/fleet-coverage.md) is a continuing requirement for every local feature.
 
-The additional 0.8.0 work groups the dashboard into [seven sections](README.md#dashboard-and-command-line), separates [writes, retained space and endurance](docs/storage.md), follows launch chains through compilers, and restores [Claude quota readings](docs/quotas.md) across calendar years.
+The additional 0.8.0 work groups the dashboard into [seven sections](docs/desktop-guide.md#dashboard-and-command-line), separates [writes, retained space and endurance](docs/storage.md), follows launch chains through compilers, and restores [Claude quota readings](docs/quotas.md) across calendar years.
 
 AgentMeter should answer five questions on one computer or a private fleet. What is running? What resources is it using? What does it cost? What changed or went wrong? What can I safely do about it?
 

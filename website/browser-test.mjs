@@ -187,6 +187,30 @@ try {
         assert.ok(await page.locator('.guide-query').evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth)),p.route)
       }
     }
+    await page.goto(url+'/measurements/')
+    await page.evaluate(()=>document.fonts.ready)
+    assert.ok(await page.locator('#measure-title').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'measurement overflow at '+width)
+    if([390,1440].includes(width))await page.screenshot({path:'previews/methods-top-'+width+'.png'})
+    await page.locator('#lab-minutes').press('Home')
+    assert.equal(await page.textContent('#lab-system'),'Unknown')
+    assert.equal(await page.textContent('#lab-ai'),'Unknown')
+    await page.locator('#lab-minutes').press('End')
+    assert.equal(await page.textContent('#lab-system'),'75 Wh')
+    assert.equal(await page.textContent('#lab-ai'),'18 Wh')
+    for(let i=0;i<4;i++)await page.locator('#lab-minutes').press('ArrowLeft')
+    assert.equal(await page.textContent('#lab-system'),'50 Wh')
+    assert.equal(await page.textContent('#lab-ai'),'12 Wh')
+    assert.equal(await page.getAttribute('#lab-stop','d'),'M304 10V119')
+    if([390,1440].includes(width)){
+      await page.screenshot({path:'previews/measurement-'+width+'.png'})
+      await page.locator('.energy-lab').screenshot({path:'previews/lab-'+width+'.png'})
+    }
+    await page.goto(url+'/#packages')
+    await page.locator('#packages details:last-child summary').press('Enter')
+    assert.ok(await page.locator('#codex-plugin').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'package overflow at '+width)
+    if([390,1440].includes(width))await page.locator('#packages').screenshot({path:'previews/pkgs-'+width+'.png'})
     console.log('Passed browser checks at '+width+'px')
   }
   assert.deepEqual(errors,[])

@@ -217,3 +217,45 @@ if(one('.schedules')){
     return i
   })
 }
+
+if (one('#lab-minutes')) {
+  const control = one('#lab-minutes')
+  function drawEnergy() {
+    const minutes = control.valueAsNumber
+    const end = 52 + 378 * minutes / 60
+    const quantity = watts => minutes ? (watts * minutes / 60) + ' Wh' : 'Unknown'
+    for (const id of ['#lab-observed','#lab-share']) one(id).setAttribute('width',end - 52)
+    one('#lab-host-line').setAttribute('d','M52 19H'+end)
+    one('#lab-link-line').setAttribute('d','M52 95H'+end)
+    one('#lab-stop').setAttribute('d','M'+end+' 10V119')
+    one('#lab-system').textContent = quantity(75)
+    one('#lab-ai').textContent = quantity(18)
+    one('#lab-time').textContent = minutes + ' of 60'
+    control.setAttribute('aria-valuetext',minutes+' of 60 minutes observed')
+    one('#lab-formula').textContent = minutes ? '75 W × '+minutes+'/60 h = '+quantity(75) : 'No usable samples'
+    one('#lab-coverage').textContent = minutes === 0 ? 'The whole hour is missing. This does not establish zero energy use.' :
+      (minutes === 60 ? 'The whole hour is covered.' : (60-minutes)+' minutes are missing.')+
+      ' The AI estimate is part of the system total.'
+  }
+  control.addEventListener('input',drawEnergy)
+  drawEnergy()
+}
+for (const button of many('[data-copy-code]')) {
+  const snippet = one('#'+button.dataset.copyCode)
+  if (!snippet || !navigator.clipboard?.writeText) continue
+  button.hidden = false
+  button.addEventListener('click',async()=>{
+    try {
+      await navigator.clipboard.writeText(snippet.textContent)
+      button.textContent='Copied'
+    } catch {
+      const range=document.createRange()
+      range.selectNodeContents(snippet)
+      const selection=window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      button.textContent='Selected'
+    }
+    window.setTimeout(()=>{button.textContent='Copy'},2300)
+  })
+}

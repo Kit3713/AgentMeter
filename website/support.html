@@ -89,6 +89,8 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <h2 id="power">Read power and energy</h2>
 <p>In <strong>Performance</strong>, check the source and observed time. A 60 W computer running for 20 measured minutes uses 20 Wh. Gaps can hide additional energy. The system figure can come from battery discharge or a model. AI shares are estimates of work on this computer, including linked children. A cloud provider’s servers are outside that scope.</p>
 <p>Use <strong>Local AI</strong> for the runtime share and <strong>Usage → Costs</strong> for monthly energy and electricity goals. Hardware and service readings can overlap the system total. See the <a href="/guides/power/">power guide</a> and <a href="{{docs}}/docs/power.md">estimation methods</a>.</p>
+<h3>Why is the AI power estimate lower than expected?</h3>
+<p><a href="/measurements/">Check the source and scope</a>. The machine can be at full CPU while some compilers have no verified link to an agent. Short-lived tools can run between polls. The remaining power includes unassigned work, idle consumption and hardware outside the visible processes. A missing link does not prove that a job was unrelated to AI.</p>
 <h3 id="power-gaps">Why is a computer missing from the power total?</h3>
 <p>Choose that computer and open <strong>Performance</strong>. Power needs two readings taken close together. After startup, sleep or a clock change, leave the collector running for another reading. A gap adds no watt-hours to the history. The computer could still have used energy during that time.</p>
 <p>On the computer that manages Fleet, run <code>agentmeter power --fleet --json</code>. Check <code>reporting</code>, then look for <code>fresh</code> and <code>ageSeconds</code> on each machine. If a reading is unavailable, check <code>reason</code>. If it stays stale, check the connection and the collector on that machine.</p>
@@ -128,18 +130,28 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <h2 id="ai-checks">Review what an AI app did</h2>
 <p>Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
 <p>If the <a href="/guides/ai-privacy/">AI privacy report</a> has only shared activity, check the selected computer’s version and the owner’s grant. A private check requires both <code>insights</code> and <code>ai-privacy</code>. Earlier permissions stay unchanged. An older reporter, a different service account or an unsupported app can limit coverage.</p>
+<h2 id="package-managers">Install through a package manager</h2>
+<p>The <a href="/#packages">Homebrew and Scoop commands</a> use the project’s own package definitions. The Mac cask installs an Apple silicon desktop app with a CLI. The Linux formula installs just the x86-64 CLI. The Windows Scoop command is <code>kit3713-agentmeter</code>.</p>
+<p>Check <code>type -a agentmeter</code> on macOS or Linux. If you already have a working release, keep that installation or review <a href="https://github.com/Kit3713/homebrew-tap">the migration instructions</a> first. Installing a second copy can leave two command paths pointing at different apps. Manage a Homebrew copy with <code>brew upgrade --cask kit3713/tap/agentmeter</code> on Mac or <code>brew upgrade --formula kit3713/tap/agentmeter-cli</code> on Linux.</p>
+<p>On Windows see <a href="{{repo}}/tree/main/bucket">Scoop setup and removal</a>. The WinGet catalog is maintained separately. Use the <a href="{{file:win}}">project’s own Setup file</a> for a desktop install.</p>
+
 <h2 id="updates">Check versions and update AgentMeter</h2>
-<p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Update Center</strong>. Expand a tool for its publisher guide or retry its release check. Check driver evidence and recent readings under <strong>System &amp; drivers</strong>. Missing metadata can mean a tool is installed in another location.</p>
+<p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Update Center</strong>. Select the row for the installed channel and version. <strong>Check all</strong> requests 22 public sources after review. <strong>Update…</strong> can start a verified updater. <strong>Get installer…</strong> opens the publisher’s site for a manual update. Check driver evidence and recent readings under <strong>System &amp; drivers</strong>. Missing metadata can mean a tool is installed in another location.</p>
 <ul>
   <li><code>agentmeter doctor</code> reads local evidence. Add <code>--refresh</code> to check public release catalogs from this computer. A selected machine needs insights access for a detailed inventory.</li>
   <li><code>agentmeter update --all</code> lists the saved checks. Use <code>agentmeter update --tool codex --refresh</code> to contact just one publisher. A tool can be set aside for 24 hours for this version and installation.</li>
   <li><code>agentmeter update --history</code> lists saved local packages. Review a download before resuming or removing it.</li>
   <li><code>agentmeter update</code> reads a saved release check less than 24 hours old. Use <code>agentmeter update --refresh</code> to check GitHub for AgentMeter alone. Review the version, file and SHA-256 before downloading. You finish the installation on the computer that owns it.</li>
 </ul>
+<p>A start receipt confirms that AgentMeter requested a launch. It cannot confirm a version change. Wait for the updater, then use <strong>Recheck inventory</strong>. Repeated starts within two minutes can be blocked. Grok release channels can differ. Check Antigravity CLI, the app and the IDE separately. Some CLI launchers identify the tool without exposing a version. A managed push needs an administrator role and separate permissions.</p>
 <p>See <a href="{{docs}}/docs/developer-system.md">what each platform can check</a> and <a href="{{docs}}/docs/verified-updates.md">how to finish an update</a>.</p>
 
 <h2 id="plugins">Connect Claude Code or Codex</h2>
-<p>Run <code>agentmeter --version --json</code> in the environment your agent uses. If it cannot find the command, add the CLI directory to its PATH and restart the client. Extract <code>AgentMeter-{{v}}-Agent-Plugins.zip</code> from the <a href="{{release}}">v{{v}} release</a>, keep the folder and follow the <a href="{{docs}}/docs/agent-plugins.md">instructions for your client</a>.</p>
+<p>Use the <a href="/#packages">GitHub installation commands</a> for the skill and all eight local tools. To add only the MCP server, choose the command for your client below. Avoid duplicating an existing plugin connection.</p>
+<pre class="guide-query"><code>claude mcp add --transport stdio --scope user agentmeter -- agentmeter mcp</code></pre>
+<pre class="guide-query"><code>codex mcp add agentmeter -- agentmeter mcp</code></pre>
+<p>With the Scoop CLI, substitute <code>kit3713-agentmeter mcp</code> after the double dash. See <a href="{{repo}}/blob/main/docs/agent-plugins.md">the current installation and removal instructions</a>.</p>
+<p>Run <code>agentmeter --version --json</code> in the environment your agent uses. If it cannot find the command, add the CLI directory to its PATH and restart the client. Extract <code>AgentMeter-{{v}}-Agent-Plugins.zip</code> from the <a href="{{release}}">v{{v}} release</a>, keep the folder and follow the <a href="{{repo}}/blob/main/docs/agent-plugins.md">instructions for your client</a>.</p>
 <p>The optional plugin runs <code>agentmeter mcp</code> locally. It can read reports and create or change local watchdogs. Your client may send results to a model. Review <a href="/privacy/#plugins">what the plugin can share</a> before enabling it.</p>
 
 <h2 id="accessibility">Adjust the display</h2>
