@@ -1,6 +1,6 @@
 # AgentMeter website
 
-The public product site is a static bundle. It includes an interactive demo with synthetic data, desktop, CLI and agent plugin downloads, [six guides](guides.html), [How we measure](measurements.html), [support](support.html) and [privacy](privacy.html). It needs no database, application service, API keys or analytics. Build from the repository root so the builder can use the shared app artwork, screenshots and licenses.
+The public product site is a static bundle. It includes an interactive demo with synthetic data, desktop, CLI and agent plugin downloads, [six guides](guides.html), [How we measure](measurements.html), [security](security.html), [support](support.html) and [privacy](privacy.html). It needs no database, application service, API keys or analytics. Build from the repository root so the builder can use the shared app artwork, screenshots and licenses.
 
 **Only publish the website.** Keep the fleet aggregator, mobile feed and SSH access private. Do not mount your home directory, user logs or the repository in the web container. Use a dedicated hostname with the site at its root.
 
@@ -15,6 +15,8 @@ The public product site is a static bundle. It includes an interactive demo with
 The dedicated [measurement page](measurements.html) describes the evidence behind the dashboard. The coverage control replays one illustrative hour with fixed system and AI watts. It leaves the missing span blank and withholds energy at zero minutes. Test the keyboard at 0, 40 and 60 minutes. Use the [versioned definitions](../docs/measurement-audit.md) when changing examples. Installation commands must reference a published release and verified package definitions.
 
 ## Search, sharing and examples
+
+The [security page](security.html) compares two fixed outcomes from [the offline replay](../Tests/ObserverScenarios.swift). The checkbox works without JavaScript. Keep the invented readings, platform limits and test links consistent with [the monitoring guide](../docs/behavior-monitoring.md). The demo cannot observe the visitor’s computer.
 
 The pages include the complete articles before JavaScript runs. The plan guide replays three saved outcomes from [the Tuesday fixture](../Tests/Portable/QuotaPatternTests.swift). The home page uses simulated machines. No graph starts a download, contacts a provider or asks a visitor for an account.
 

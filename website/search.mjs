@@ -17,6 +17,8 @@ export const pages = [
     description:'Track Claude Code, Codex, Antigravity and local LLMs on macOS, Windows and Linux. Monitor token use, quotas, CPU, memory and power. Trace disk writes to builds.'},
   {route:'/measurements/',file:'measurements',name:'How we measure',title:'How AgentMeter measures AI power, disk writes and token use',
     description:'Check how AgentMeter counts tokens, estimates AI energy and attributes disk writes on macOS, Windows and Linux. Explore a worked example with missing readings.'},
+  {route:'/security/',file:'security',name:'Security',title:'AI agent security and monitoring coverage · AgentMeter',
+    description:'Check process, connection and configuration snapshots for AI tools. Try a synthetic security replay and see what still needs live testing on Mac, Windows and Linux.'},
   {route:'/guides/', file:'guides', name:'Guides', title:'AI usage, privacy, storage and energy guides · AgentMeter',
     description:'Worked examples for monitoring Claude Code, Codex and local models. Check limits, app privacy, disk writes and energy. Set watchdogs and inspect a server.'},
   ...guides.map(g=>({route:guideURL(g), file:'guides/'+g.slug, name:g.short,
@@ -76,6 +78,10 @@ export function searchHead(page){
       author:{'@type':'Organization',name:'AgentMeter contributors',url:repo},
       image:publicURL('/compiler-writes.png'),about:{'@id':site+'#app'},
       citation:docs+'/docs/measurement-audit.md'})
+  } else if(page.file==='security') {
+    Object.assign(graph[1],{'@type':'TechArticle',headline:'What can a snapshot miss?',
+      author:{'@type':'Organization',name:'AgentMeter contributors',url:repo},
+      about:{'@id':site+'#app'},citation:[docs+'/docs/behavior-monitoring.md',docs+'/Tests/ObserverScenarios.swift']})
   } else if (page.file==='guides') {
     graph[1].mainEntity={'@type':'ItemList', itemListElement:guides.map((g,i)=>({
       '@type':'ListItem',position:i+1,name:g.link,url:publicURL(guideURL(g))
@@ -86,7 +92,7 @@ export function searchHead(page){
   }))})
   const data=JSON.stringify({'@context':'https://schema.org','@graph':graph}).replaceAll('<','\\u003c')
   const imageAlt='AgentMeter showing an example of AI agent activity on one computer'
-  const og={'site_name':'AgentMeter',url,title:page.title,description:page.description,type:page.guide?'article':'website',
+  const og={'site_name':'AgentMeter',url,title:page.title,description:page.description,type:graph[1]['@type']==='TechArticle'?'article':'website',
     image:social,'image:width':'1200','image:height':'630','image:alt':imageAlt}
   const twitter={card:'summary_large_image',title:page.title,description:page.description,image:social,'image:alt':imageAlt}
   return [
@@ -120,6 +126,7 @@ export function textIndex(){
     '',
     ...guides.map(g=>'- ['+g.title+']('+publicURL(guideURL(g))+')'),
     '- [How we measure AI activity]('+publicURL('/measurements/')+')',
+    '- [AI agent security, snapshot coverage and offline tests]('+publicURL('/security/')+')',
     '- [Setup and troubleshooting]('+publicURL('/support/')+')',
     '- [Privacy and sharing]('+publicURL('/privacy/')+')',
     '',
@@ -139,6 +146,7 @@ export function textIndex(){
     '- [Accessibility]('+docs+'/ACCESSIBILITY.md)',
     '- [Research and feature checks]('+docs+'/docs/usage-research-0.9.md)',
     '- [AI activity and privacy evidence]('+docs+'/docs/ai-privacy-research.md)',
+    '- [Monitoring limits and synthetic behavior rules]('+docs+'/docs/behavior-monitoring.md)',
     '- [Update Center and verified downloads]('+docs+'/docs/verified-updates.md)',
     '- [Power readings and gaps]('+docs+'/docs/power.md#when-watts-are-missing)',
     '- [Release verification]('+repo+'/blob/main/docs/verification-'+version+'.md)',

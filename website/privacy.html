@@ -1,5 +1,5 @@
 <section class="wrap prose">
-<div class="kicker">Privacy · Updated December 31, 2026</div>
+<div class="kicker">Privacy · Updated January 1, 2027</div>
 <h1>Where your data goes</h1>
 <p>AgentMeter can monitor this computer without an AgentMeter account. The desktop app and command line keep a local history. What leaves the computer depends on the connections, checks, exports and agent tools you use.</p>
 <nav class="guide-links guide-nav" aria-label="Privacy topics">
@@ -29,10 +29,11 @@
 <p>Opening <a href="/guides/ai-privacy/">Privacy &amp; permissions</a> in Diagnostics requests a separate review. The reporting computer interprets supported app preferences and package metadata locally. It can show counts from the last 24 hours of indexed responses and a one-time TCP check for up to 128 eligible AI processes. It does not contact the apps’ servers or collect packet contents.</p>
 <p>The review reports fixed setting choices, child tool categories, reporting coverage and connection categories. It omits prompts, commands, private tool names, account details, addresses and personal paths. The CLI’s JSON output is more detailed than the dashboard’s redacted summary. The agent plugins do not expose the private review.</p>
 <p>A detailed Fleet check requires both <code>insights</code> and <code>ai-privacy</code> permission. Existing grants do not gain that access automatically. A detailed receipt remains eligible for at most 15 minutes and never beyond grant expiry. Expiry stops access. Cached records can remain on disk until housekeeping runs.</p>
+<p><a href="/security/">Monitoring coverage</a> explains the age, source and limits of those snapshots. The reporter can share a category describing its process sample, such as a partial headless sample. This adds no live security hooks, incident recording or incident uploads. The website’s <a href="/security/#replay">offline demonstration</a> uses invented events and reads nothing from your computer’s activity.</p>
 
 <h2 id="checks">When a check goes online</h2>
 <p><strong>Provider limits.</strong> Account checks you enable can use the provider’s signed-in CLI, which may contact its service. The check requests usage information without sending a chat prompt. Reading saved <a href="/guides/plan-limits/">plan limits and forecasts</a> needs no new provider request.</p>
-<p><strong>Software versions.</strong> Update Center reads local metadata. An explicit catalog refresh, including <code>agentmeter doctor --refresh</code>, contacts GitHub, npm, PyPI and LM Studio from the viewing computer. Publishers can see the connection’s IP address and the requested resource. AgentMeter sends no list of installed versions or Fleet report with these requests.</p>
+<p><strong>Software versions.</strong> Update Center reads local metadata. An explicit catalog refresh, including <code>agentmeter doctor --refresh</code>, contacts <a href="{{docs}}/src/Engine/ReleaseHTTP.swift">public release sources</a> such as GitHub, npm, PyPI, Homebrew and publisher sites from the viewing computer. Publishers can see the connection’s IP address and the requested resource. AgentMeter sends no list of installed versions or Fleet report with these requests.</p>
 <p><strong>AgentMeter updates.</strong> <code>agentmeter update</code> reads a recent saved check. <code>--refresh</code> checks GitHub for AgentMeter alone. An approved download checks the release again and retrieves the matching package. You complete installation separately. Local download history stores up to ten receipts per installation. An approved resume contacts GitHub to check the release again. See <a href="{{docs}}/docs/verified-updates.md">update verification</a>.</p>
 
 <h2 id="plugins">What an AI client can receive</h2>

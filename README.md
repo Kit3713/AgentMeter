@@ -7,9 +7,11 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 [![Open good first issues](https://img.shields.io/github/issues/Kit3713/AgentMeter/good%20first%20issue?label=good%20first%20issues&color=59e5c2)](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
 
+**Before a heavy build** · Check your remaining allowance with `agentmeter -q`, or [let Claude Code or Codex check it over MCP](#before-the-next-build).
+
 [![The AgentMeter desktop showing a busy Codex session, Claude Code usage, plan limits, token traffic and CPU activity with demonstration data](docs/images/dashboard.png)](https://kit3713.github.io/AgentMeter/)
 
-**[Download for macOS, Windows or Linux](docs/installation.md)** · [Wiki](https://github.com/Kit3713/AgentMeter/wiki) · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Full audit](docs/measurement-audit.md)
+**[Download for macOS, Windows or Linux](docs/installation.md)** · [Wiki](https://github.com/Kit3713/AgentMeter/wiki) · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Security and privacy](https://kit3713.github.io/AgentMeter/security/) · [Full audit](docs/measurement-audit.md)
 
 ## Install the app and CLI
 
@@ -56,9 +58,13 @@ Open AgentMeter, choose your usage sources and put the [CLI on your PATH](docs/i
 agentmeter -q
 ```
 
-Give your coding assistant this instruction.
+[![Five-second example of agentmeter -q with synthetic data. The Codex account has 50 percent of its five-hour allowance and 90 percent of its weekly allowance left.](docs/images/agentmeter-quick.gif)](docs/agent-plugins.md)
 
-> Before a heavy build, run `agentmeter -q`. Tell me if a plan looks tight. Treat `?` as unknown and flag stale readings. Use `agentmeter brief` to check CPU, memory and the busiest writers.
+**What would that mean for a build?** The [MCP server](docs/agent-plugins.md) exposes a `plans` tool. In this synthetic example, half the five-hour allowance remains. At the recent pace it could run out **1 hour 25 minutes before reset**. The client chooses how to respond. AgentMeter does not stop the build.
+
+Try asking your assistant:
+
+> Before a heavy build, check my plan with AgentMeter. If it might run out before reset, ask me before starting. Flag stale readings and treat `?` as unknown.
 
 Use the [Claude Code or Codex plugin](docs/agent-plugins.md) for plan forecasts, Fleet reports and watchdogs. For just the local MCP server, **choose one command for your client**. Skip it if the full plugin is already installed.
 

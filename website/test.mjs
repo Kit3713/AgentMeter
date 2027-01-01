@@ -227,7 +227,7 @@ test('mobile links separate signed downloads from public beta invitations', asyn
   assert.throws(()=>betaLinks('','https://play.google.com/console'))
 })
 
-test('people and crawlers get the same ten pages, text, share images and public paths',async()=>{
+test('people and crawlers get the same pages, text, share images and public paths',async()=>{
   const publicRoot=process.env.SITE_URL || 'https://kit3713.github.io/AgentMeter/'
   const xml=await get('/sitemap.xml')
   assert.equal(xml.status,200)
@@ -288,7 +288,7 @@ test('people and crawlers get the same ten pages, text, share images and public 
   }
   assert.equal(guides.length,6)
   assert.deepEqual(new Set(urls),canonical)
-  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,11)
+  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,12)
   const robots=await (await get('/robots.txt')).text()
   assert.equal(robots,'User-agent: *\nAllow: /\nSitemap: '+publicRoot+'sitemap.xml\n')
   const image=Buffer.from(await (await get('/share.png')).arrayBuffer())
@@ -365,6 +365,26 @@ test('the AI privacy guide distinguishes saved access, observations and private 
   assert.ok(privacy.includes('id="ai-review"') && privacy.includes('15 minutes'))
   for(const command of ['update --all','update --history','update --tool codex --refresh'])
     assert.ok(help.includes('<code>agentmeter '+command+'</code>'))
+})
+
+test('security distinguishes snapshots from offline rules and links to each platform test',async()=>{
+  const [security,home,help,privacy,index]=await Promise.all(
+    ['/security/','/','/support/','/privacy/','/llms.txt'].map(async path=>(await get(path)).text()))
+  assert.ok(home.includes('href="/security/"') && privacy.includes('href="/security/#replay"'))
+  assert.ok(help.includes('href="/security/#coverage"') && index.includes('/security/'))
+  assert.ok(security.includes('Simulated Linux server'))
+  for(const title of ['Process tree','TCP connections','Saved configuration','OS events','Agent hooks','Destination flows'])
+    assert.ok(security.includes('<dt>'+title+'</dt>'))
+  for(const text of ['no live security detection','Synthetic replay','Insufficient evidence','id="replay-gap"',
+      'agentmeter doctor --machine studio --privacy --inspect --json','ai-privacy','insights','15 minutes',
+      'remain unmeasured',docs+'/docs/behavior-monitoring.md',docs+'/Tests/ObserverScenarios.swift',
+      repo+'/security/advisories/new',repo+'/projects'])assert.ok(security.includes(text),text)
+  assert.equal((security.match(/\/actions\/runs\/\d+\/job\/\d+/g)||[]).length,3)
+  assert.ok(security.includes('https://github.com/users/Kit3713/projects/1'))
+  assert.ok(help.includes('https://github.com/users/Kit3713/projects/2'))
+  for(const number of [24,25,26,27])assert.ok(help.includes('href="'+repo+'/issues/'+number+'"'))
+  assert.match(security,/property="og:type" content="article"/)
+  assert.match(security,/"@type":"TechArticle"/)
 })
 
 test('every page requests the styles and scripts from this build',async()=>{

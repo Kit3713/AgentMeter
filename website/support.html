@@ -130,6 +130,7 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 
 <h2 id="ai-checks">Review what an AI app did</h2>
 <p>Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
+<p>Expand <a href="/security/#coverage">Monitoring coverage</a> to see the source and age of each snapshot. A connection can close before the next check. A blank or old reading leaves a gap. The <a href="/security/#replay">offline demo</a> shows how a missing interval can change the interpretation.</p>
 <p>If the <a href="/guides/ai-privacy/">AI privacy report</a> has only shared activity, check the selected computer’s version and the owner’s grant. A private check requires both <code>insights</code> and <code>ai-privacy</code>. Earlier permissions stay unchanged. An older reporter, a different service account or an unsupported app can limit coverage.</p>
 <h2 id="package-managers">Install through a package manager</h2>
 <p>The <a href="/#packages">one-line commands</a> install the desktop app and CLI together. On macOS and Linux use Homebrew. On Windows x64 use Scoop or download <a href="{{file:win}}">Windows Setup</a>. The server packages remain available separately.</p>
@@ -138,14 +139,15 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <p>On Windows, open <strong>Scoop Apps → AgentMeter</strong> from Start, or run <code>agentmeter --version --json</code> in PowerShell. See <a href="{{repo}}/tree/main/bucket">Scoop setup and removal</a> and the <a href="{{repo}}/wiki/Installation">installation guide</a>.</p>
 
 <h2 id="updates">Check versions and update AgentMeter</h2>
-<p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Update Center</strong>. Select the row for the installed channel and version. <strong>Check all</strong> requests 22 public sources after review. <strong>Update…</strong> can start a verified updater. <strong>Get installer…</strong> opens the publisher’s site for a manual update. Check driver evidence and recent readings under <strong>System &amp; drivers</strong>. Missing metadata can mean a tool is installed in another location.</p>
+<p>Choose your computer and open <strong>Diagnostics → Update Center</strong>. Select the row for the installed channel and version. <strong>Check all</strong> requests public release information after review. <strong>Update…</strong> opens a review for a supported updater. <strong>Get installer…</strong> and <strong>Publisher guide</strong> open in the viewing computer’s browser. Finish installation on the computer that runs the app.</p>
 <ul>
   <li><code>agentmeter doctor</code> reads local evidence. Add <code>--refresh</code> to check public release catalogs from this computer. A selected machine needs insights access for a detailed inventory.</li>
   <li><code>agentmeter update --all</code> lists the saved checks. Use <code>agentmeter update --tool codex --refresh</code> to contact just one publisher. A tool can be set aside for 24 hours for this version and installation.</li>
   <li><code>agentmeter update --history</code> lists saved local packages. Review a download before resuming or removing it.</li>
   <li><code>agentmeter update</code> reads a saved release check less than 24 hours old. Use <code>agentmeter update --refresh</code> to check GitHub for AgentMeter alone. Review the version, file and SHA-256 before downloading. You finish the installation on the computer that owns it.</li>
 </ul>
-<p>A start receipt confirms that AgentMeter requested a launch. It cannot confirm a version change. Wait for the updater, then use <strong>Recheck inventory</strong>. Repeated starts within two minutes can be blocked. Grok release channels can differ. Check Antigravity CLI, the app and the IDE separately. Some CLI launchers identify the tool without exposing a version. A managed push needs an administrator role and separate permissions.</p>
+<p>A start receipt confirms that AgentMeter requested a launch. Wait for the updater, then recheck the installed version. If a start is blocked, read the reason and any retry time before trying again. A managed push needs an administrator role and separate permissions.</p>
+<p>Grok CLI versions are compared within the installed channel. Check Antigravity CLI, the app and the IDE separately. The CLI check uses the selected machine’s operating system and processor. A launcher can identify the tool without exposing a version. Check driver evidence under <strong>System &amp; drivers</strong>.</p>
 <p>See <a href="{{docs}}/docs/developer-system.md">what each platform can check</a> and <a href="{{docs}}/docs/verified-updates.md">how to finish an update</a>.</p>
 
 <h2 id="plugins">Connect Claude Code or Codex</h2>
@@ -168,6 +170,14 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
   <li><strong>iPhone and iPad</strong> · Install Apple’s <a href="https://apps.apple.com/app/testflight/id899247664">TestFlight</a>, then open the <a href="/#ios">AgentMeter invitation</a> on that device. TestFlight shows available builds and enrollment status.</li>
 </ul>
 <p>For real activity, follow the <a href="{{phoneSource}}">private feed setup</a>. Keep the URL and screenshots private.</p>
+<h3 id="mobile-tests">Help test the mobile apps</h3>
+<p>Choose a task from the <a href="https://github.com/users/Kit3713/projects/2">Mobile Beta board</a> or start with the sample fleet. These GitHub issues are public. Share your device type, app version and what you expected. Omit account names, private feed addresses and real activity.</p>
+<ul>
+  <li><a href="{{repo}}/issues/24">Google Play closed test group</a> · Joining the group and opting in on Play are separate steps.</li>
+  <li><a href="{{repo}}/issues/25">Android Beta 4</a> · Install the standalone APK and open the sample fleet.</li>
+  <li><a href="{{repo}}/issues/26">iPhone and iPad</a> · Check build availability in TestFlight.</li>
+  <li><a href="{{repo}}/issues/27">Widgets and offline recovery</a> · Check what happens when the connection returns.</li>
+</ul>
 
 <h2 id="missing">Missing readings?</h2>
 <details open><summary>My agent is running but shows no usage</summary>

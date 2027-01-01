@@ -1,0 +1,116 @@
+<article class="wrap measure security" aria-labelledby="security-title">
+  <header class="measure-intro">
+    <div>
+      <p class="kicker">{{icon:lock}} AI agent security · AgentMeter v{{v}}</p>
+      <h1 id="security-title">What can a <em>snapshot miss?</em></h1>
+      <p>An assistant starts a helper. The helper connects to a server and quits. If both events happen between checks, the next snapshot can miss the whole exchange.</p>
+      <p><strong>Monitoring coverage</strong> shows where those gaps can occur. AgentMeter provides no live security detection, behavior alerts or blocking. Keep your operating system’s protections enabled.</p>
+      <div class="actions">
+        <a class="button primary" href="#coverage">Find the coverage report {{icon:arrow}}</a>
+        <a class="text-link" href="#replay">Try the offline demo {{icon:arrow}}</a>
+      </div>
+    </div>
+    <figure class="energy-lab sample-coverage">
+      <div class="lab-head"><strong>Monitoring coverage</strong><span>Simulated Linux server</span></div>
+      <dl>
+        <div><dt>Process tree</dt><dd>Snapshot · 12 s old</dd></div>
+        <div><dt>TCP connections</dt><dd>Partial snapshot · 3 s old</dd></div>
+        <div><dt>Saved configuration</dt><dd>Snapshot · 3 s old</dd></div>
+        <div><dt>OS events</dt><dd>Unavailable</dd></div>
+        <div><dt>Agent hooks</dt><dd>Off</dd></div>
+        <div><dt>Destination flows</dt><dd>Unavailable</dd></div>
+      </dl>
+      <figcaption>The process sample is nine seconds older than the TCP check. That check covered only some processes.</figcaption>
+    </figure>
+  </header>
+
+  <nav class="measure-nav" aria-label="Security topics">
+    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#roadmap">What’s next</a><a href="#report">Report an issue</a>
+  </nav>
+  <section id="coverage" class="measure-full measure-rule">
+    <p class="kicker">{{icon:pulse}} Available today</p>
+    <h2>Check the computer that ran the task</h2>
+    <p>Choose the computer in AgentMeter, then open <strong>Diagnostics → Overview → Privacy &amp; permissions → Monitoring coverage</strong>. Recheck while the task runs. Compare the age of each reading with the time of the activity you want to investigate.</p>
+  </section>
+  <div class="measure-band">
+    <section><h3>Process tree</h3><p>Can you see the helper? Look for its parent in <strong>Activity → Execution tree</strong>. A partial sample can leave a child unassigned.</p></section>
+    <section><h3>TCP connections</h3><p>Was a connection open at the check? A connection can stay on your own network. The snapshot cannot establish an upload or reveal its contents.</p></section>
+    <section><h3>Saved configuration</h3><p>What rules did the app save? Check the active account, project and OS permissions. They can change which rules apply.</p></section>
+  </div>
+  <section id="fleet" class="measure-full measure-rule">
+    <h2>Read a local or headless report</h2>
+    <p>Use the first command on this computer. For the second, replace <code>studio</code> with your <a href="/guides/fleet/">enrolled Fleet alias</a>. A fresh private inspection needs both <code>insights</code> and <code>ai-privacy</code> on that computer.</p>
+    <pre class="guide-query"><code>agentmeter doctor --privacy
+agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
+    <p>Look for <code>observerCoverage</code> in JSON. A headless collector can supply a saved process sample. Cached evidence keeps its original timestamp. Older reporters and missing permissions can leave readings unknown. Your laptop cannot fill in a server’s gaps.</p>
+    <details><summary>Who can see a review, and for how long?</summary>
+      <p>A detailed Fleet report stays accessible for up to 15 minutes, subject to grant expiry and revocation. Cached records can remain on disk until cleanup. The review omits prompts, private paths, connection addresses and packet contents. AgentMeter installs no monitoring hooks and sends no incident telemetry.</p>
+      <a href="/privacy/#ai-review">Read the privacy and retention details</a>
+    </details>
+  </section>
+
+  <section id="replay" class="measure-block measure-build">
+    <div class="measure-notes">
+      <p class="kicker">{{icon:clock}} Offline demo · Invented events</p>
+      <h2>How much does a missing second matter?</h2>
+      <p>One program checks a device identifier, security hardware and security software. Each check can be routine. The experimental rule looks for all three categories in one verified process tree within 60 seconds.</p>
+      <p>Toggle the gap to compare two test outcomes. This page never scans your device. Neither outcome establishes intent or whether any data left the computer.</p>
+      <a href="{{docs}}/Tests/ObserverScenarios.swift" class="text-link">Read the synthetic scenarios {{icon:external}}</a>
+    </div>
+    <div class="energy-lab security-replay" role="group" aria-labelledby="replay-name">
+      <div class="lab-head"><h3 id="replay-name">Umber Finch</h3><span>Synthetic replay</span></div>
+      <input type="checkbox" id="replay-gap" aria-controls="replay-events replay-result">
+      <label for="replay-gap">Insert a gap before the last check</label>
+      <ol id="replay-events">
+        <li><span>0 s</span>Device identifier query</li>
+        <li><span>1 s</span>Security hardware query</li>
+        <li class="replay-missing"><span>2 s</span>Incomplete coverage</li>
+        <li><span class="replay-full">2 s</span><span class="replay-missing">3 s</span>Security software query</li>
+      </ol>
+      <div id="replay-result" role="status" aria-atomic="true">
+        <p class="replay-full"><strong>High priority in the test</strong>The three distinct checks form a device survey. Repeating just one check would never qualify.</p>
+        <p class="replay-missing"><strong>Insufficient evidence</strong>The gap breaks the sequence. The last check stands alone. The missing interval remains unknown.</p>
+      </div>
+    </div>
+  </section>
+  <section id="platforms" class="measure-full">
+    <h2>What passed on each platform?</h2>
+    <p>The same <a href="{{repo}}/actions/runs/53063455439">automated tests</a> replayed invented events under five labels. The rules reached the same decision for each. These tests supply the events directly. They cannot establish what a live system would capture.</p>
+    <table class="platform-tests">
+      <caption>Offline checks and remaining work</caption>
+      <thead><tr><th scope="col">Test log</th><th scope="col">Verified offline</th><th scope="col">Still needed</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><a href="{{repo}}/actions/runs/53063455439/job/164313749880">macOS</a></th><td>Compile check and simulated file events</td><td>Apple entitlement, user consent and real event delivery</td></tr>
+        <tr><th scope="row"><a href="{{repo}}/actions/runs/53063455439/job/164313749819">Windows</a></th><td>Sample file events with byte counts and thread lifetimes</td><td>Authorized collection across supported Windows builds</td></tr>
+        <tr><th scope="row"><a href="{{repo}}/actions/runs/53063455439/job/164313749755">Linux</a></th><td>Completed reads in four sample categories</td><td>Kernel support, account scope and missed event counts</td></tr>
+      </tbody>
+    </table>
+    <p>Live detection rates, false alarms, delay and resource costs remain unmeasured. See the <a href="{{docs}}/docs/behavior-monitoring.md">rules and evidence limits</a> or <a href="{{repo}}/blob/main/docs/verification-{{v}}.md">release verification</a>.</p>
+    <details><summary>Reproduce the offline tests</summary>
+      <p>From the v{{v}} source checkout with Swift, Clang and Python installed, run <code>python3 -B Tests/observer_scenarios.py</code>. On Windows use <code>python</code>. The test supplies invented readings without querying devices or opening private files.</p>
+    </details>
+  </section>
+  <section class="measure-full measure-rule" id="roadmap">
+    <p class="kicker">{{icon:fleet}} Planned work</p>
+    <h2>Follow a task across the programs it starts</h2>
+    <p>The goal is an opt-in observer that can follow a helper, recognize a sensitive read or permission change and explain why a sequence deserves human review. A new connection after a read would still leave the contents of encrypted traffic unknown.</p>
+    <p>We plan to keep sensitive evidence on the host and require separate human authentication and a revocable Fleet permission. Existing grants and agent plugins receive no incident stream. The design depends on a trusted operating system and cannot see inside a remote provider.</p>
+    <details><summary>How would an optional recorder work?</summary>
+      <p>The offline prototype stores nothing by default. Tests can retain up to 64 observations per verified process tree in memory. They record categories without copying files, prompts or credentials. Storage limits, deletion and access controls need live testing before any rollout.</p>
+    </details>
+    <p>Before enabling live alerts, we need to measure missed events, false alarms, CPU time, memory, latency and disk writes on each platform.</p>
+    <div class="guide-links"><a href="https://github.com/users/Kit3713/projects/1">Security and privacy board</a><a href="{{docs}}/TODO-0.9.4.md">Engineering roadmap</a><a href="{{repo}}/projects">All projects</a></div>
+  </section>
+  <section class="measure-full measure-rule">
+    <h2>Check your download</h2>
+    <p>The macOS package uses Developer ID signing and notarization. A Mac still needs a separate entitlement and user approval for live Endpoint Security monitoring. The Windows and Linux downloads are unsigned. Compare the <a href="{{release}}">release checksums</a> and keep OS warnings enabled.</p>
+    <div class="guide-links"><a href="{{docs}}/docs/verified-updates.md">Package verification</a><a href="{{docs}}/CONTRIBUTING.md#maintainer-release-checks">Signing and release policy</a></div>
+  </section>
+  <section id="report" class="measure-end">
+    <div>
+      <h2>Report a security concern privately</h2>
+      <p>Use a made-up example and omit logs, credentials and private URLs. Read the <a href="{{repo}}/blob/main/SECURITY.md">reporting policy</a>.</p>
+    </div>
+    <a class="button" href="{{repo}}/security/advisories/new">{{icon:lock}} Private report</a>
+  </section>
+</article>

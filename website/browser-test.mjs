@@ -166,6 +166,26 @@ try {
     await page.locator('a[href="/privacy/#ai-review"]').press('Enter')
     await page.waitForURL(url+'/privacy/#ai-review')
     assert.ok(await page.locator('#ai-review').isVisible())
+    await page.locator('a[href="/security/#replay"]').press('Enter')
+    await page.waitForURL(url+'/security/#replay')
+    await page.evaluate(()=>document.fonts.ready)
+    const gap=page.locator('#replay-gap')
+    const outcome=page.locator('#replay-result')
+    assert.ok((await outcome.innerText()).includes('High priority'))
+    assert.equal(await page.locator('#replay-events li:visible').count(),3)
+    await gap.press('Space')
+    assert.ok((await outcome.innerText()).includes('Insufficient evidence'))
+    assert.equal(await page.locator('#replay-events li:visible').count(),4)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'security overflow at '+width)
+    if([390,1440].includes(width))await page.locator('.security-replay').screenshot({path:'previews/replay-'+width+'.png'})
+    await page.locator('label[for="replay-gap"]').click()
+    assert.ok((await outcome.innerText()).includes('High priority'))
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'security replay at '+width)
+    if(width===320)await page.locator('.platform-tests').screenshot({path:'previews/security-platforms-320.png'})
+    if([390,1440].includes(width)){
+      await page.evaluate(()=>window.scrollTo(0,0))
+      await page.screenshot({path:'previews/security-'+width+'.png'})
+    }
     await page.goto(url+'/guides/')
     await page.locator('.library a[href="/guides/plan-limits/"]').click()
     await page.waitForURL(url+'/guides/plan-limits/')
@@ -262,5 +282,21 @@ try {
     if([390,1440].includes(width))await page.locator('#packages').screenshot({path:'previews/pkgs-'+width+'.png'})
     console.log('Passed browser checks at '+width+'px')
   }
+  // Coverage and both synthetic outcomes are plain HTML, also on a narrow
+  // browser with scripting disabled.
+  const offline=await browser.newPage({javaScriptEnabled:false,reducedMotion:'reduce',viewport:{width:320,height:800}})
+  offline.setDefaultTimeout(5000)
+  await offline.route('**/*',route=>{
+    if(new URL(route.request().url()).origin===url) return route.continue()
+    errors.push('External request in offline replay')
+    return route.abort()
+  })
+  await offline.goto(url+'/security/')
+  assert.equal(await offline.locator('.sample-coverage dt').count(),6)
+  await offline.locator('#replay-gap').press('Space')
+  assert.ok((await offline.locator('#replay-result').innerText()).includes('Insufficient evidence'))
+  assert.ok(await offline.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await offline.close()
+  console.log('Passed security replay with JavaScript disabled')
   assert.deepEqual(errors,[])
 } finally { await browser.close() }
