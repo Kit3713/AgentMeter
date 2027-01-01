@@ -90,9 +90,24 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
       <p>From the v{{v}} source checkout with Swift, Clang and Python installed, run <code>python3 -B Tests/observer_scenarios.py</code>. On Windows use <code>python</code>. The test supplies invented readings without querying devices or opening private files.</p>
     </details>
   </section>
+  <section class="measure-block measure-build" id="preview">
+    <div class="measure-notes">
+      <p class="kicker">{{icon:lock}} 0.9.5 in development</p>
+      <h2>What changed while you were working?</h2>
+      <p>A coding tool used to ask before running commands. Now its saved rule says it can run them without asking. The new <strong>Security &amp; Privacy</strong> tab lets you compare those readings on one computer.</p>
+      <p>Turn on <strong>Watch changes</strong> to compare snapshots every 30 seconds while the view is open. The comparison stays in memory. A change can tell you what to review, but it cannot identify who changed a setting or show whether a command ran.</p>
+      <p>For Fleet, the viewer checks reports it already has permission to read. A shared summary can show process counts. Detailed settings need a separate grant.</p>
+      <a class="text-link" href="{{repo}}/issues/33">Follow development and testing {{icon:arrow}}</a>
+    </div>
+    <figure>
+      <a href="/security-preview.png" aria-label="Open the full Security and Privacy preview"><img src="/security-preview.png" width="1120" height="870" loading="lazy" alt="Security and Privacy in the Qt app with a saved Windows report, access expiry and a Claude Code setting marked for review"></a>
+      <figcaption>Development build with synthetic data. The current download uses Diagnostics.</figcaption>
+    </figure>
+  </section>
   <section class="measure-full measure-rule" id="roadmap">
     <p class="kicker">{{icon:fleet}} Planned work</p>
     <h2>Follow a task across the programs it starts</h2>
+    <p>Tests on Linux observed a test program reading its own file. On Windows, a cooperating helper let us check a read against independent counters. Both tests used disposable files. Seeing an arbitrary app read a sensitive file remains unverified. The Mac observer still needs Apple’s approval and local consent.</p>
     <p>The goal is an opt-in observer that can follow a helper, recognize a sensitive read or permission change and explain why a sequence deserves human review. A new connection after a read would still leave the contents of encrypted traffic unknown.</p>
     <p>We plan to keep sensitive evidence on the host and require separate human authentication and a revocable Fleet permission. Existing grants and agent plugins receive no incident stream. The design depends on a trusted operating system and cannot see inside a remote provider.</p>
     <details><summary>How would an optional recorder work?</summary>

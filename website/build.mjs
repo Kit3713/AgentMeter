@@ -19,7 +19,7 @@ function screenshot(name) {
 }
 rmSync('dist', {force:true, recursive:true})
 for(const dir of ['fonts','examples','guides']) mkdirSync('dist/'+dir, {recursive:true})
-for (const file of ['site.js','waves.svg','share.png','fonts/Inter-LICENSE.txt',
+for (const file of ['site.js','waves.svg','share.png','security-preview.png','fonts/Inter-LICENSE.txt',
   ...['outlook','watchdog','days','power','ai-privacy'].map(name=>'examples/'+name+'.webp'),
   ...[400,500,600,700].map(weight=>'fonts/inter-latin-'+weight+'-normal.woff2')
 ]) copyFileSync('static/'+file,'dist/'+file)

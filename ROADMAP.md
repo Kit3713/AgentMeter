@@ -1,5 +1,7 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
+**[0.9.5 in development](https://github.com/Kit3713/AgentMeter/milestone/4)** · [Security & Privacy](https://github.com/Kit3713/AgentMeter/issues/33) gets its own tab, optional in-memory monitoring and checks for unpinned MCP package references. The [security project](https://github.com/users/Kit3713/projects/1) continues beyond this release. Live detection still needs separate proof for each platform.
+
 **AI security and privacy** is an ongoing part of AgentMeter. The [security roadmap](TODO-0.9.4.md) and [project board](https://github.com/users/Kit3713/projects/1) track platform observation, private incident review and Fleet delivery across releases.
 
 [Version 0.9.4](CHANGELOG.md) combines [Update Center improvements](docs/verified-updates.md) with [monitoring coverage](docs/behavior-monitoring.md) and an offline behavior test. Live alerts and blocking are not included.

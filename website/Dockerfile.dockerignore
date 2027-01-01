@@ -16,6 +16,7 @@
 !website/guides/*.html
 !website/static/examples/*.webp
 !website/static/share.png
+!website/static/security-preview.png
 !website/icons.svg
 !website/static/*.css
 !website/static/*.svg
