@@ -1,6 +1,6 @@
 FROM node:24-alpine AS build
 WORKDIR /src
-COPY LICENSE ./
+COPY LICENSE server.json ./
 COPY Logos/ ./Logos/
 COPY Packaging/AgentMeter.png ./Packaging/
 COPY docs/images/dashboard.png docs/images/compiler-writes.png ./docs/images/

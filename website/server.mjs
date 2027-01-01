@@ -24,7 +24,8 @@ function loadFiles(dir = '') {
       for (const [k,v] of loadFiles(name+'/')) routes.set(k,v)
       continue
     }
-    const type = name==='ai-catalog.json' ? 'application/ai-catalog+json; charset=utf-8' : types[extname(name)]
+    const type = name==='ai-catalog.json' ? 'application/ai-catalog+json; charset=utf-8'
+      : name==='server.json' ? 'application/json; charset=utf-8' : types[extname(name)]
     if (!entry.isFile() || !type) continue
     const data = readFileSync(root+name)
     const gzip = /^(text|image\/svg)/.test(type) ? gzipSync(data) : null

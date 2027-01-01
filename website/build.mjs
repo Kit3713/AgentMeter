@@ -79,7 +79,9 @@ for (const page of pages) {
 }
 writeFileSync('dist/sitemap.xml',sitemap())
 writeFileSync('dist/llms.txt',textIndex())
-writeFileSync('dist/ai-catalog.json',pluginCatalog())
+const mcp = JSON.parse(read('../server.json'))
+writeFileSync('dist/ai-catalog.json',pluginCatalog(mcp))
+copyFileSync('../server.json','dist/server.json')
 if (!base) {
   writeFileSync('dist/robots.txt',robots)
   writeFileSync('dist/_headers','/*\n'+Object.entries(headers).map(([k,v])=>'  '+k+': '+v).join('\n')+'\n')

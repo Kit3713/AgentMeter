@@ -154,7 +154,7 @@ export function textIndex(){
   ].join('\n')
 }
 
-export function pluginCatalog(){
+export function pluginCatalog(mcp){
   return JSON.stringify({specVersion:'1.0',entries:[{
     '@context':'https://agenticresourcediscovery.org/context/v1',
     identifier:'urn:air:kit3713.github.io:AgentMeter:plugins',
@@ -168,5 +168,12 @@ export function pluginCatalog(){
       'How much energy did local AI use today?',
       'Can I get a timer alert when my Claude weekly usage reaches 80%?'
     ]
+  },{
+    identifier:'urn:air:kit3713.github.io:AgentMeter:mcp',
+    type:'application/mcp-server+json',
+    displayName:mcp.title,
+    description:mcp.description,
+    version:mcp.version,
+    data:mcp
   }]},null,2)+'\n'
 }

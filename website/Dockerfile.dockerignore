@@ -1,5 +1,6 @@
 **
 !LICENSE
+!server.json
 !Logos/LICENSE
 !Logos/*.svg
 !Packaging/AgentMeter.png

@@ -326,7 +326,7 @@ test('the research, examples, CLI and plugins are connected to download and setu
   }
 })
 
-test('the agent index links to actual guides and identifies the release plugin only',async()=>{
+test('the agent index links to guides, the plugin and the local MCP bundle',async()=>{
   const root=process.env.SITE_URL || 'https://kit3713.github.io/AgentMeter/'
   const index=await (await get('/llms.txt')).text()
   const data=await get('/ai-catalog.json')
@@ -342,7 +342,20 @@ test('the agent index links to actual guides and identifies the release plugin o
     if(page.guide)assert.ok(index.includes(root+page.route.slice(1)))
   }
   assert.equal(catalog.specVersion,'1.0')
-  assert.equal(catalog.entries.length,1)
+  assert.equal(catalog.entries.length,2)
+  const mcp=catalog.entries[1]
+  assert.equal(mcp.type,'application/mcp-server+json')
+  assert.deepEqual(mcp.data,await (await get('/server.json')).json())
+  assert.equal(mcp.data.name,'io.github.Kit3713/agentmeter')
+  assert.equal(mcp.data.repository.url,repo)
+  assert.equal(mcp.version,mcp.data.version)
+  assert.equal(mcp.data.remotes,undefined)
+  assert.equal(mcp.data.packages.length,1)
+  const bundle=mcp.data.packages[0]
+  assert.equal(bundle.registryType,'mcpb')
+  assert.deepEqual(bundle.transport,{type:'stdio'})
+  assert.equal(bundle.identifier,repo+'/releases/download/v'+mcp.version+'/AgentMeter-'+mcp.version+'.mcpb')
+  assert.match(bundle.fileSha256,/^[a-f0-9]{64}$/)
   const entry=catalog.entries[0]
   assert.equal(entry.type,'application/agent-plugins+zip')
   assert.equal(entry.version,version)

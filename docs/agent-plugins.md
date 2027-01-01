@@ -2,6 +2,12 @@
 
 The 0.9.4 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
 
+## Install the MCP bundle
+
+For clients that import MCP bundles, download [AgentMeter 0.9.4 MCPB](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4.mcpb) and check its [SHA-256](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4.mcpb.sha256) before importing it. It includes the CLI for Apple silicon macOS, x64 Windows and x86-64 Linux. Your client needs to support platform overrides. The bundle itself is unsigned. The Mac executable retains its Developer ID signature. Platform security policies may limit installation.
+
+The server runs on the computer where your MCP client launches it. It uses local history and existing Fleet permissions. Two tools can set or change local watchdogs. Review the [tool list](#try-it) before connecting. Choose one installation method per client to avoid duplicate tools. The bundle has its own version, so updating the desktop app does not update it.
+
 ## Install from GitHub
 
 Install [AgentMeter](installation.md) first. Make sure `agentmeter --version --json` runs in the same environment as the agent. Choose the full plugin **or** the [MCP-only connection](#just-the-mcp-server) in each client. The full plugin includes a skill with instructions and the local MCP tools.

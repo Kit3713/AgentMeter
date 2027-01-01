@@ -9,6 +9,15 @@ const release=JSON.parse(execFileSync('gh',[
 ],{encoding:'utf8'}))
 assert.equal(release.isDraft,false)
 assert.equal(release.isPrerelease,false)
+const mcp=JSON.parse(readFileSync(new URL('../server.json',import.meta.url),'utf8'))
+const bundle=mcp.packages[0]
+const mcpRelease=mcp.version===version ? release : JSON.parse(execFileSync('gh',[
+  'release','view','v'+mcp.version,'--repo',repo,'--json','isDraft,isPrerelease,assets'
+],{encoding:'utf8'}))
+assert.equal(mcpRelease.isDraft,false)
+assert.equal(mcpRelease.isPrerelease,false)
+assert.equal(mcpRelease.assets.find(a=>a.url===bundle.identifier)?.digest,'sha256:'+bundle.fileSha256)
+console.log('Matched public MCP bundle digest')
 for (const key of [...Object.keys(files),'SHA256SUMS']) {
   const expected=download(key)
   const asset=release.assets.find(asset=>asset.url===expected)
