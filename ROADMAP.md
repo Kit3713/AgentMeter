@@ -1,6 +1,6 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
-**0.9.4 in development** · [AI behavior monitoring](docs/behavior-monitoring.md) starts with local and Fleet coverage, fixed first-use rules and synthetic tests. Live observation, human-only incident access, delivery guarantees and overhead measurements remain release gates. No blocking.
+**[0.9.4 release checklist](TODO-0.9.4.md)** · The next release combines [Update Center fixes](docs/verified-updates.md) with [AI behavior monitoring](docs/behavior-monitoring.md). Start with the approval status, remaining platform work and release tests in the checklist. No blocking.
 
 [Version 0.9.3](CHANGELOG.md) audits [measurements and charts](docs/measurement-audit.md) across platforms, prefers suitable system power readings and adds [reviewed tool updates](docs/verified-updates.md). The [comparison with other trackers](docs/competitive-research.md) separates tested changes from possible next steps.
 

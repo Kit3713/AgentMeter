@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+### 0.9.4 · AI behavior monitoring and tool updates
+
+See the [release checklist](TODO-0.9.4.md) for platform approvals, remaining implementation work and verification criteria.
+
 - Show monitoring coverage for this computer and selected Fleet reporters, including headless and older installations. Explain when a measurement is a snapshot, unavailable or historical.
 - Add [offline behavior tests](docs/behavior-monitoring.md) for device queries, sensitive reads, system changes and unexpected connections. These tests use invented events. Continuous monitoring is still in development.
-
 - Compare Grok CLI against its installed release channel. Check Antigravity CLI for the selected computer’s OS and CPU. Keep the app, IDE and CLI separate.
 - [Update Center](docs/verified-updates.md) now explains which tool can update directly and which needs its publisher’s installer. Explicit rechecks can read a signed Antigravity CLI version on a Mac. Windows recognizes supported standalone launchers even when their version is missing.
 - Show prompt updater failures and the earliest retry time on this computer and authorized Fleet reporters. Recheck the installed version to see what changed.
