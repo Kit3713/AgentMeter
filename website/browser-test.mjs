@@ -166,14 +166,29 @@ try {
     await page.locator('a[href="/privacy/#ai-review"]').press('Enter')
     await page.waitForURL(url+'/privacy/#ai-review')
     assert.ok(await page.locator('#ai-review').isVisible())
-    await page.locator('a[href="/security/#replay"]').press('Enter')
-    await page.waitForURL(url+'/security/#replay')
-    await page.evaluate(()=>document.fonts.ready)
+    // Chrome can still move focus to the URL fragment after load, stealing
+    // Enter or Space from the next control at narrow sizes.
+    const settleFragment = async () => page.evaluate(async()=>{
+      await document.fonts.ready
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))
+    })
+    await settleFragment()
+    const replayLink=page.locator('a[href="/security/#replay"]')
+    await replayLink.scrollIntoViewIfNeeded()
+    await replayLink.focus()
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('href')==='/security/#replay')
+    await Promise.all([
+      page.waitForURL(url+'/security/#replay',{waitUntil:'domcontentloaded'}),
+      page.keyboard.press('Enter')
+    ])
+    await page.waitForLoadState('load')
+    await settleFragment()
     const gap=page.locator('#replay-gap')
     const outcome=page.locator('#replay-result')
     assert.ok((await outcome.innerText()).includes('High priority'))
     assert.equal(await page.locator('#replay-events li:visible').count(),3)
     await gap.press('Space')
+    await page.locator('#replay-gap:checked').waitFor({state:'attached'})
     assert.ok((await outcome.innerText()).includes('Insufficient evidence'))
     assert.equal(await page.locator('#replay-events li:visible').count(),4)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'security overflow at '+width)
