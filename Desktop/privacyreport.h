@@ -327,6 +327,20 @@ public:
         const auto index = compact->findData(key);
         if (index >= 0) compact->setCurrentIndex(index);
     }
+    void restoreSelection(const PrivacyReport &previous)
+    {
+        // On refresh an app may move or disappear. Carry disclosure state
+        // over by app ID instead of applying it to the same row number.
+        const auto index=compact->findData(previous.selectedTool());
+        if (index<0) return;
+        const auto prior=previous.compact->currentIndex();
+        for (const auto *section : {"settings","activity","permissions"}) {
+            const auto key=[section](int row) {return "privacy-"+QString::number(row)+"-"+section;};
+            if (previous.expanded.contains(key(prior))) expanded.insert(key(index));
+            else expanded.remove(key(index));
+        }
+        select(index);
+    }
     PrivacyReport(QWidget *parent, const QJsonObject &privacy, bool isRemote)
         : QWidget(parent), remote(isRemote),
           historical(privacy.value("historical").toBool() || privacy.value("state")=="historical"),

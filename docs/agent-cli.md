@@ -1,5 +1,7 @@
 # AgentMeter commands for coding agents
 
+In **0.9.5 development builds**, use [privacy snapshots](security-0.9.5.md) with `agentmeter privacy --machine studio --watch --samples 3 --json`. Omit the machine selector for local use. The agent plugin has no security incident tool.
+
 [AgentMeter](../README.md) · [Guides](../README.md#guides) · [How we measure](measurement-audit.md)
 
 Check the selected machine and the age of a reading before using it. For chat tools, see [Claude Code and Codex setup](agent-plugins.md). For data held on another computer, use [managed reports](machine-reports.md#use-a-tool-on-another-machine).

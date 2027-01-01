@@ -1038,6 +1038,9 @@ class Window : public QWidget {
                 }
                 machine=found;
                 if (machineChecks && machineChecks->actions.report.value("expiresAt").isDouble()) {
+                    // The privacy preview always blocks automatic reads. The
+                    // base Insights receipt is on Diagnostics and the narrower
+                    // privacy grant is revalidated by the view's controller.
                     const auto access=machine.value("pages")["Diagnostics/Overview"]["access"].toString();
                     if (access=="denied" || access=="expired" || access=="blocked") machineChecks->actions.revoke();
                 }
@@ -1079,10 +1082,13 @@ class Window : public QWidget {
 
     void machineContent() {
         machineWaiting->hide();
-        if (machineChecks && remotePage() && !machineSettings && !machineMissing && currentPage==Page::Diagnostics &&
-            diagnosticView>0 && machineChecks->property("selectionKey").toString()==machine.value("selectionKey").toString() &&
+        const bool securityPage=currentPage==Page::Security;
+        const bool useChecks=!machineSettings && !machineMissing &&
+            (securityPage || (currentPage==Page::Diagnostics && diagnosticView>0));
+        if (machineChecks && remotePage() && useChecks && machineChecks->isSecurity()==securityPage &&
+            machineChecks->property("selectionKey").toString()==machine.value("selectionKey").toString() &&
             machineChecks->actions.host==machine.value("host") && machineChecks->actions.identity==machine.value("machineID").toString()) {
-            machineChecks->setView(diagnosticView);
+            if (!securityPage) machineChecks->setView(diagnosticView);
             return;
         }
         if (machineChecks) {
@@ -1104,7 +1110,7 @@ class Window : public QWidget {
             refreshMachines();
             return;
         }
-        if (!machineSettings && !machineMissing && currentPage==Page::Diagnostics && diagnosticView>0) {
+        if (useChecks) {
             auto *checks=new Dashboard::DeveloperChecksPanel(nullptr,machine,
                 testing ? DeveloperChecksPanels::windowQuery(machine) : Dashboard::DeveloperChecksPanel::Query{});
             machineChecks=checks;
@@ -1113,7 +1119,10 @@ class Window : public QWidget {
             checks->openTarget=[this,checks](const QString &target) {
                 if (machineChecks==checks && remotePage()) inspectFinding(target);
             };
-            checks->setView(diagnosticView);
+            checks->viewAccess=[this,checks] {
+                if (machineChecks==checks && remotePage() && !machineMissing) machineAccess->click();
+            };
+            checks->setView(securityPage ? Dashboard::DeveloperChecksPanel::Security : diagnosticView);
             machineCenter->addWidget(checks,1);
             checks->show();
             return;
@@ -1229,7 +1238,8 @@ class Window : public QWidget {
     }
     void inspectFinding(const QString &target) {
         if (currentPage!=Page::Diagnostics || machineSettings || machineMissing) return;
-        if (target=="updates" || target=="system") openDiagnostics(target=="updates" ? 1:2);
+        if (target=="security") navigate(Page::Security);
+        else if (target=="updates" || target=="system") openDiagnostics(target=="updates" ? 1:2);
         else if (target=="access") { if (remotePage()) machineAccess->click(); }
         else if (target=="settings") {
             const QScopedValueRollback<bool> focus(thresholdSettings,true);
@@ -1340,7 +1350,7 @@ class Window : public QWidget {
             connection->setVisible(localPage() && next == Page::Quotas);
             dayHistory->setVisible(!machineSettings && (fleetSection() ||
                 ((next==Page::Agents || next==Page::Execution) && !machineMissing)));
-            status->setVisible(localPage());
+            status->setVisible(localPage() && next!=Page::Security);
             showMachineInfo();
             providerCaption->setVisible(localPage() && !collapsed);
             for (auto *button : std::as_const(providers)) button->setVisible(localPage());
@@ -1360,6 +1370,7 @@ class Window : public QWidget {
                                 next == Page::Local ? 3 : next == Page::Quotas ? 4 :
                                 next == Page::Diagnostics ? 5 : 0;
             insights->setVisible(insight != 0);
+            security->setVisible(localPage() && next==Page::Security);
             // Never show counters from a previous view while a new sample loads.
             for (auto *card : std::as_const(cards)) card->hide();
             for (auto *card : std::as_const(resourceCards)) card->hide();
@@ -1404,7 +1415,6 @@ class Window : public QWidget {
         int index = 0;
         for (Page page : direct)
             shortcut(QKeySequence("Ctrl+Shift+" + QString::number(++index)), [this, page] { navigate(page); });
-        shortcut(QKeySequence("Ctrl+8"), [this] { openSection(Dashboard::sectionOf(Page::Machines)); });
         shortcut(QKeySequence("Ctrl+9"), [this] { navigate(Page::Analytics); });
         shortcut(QKeySequence("Ctrl+Shift+["), [this] { sectionTabs->advance(-1); });
         shortcut(QKeySequence("Ctrl+Shift+]"), [this] { sectionTabs->advance(1); });
@@ -1427,6 +1437,7 @@ class Window : public QWidget {
         });
     }
     Insights *insights = new Insights;
+    Dashboard::DeveloperChecksPanel *security=new Dashboard::DeveloperChecksPanel(nullptr);
     QWidget *traffic = new QWidget;
     QComboBox *period = new QComboBox;
     QDateEdit *from = new QDateEdit(QDate::currentDate().addDays(-6));
@@ -1744,7 +1755,7 @@ class Window : public QWidget {
                 button->setText(compact ? QString() : label);
                 button->setAccessibleName(label);
             };
-            action(settingsAction,7,"Settings");
+            action(settingsAction,15,"Settings");
             action(machineChoice,12,"This computer");
             action(widgetAction,8,"Desktop widget");
             action(collapseAction,10,compact ? "Expand sidebar" : "Collapse sidebar");
@@ -2941,6 +2952,9 @@ public:
         sources->setMaximumWidth(260);
 
         layout->addWidget(insights,1);
+        security->setView(Dashboard::DeveloperChecksPanel::Security);
+        security->hide();
+        layout->addWidget(security,1);
         layout->addWidget(traffic,1);
         layout->addLayout(machineCenter);
         machineWaiting->setTextFormat(Qt::PlainText);
@@ -3399,6 +3413,9 @@ public:
         insights->checks->capture=[this] { if (localPage() && !testing && !TestProfile::interactive()) scan(); };
         insights->checks->actions.enabled=!TestProfile::interactive();
         if (testing) insights->checks->actions.query=DeveloperChecksPanels::windowQuery({});
+        security->actions.enabled=insights->checks->actions.enabled;
+        security->actions.query=insights->checks->actions.query;
+        security->capture=insights->checks->capture;
         insights->openProvider = [this](const QString &name) {
             if (sources->findData(name) > 0) navigate(Page::History, name);
         };
@@ -3804,7 +3821,7 @@ public:
         scopeTabs->setCurrentIndex(0);
         resize(1260,810);
         const auto shortcuts=findChildren<QShortcut*>();
-        for (int page : {1,0,4,0}) {
+        for (int page : {1,0,4,7,0}) {
             const auto key=QKeySequence("Ctrl+"+QString::number(page+1));
             for (auto shortcut : shortcuts) if (shortcut->key()==key)
                 QMetaObject::invokeMethod(shortcut,"activated",Qt::DirectConnection);
@@ -3828,12 +3845,20 @@ public:
             }
         }
         columns->setCurrentIndex(0);
-        for (const Page selected : {Page::Agents, Page::Performance, Page::IO, Page::Local, Page::Diagnostics,
+        for (const Page selected : {Page::Agents, Page::Performance, Page::IO, Page::Local, Page::Diagnostics, Page::Security,
                                     Page::Quotas, Page::Machines, Page::History}) {
             navigate(selected);
             qApp->processEvents();
             const auto section = Dashboard::sectionOf(selected);
             if (insights->checks->isVisible()!=(selected==Page::Diagnostics)) return failure(__LINE__);
+            if (security->isVisible()!=(selected==Page::Security)) return failure(__LINE__);
+            if (selected==Page::Security) {
+                const QDeadlineTimer ready(5000);
+                while (security->actions.busy && !ready.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents,10);
+                if (security->actions.busy || !security->actions.privacy || !security->actions.readable() ||
+                    !security->findChild<QWidget *>("privacyReport") || workspace->horizontalScrollBar()->maximum()>0 ||
+                    !sectionTabs->isHidden()) return failure(__LINE__);
+            }
             if (selected==Page::Diagnostics) {
                 auto *picker=sectionTabs->findChild<QComboBox *>("dashboardChooser");
                 if (!picker || picker->count()!=4 || picker->currentIndex()!=0 || picker->itemText(1)!="Update Center")
@@ -3919,7 +3944,7 @@ public:
             }
             // Preserve the established preview file names used by packaging.
             const auto previewNumber = QList<Page>{Page::Agents,Page::Performance,Page::IO,Page::Local,
-                                                   Page::Diagnostics,Page::History,Page::Quotas,Page::Machines}.indexOf(selected);
+                                                   Page::Diagnostics,Page::History,Page::Quotas,Page::Machines,Page::Security}.indexOf(selected);
             if (!render.isEmpty()) grab().save(render+"-page"+QString::number(previewNumber)+".png");
         }
         panel.show();

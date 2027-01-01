@@ -12,6 +12,8 @@ class DeveloperChecksPanel final : public QWidget, public AccessibilityView {
     Q_DISABLE_COPY_MOVE(DeveloperChecksPanel)
     Q_DECLARE_TR_FUNCTIONS(DeveloperChecksPanel)
 public:
+    static constexpr int Security=3;
+    bool isSecurity() const {return view==Security;}
     using Query=Diagnostics::Actions::Query;
     Diagnostics::Actions actions;
     std::function<void(const QString &)> openTarget;
@@ -27,7 +29,6 @@ private:
     QWidget *content=nullptr;
     QSet<QString> expanded;
     int view=0;
-    bool privacy=false;
     QPointer<PrivacyReport> access;
     void progress() {
         const bool waiting=actions.busy && actions.report.isEmpty();
@@ -54,7 +55,10 @@ private:
             if (capture && !actions.remote) capture();
             actions.inspect();
         });
-        widget->setToolTip(actions.remote ? tr("Read this computer’s inventory with its current permissions.") :
+        if (isSecurity()) widget->setToolTip(actions.remote ?
+            tr("Review the selected computer’s AI privacy report with its current permissions.") :
+            tr("Check local AI settings and observed connections now."));
+        else widget->setToolTip(actions.remote ? tr("Read this computer’s inventory with its current permissions.") :
             tr("Recheck the local sample and installed tools without contacting publishers."));
         return widget;
     }
@@ -82,17 +86,23 @@ private:
         const auto raw=display.value("source").toString();
         QStringList parts{raw.isEmpty() ? actions.name : raw};
         if (actions.remote && !raw.contains(actions.name,Qt::CaseInsensitive) && !raw.isEmpty()) parts.prepend(actions.name);
+        if (isSecurity() && actions.report.value("asOf").toInteger()>0) {
+            const auto observed=Diagnostics::time(actions.report.value("asOf").toInteger());
+            if (!raw.contains(observed)) parts<<tr("Observed %1").arg(observed);
+        }
         if (actions.remote) {
             if (actions.historical()) parts<<tr("Historical");
             const auto source=actions.report.value("source").toString();
-            if (source=="live") parts<<tr("Insights · Live read");
-            else if (source=="cached") parts<<tr("Insights · Cache");
+            const auto scope=isSecurity() && actions.report.value("privacyPermissions").toArray().contains("ai-privacy") ?
+                tr("Insights + AI privacy") : tr("Insights");
+            if (source=="live") parts<<scope<<tr("Live read");
+            else if (source=="cached") parts<<scope<<tr("Cache");
             else if (source=="shared") parts<<tr("Shared report");
             if (actions.report.value("expiresAt").toInteger()>0)
                 parts<<tr("Access until %1").arg(Diagnostics::time(actions.report.value("expiresAt").toInteger()));
         }
-        auto *bar=new Diagnostics::AdaptiveRow(490);
-        bar->row->addWidget(Diagnostics::label(parts.join(" · ")),1);
+        auto *bar=new Diagnostics::AdaptiveRow(isSecurity() ? 660 : 490);
+        bar->row->addWidget(Diagnostics::label(parts.join(" · "),isSecurity() ? "privacySource":"subtle"),1);
         if (controls) {
             if (!actions.support().isEmpty())
                 bar->row->addWidget(button("copyCheckSummary",tr("Copy summary"),[this]{actions.copySummary();}),0,Qt::AlignLeading);
@@ -162,16 +172,16 @@ private:
         const bool older=actions.historical() || privacyReport.value("historical").toBool();
         const bool review=privacyReport.value("state")=="review";
         const auto privacyStatus=older ? tr("Historical") : review ? tr("Review") : QString();
-        auto *permissions=new Disclosure("openPrivacy",tr("Privacy & permissions"),
+        auto *permissions=new Disclosure("openPrivacy",tr("Security & Privacy"),
             privacyReport.value("summary").toString(tr("Review the access of monitored AI tools.")),privacyStatus,
             review && !older ? "warning":"unknown",false);
-        permissions->setEnabled(actions.readable() && !actions.busy);
+        permissions->setEnabled(bool(openTarget));
         const auto permissionHint=actions.remote ?
             tr("Review AI settings, connections and recorded requests from the selected computer’s permitted report.") :
             tr("Review AI settings, connections and recorded requests on this computer.");
         permissions->setToolTip(permissionHint);
         permissions->setAccessibleDescription(permissionHint);
-        connect(permissions,&QAbstractButton::clicked,this,[this]{setPrivacy(true);});
+        connect(permissions,&QAbstractButton::clicked,this,[this]{route("security");});
         links->addWidget(permissions);
         if (!other.isEmpty()) {
             auto *notes=disclosure(links,expanded,"otherChecks",tr("Other observations"),{},QString::number(other.size()));
@@ -514,41 +524,82 @@ private:
             }
         }
     }
+    void watchChanges(QVBoxLayout *layout,const QJsonObject &data) {
+        using namespace Diagnostics;
+        auto *box=group(layout);
+        auto *bar=new AdaptiveRow(480);
+        const bool historical=actions.historical() || data.value("historical").toBool();
+        const auto monitor=actions.watching() && !historical ? data.value("monitor").toObject() : QJsonObject{};
+        const auto heading=monitor.value("title").toString();
+        const auto summary=monitor.value("summary").toString();
+        auto *info=new QVBoxLayout;
+        info->addWidget(title(heading.isEmpty() ? tr("Compare snapshots") : heading));
+        const auto hint=actions.remote ?
+            tr("Every 30 seconds while open, compare saved reports without contacting the selected machine.") :
+            tr("Compare local snapshots every 30 seconds while this view is open. Short activities can be missed.");
+        auto *description=label(historical ? tr("Historical snapshot. Waiting for a current reading before comparing.") :
+            !summary.isEmpty() ? summary :
+            actions.watching() && !actions.busy ? tr("No comparison available for this report.") : hint,"privacyWatchSummary");
+        info->addWidget(description);
+        bar->row->addLayout(info,1);
+        auto *toggle=new QCheckBox(tr("Watch changes"));
+        toggle->setObjectName("privacyWatch");
+        toggle->setAccessibleDescription(hint);
+        toggle->setToolTip(hint);
+        toggle->setMinimumHeight(typeSize(36));
+        toggle->setCursor(Qt::PointingHandCursor);
+        toggle->setChecked(actions.watching());
+        toggle->setEnabled(actions.watching() || (actions.readable() && actions.enabled && !actions.busy));
+        connect(toggle,&QCheckBox::clicked,this,[this](bool checked) {actions.setWatching(checked);});
+        bar->row->addWidget(toggle,0,Qt::AlignLeading|Qt::AlignVCenter);
+        box->addWidget(bar);
+        const auto note=monitor.value("note").toString();
+        if (!note.isEmpty()) box->addWidget(label(note));
+        QVBoxLayout *details=nullptr;
+        // Changes are redacted observations supplied by Swift. They cannot
+        // request local actions or add content to the support summary.
+        const auto rows=monitor.value("rows").toArray();
+        for (qsizetype i=0; i<qMin<qsizetype>(24,rows.size()); ++i) {
+            const auto row=rows.at(i).toObject();
+            const auto name=row.value("title").toString();
+            const auto value=row.value("value").toString();
+            if (name.isEmpty() || value.isEmpty()) continue;
+            if (!details) details=disclosure(box,expanded,"privacyChanges",tr("Review changes"));
+            auto *item=title(name+" · "+value,14);
+            item->setObjectName("privacyChangeRow");
+            if (row.value("state")=="review") {
+                item->setText(tr("Review · %1").arg(item->text()));
+                item->setStyleSheet(item->styleSheet()+"color:"+warning.name()+";");
+            }
+            const auto hint=row.value("note").toString();
+            item->setAccessibleDescription(hint);
+            details->addWidget(item);
+            if (!hint.isEmpty()) details->addWidget(label(hint));
+        }
+    }
     void permissions(QVBoxLayout *layout) {
-        auto *back=Diagnostics::action("closePrivacy",tr("← Overview"));
-        connect(back,&QPushButton::clicked,this,[this]{setPrivacy(false);});
-        layout->addWidget(back,0,Qt::AlignLeading);
-        layout->addWidget(Diagnostics::title(tr("Privacy & permissions"),21));
-        if (!actions.privacyReport().value("summary").toString().isEmpty())
-            layout->addWidget(Diagnostics::label(actions.privacyReport().value("summary").toString(),"privacySummary"));
-        layout->addWidget(Diagnostics::label(actions.remote ?
-            tr("Review the selected computer’s reported AI tools. Permission changes must be made on that computer.") :
-            tr("Review AI settings and a snapshot of app connections. A connection alone cannot show what was shared.")));
+        auto data=actions.readable() ? actions.privacyReport() : QJsonObject{};
         source(layout);
-        auto data=actions.privacyReport();
+        if (actions.readable()) watchChanges(layout,data);
         if (actions.remote && viewAccess &&
             (actions.expired || actions.report.value("source")=="shared" || !data.value("detailed").toBool())) {
             layout->addWidget(button("diagnosticAccess",tr("View access…"),viewAccess),0,Qt::AlignLeading);
         }
-        if (actions.readable()) monitoringCoverage(layout,data.value("observerCoverage").toObject());
+        if (actions.readable()) {
+            monitoringCoverage(layout,data.value("observerCoverage").toObject());
+            const auto summary=data.value("summary").toString();
+            if (!summary.isEmpty()) layout->addWidget(Diagnostics::label(summary,"privacySummary"));
+        }
         if (!actions.readable() || !data.value("detailed").toBool()) {
             if (!actions.busy) layout->addWidget(Diagnostics::label(data.value("note").toString(
                 tr("Detailed AI tool permissions are unavailable for this report.")),"privacyNotice"));
             return;
         }
         if (actions.historical()) data["historical"]=true;
-        const auto selected=access ? access->selectedTool() : QString();
+        auto *previous=access.data();
         access=new PrivacyReport(nullptr,data,actions.remote);
-        if (!selected.isEmpty()) access->setSelectedTool(selected);
+        if (previous) access->restoreSelection(*previous);
         layout->addWidget(access);
-    }
-    void setPrivacy(bool value) {
-        if (value && !actions.openPrivacy()) return;
-        if (!value) actions.leavePrivacy();
-        privacy=value;
-        redraw();
-        const auto key=value ? "closePrivacy":"openPrivacy";
-        if (auto *button=content->findChild<QAbstractButton *>(key)) button->setFocus(Qt::OtherFocusReason);
     }
     void redraw() {
         const auto *focused=QApplication::focusWidget();
@@ -558,7 +609,7 @@ private:
         layout->setContentsMargins(0,0,0,0);
         layout->setSpacing(12);
         layout->setAlignment(Qt::AlignTop);
-        if (privacy) permissions(layout);
+        if (isSecurity()) permissions(layout);
         else if (view==0) overview(layout);
         else if (actions.readable()) {
             if (view==1) updates(layout);
@@ -587,12 +638,16 @@ private:
 protected:
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
-        actions.start();
+        actions.start(isSecurity());
         redraw();
     }
     void hideEvent(QHideEvent *event) override {
         actions.stop();
-        privacy=false;
+        if (isSecurity()) {
+            access.clear();
+            expanded.clear();
+            redraw();
+        }
         QWidget::hideEvent(event);
     }
 public:
@@ -618,14 +673,19 @@ public:
     }
     void setView(int value) {
         if (view!=value) actions.cancelToolReview();
-        if (privacy) actions.leavePrivacy();
-        privacy=false;
-        view=qBound(0,value,2);
+        const bool switching=isSecurity()!=(value==Security);
+        if (switching && isVisible()) actions.stop();
+        view=qBound(0,value,Security);
+        if (switching) {
+            setAccessibleName((isSecurity() ? tr("Security & Privacy for %1"):tr("Diagnostics for %1")).arg(actions.name));
+            activity->setAccessibleName(isSecurity() ? tr("Checking AI privacy"):tr("Checking diagnostics"));
+            if (isVisible()) actions.start(isSecurity());
+        }
         if (isVisible()) redraw();
     }
     void setReadings(Diagnostics::Readings value) {
         readings=std::move(value);
-        if (isVisible() && view==0 && !privacy) redraw();
+        if (isVisible() && view==0) redraw();
     }
     void applyAccessibility() override {if (isVisible()) redraw();}
 };

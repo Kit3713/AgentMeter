@@ -75,7 +75,7 @@ final class FleetCoverageTests: XCTestCase {
       // aliases, profile setup and terminal integration still need a route.
       let controller = Set(["fleet","machines","report","manage","days","mcp"])
       let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas",
-                     "timer":"timers","watchdog":"timers","power":"impact"]
+                     "timer":"timers","watchdog":"timers","privacy":"doctor","power":"impact"]
       let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",
                         "statusline":"Phone pairing and status line","update":"Software installation"]
       let admin = Set(["Working directory consent","Finance files",

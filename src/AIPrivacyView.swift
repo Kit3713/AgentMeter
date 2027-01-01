@@ -76,6 +76,9 @@ struct AIPrivacyDisplay {
 
   let tools:[Tool]
   let coverage:[Reading]
+  let coverageSummary:String
+  let monitor:Section?
+  let monitorSummary:String
   let summary:String
   let note:String
   let historical:Bool
@@ -92,10 +95,25 @@ struct AIPrivacyDisplay {
     // Coverage describes the reporter, independent of the selected app.
     // These explanatory rows never offer a local settings action.
     let sensors = report["observerCoverage"] as? ObjectMap
+    coverageSummary = sensors?["summary"] as? String ?? ""
     coverage = (sensors?["rows"] as? [ObjectMap] ?? []).compactMap { row in
       guard let title = row["title"] as? String, !title.isEmpty,
             let value = row["value"] as? String, !value.isEmpty else { return nil }
       return Reading(title:title,value:value,note:row["note"] as? String ?? "",state:"info",control:nil)
+    }
+    // Comparisons are explanatory only, including for a local report. Never
+    // translate an observed change into a settings action or support copy.
+    let changes = report["monitor"] as? ObjectMap
+    monitorSummary = historical ? "Waiting for a current reading":changes?["summary"] as? String ?? ""
+    monitor = historical ? nil:changes.map { values in
+      let rows = (values["rows"] as? [ObjectMap] ?? []).compactMap { row -> Reading? in
+        guard let title = row["title"] as? String,!title.isEmpty,
+              let value = row["value"] as? String,!value.isEmpty else { return nil }
+        return Reading(title:title,value:value,note:row["note"] as? String ?? "",
+                       state:row["state"] as? String ?? "info",control:nil)
+      }
+      return Section(id:"changes",title:values["title"] as? String ?? "Changes",
+                     note:values["note"] as? String ?? "",rows:rows)
     }
     let detailed = Self.flag(report["detailed"]) == true
     let local = detailed && !managed && !historical && report["platform"] as? String == "macOS"
@@ -158,13 +176,19 @@ struct AIPrivacyView:View {
   private typealias Tool = AIPrivacyDisplay.Tool
   private typealias Section = AIPrivacyDisplay.Section
   private let display:AIPrivacyDisplay
+  private let watching:Bool
+  private let managed:Bool
+  private enum Surface:Hashable { case apps,coverage,changes }
+  @State private var surface = Surface.apps
   @State private var selected:String?
   @State private var page:String?
   @State private var settingsError = false
   @State private var jump:AIPrivacyDisplay.Review?
   @AccessibilityFocusState private var reviewFocus:Int?
 
-  init(report:ObjectMap,managed:Bool,historical:Bool = false) {
+  init(report:ObjectMap,managed:Bool,historical:Bool = false,watching:Bool = false) {
+    self.watching = watching
+    self.managed = managed
     display = AIPrivacyDisplay(report,managed:managed,historical:historical)
   }
 
@@ -419,21 +443,67 @@ struct AIPrivacyView:View {
     }
   }
 
+  private var pages:some View {
+    Picker("Security & Privacy section",selection:$surface) {
+      Text("Apps").tag(Surface.apps)
+      Text("Changes").tag(Surface.changes)
+      Text("Coverage").tag(Surface.coverage)
+    }.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("security.sections")
+  }
+
+  private var watchExplanation:String {
+    if !watching { return "Turn on Watch changes to compare snapshots while this page is open. Leaving the page or switching computers clears the comparison." }
+    return managed
+      ? "Comparing saved reports every 30 seconds. Use Recheck to request a new observation."
+      : "Comparing local snapshots every 30 seconds. Activity between snapshots can be missed."
+  }
+
+  private var status:some View {
+    let comparing = watching && surface != .coverage
+    let summary = comparing ? display.monitorSummary : display.summary
+    return Text(verbatim:summary).font(.callout.weight(.medium))
+      .foregroundStyle(comparing ? accent:soft).fixedSize(horizontal:false,vertical:true)
+  }
+
+  private func reportPanel(_ title:String,_ note:String,_ rows:[AIPrivacyDisplay.Reading],coverage:Bool) -> some View {
+    ScrollView {
+      VStack(alignment:.leading,spacing:9) {
+        Text(verbatim:title).font(.headline).accessibilityAddTraits(.isHeader)
+        if !coverage {
+          Label(watchExplanation,systemImage:watching ? "clock.arrow.circlepath":"clock")
+            .foregroundStyle(soft).font(.callout)
+        }
+        if !note.isEmpty { Text(verbatim:note).font(.callout).foregroundStyle(soft) }
+        ForEach(rows.indices,id:\.self) { index in
+          Divider()
+          evidence(rows[index],showIndicator:!coverage)
+        }
+      }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,5)
+    }.frame(maxWidth:.infinity,maxHeight:.infinity).modifier(Panel())
+  }
+
   var body:some View {
-    VStack(alignment:.leading,spacing:8) {
-      if !display.coverage.isEmpty {
-        DisclosureGroup("Monitoring coverage") {
-          ScrollView {
-            VStack(alignment:.leading,spacing:4) {
-              ForEach(display.coverage.indices,id:\.self) { index in
-                if index > 0 { Divider() }
-                evidence(display.coverage[index],showIndicator:false)
-              }
-            }.padding(.horizontal,10)
-          }.frame(maxHeight:220)
-        }.accessibilityIdentifier("privacy.monitoringCoverage")
+    VStack(alignment:.leading,spacing:12) {
+      ViewThatFits(in:.horizontal) {
+        HStack(spacing:14) { pages; Spacer(minLength:0); status.fixedSize() }
+        VStack(alignment:.leading,spacing:8) { pages; status }
       }
-      applications
+      switch surface {
+      case .apps: applications
+      case .coverage:
+        let note = display.coverage.isEmpty ? "This report contains no monitoring coverage evidence." :
+          display.coverageSummary + " Sensor ages are relative to the report time."
+        reportPanel("Monitoring coverage",note,display.coverage,coverage:true)
+          .accessibilityIdentifier("privacy.monitoringCoverage")
+      case .changes:
+        let monitor = watching ? display.monitor:nil
+        let note = monitor?.note ?? (watching ? "No comparison is available from this report." : "")
+        reportPanel(monitor?.title ?? "Snapshot changes",note,monitor?.rows ?? [],coverage:false)
+          .accessibilityIdentifier("security.changes")
+      }
+    }
+    .onChange(of:display.tools.map(\.id),initial:true) { _,ids in
+      if !ids.contains(where:{ $0 == selected }) { choose(ids.first) }
     }
   }
 }

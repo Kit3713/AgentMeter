@@ -770,7 +770,7 @@ struct DashboardSharedPage:View {
           MachineSharedActivityView(report:report)
         } else if display["usage"] is ObjectMap {
           MachineUsageContent(display:display,choose:nil,allowsPace:{ host.fresh(at:$0) })
-        } else if [.local,.settings,.diagnostics].contains(page.area) {
+        } else if [.local,.settings,.diagnostics,.security].contains(page.area) {
           if page == .local { MachineRuntimePower(host:host) }
           MachineSharedSystemView(report:report)
         } else {

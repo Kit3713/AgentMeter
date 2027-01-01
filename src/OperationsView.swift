@@ -6,6 +6,7 @@ enum DashboardPage: Int, CaseIterable, Identifiable {
   case history = 0, performance = 1, agents = 2, quotas = 3, diagnostics = 4
   case liveIO = 5, settings = 6, local = 7, machines = 8, analytics = 9
   case storage = 10, execution = 11, costs = 12, lab = 13, management = 14, incidents = 15
+  case security = 16
 
   var id: Int { rawValue }
   var title: String {
@@ -23,6 +24,7 @@ enum DashboardPage: Int, CaseIterable, Identifiable {
     case .machines: return "Machines"
     case .management: return "Management"
     case .incidents: return "Incidents"
+    case .security: return DashboardArea.security.title
     case .settings: return "Settings"
     }
   }
@@ -35,6 +37,7 @@ enum DashboardPage: Int, CaseIterable, Identifiable {
     case .local, .lab: return .local
     case .machines, .management: return .fleet
     case .diagnostics, .incidents: return .diagnostics
+    case .security: return .security
     case .settings: return .settings
     }
   }
@@ -53,7 +56,8 @@ enum DashboardPage: Int, CaseIterable, Identifiable {
 
 enum DashboardArea: String, CaseIterable, Identifiable {
   case activity = "Activity", usage = "Usage", performance = "Performance", storage = "Storage"
-  case local = "Local AI", fleet = "Fleet", diagnostics = "Diagnostics", settings = "Settings"
+  case local = "Local AI", fleet = "Fleet", diagnostics = "Diagnostics"
+  case security = "Security & Privacy", settings = "Settings"
   static let primary = Self.allCases.filter { $0 != .settings }
   var id: String { rawValue }
   var title: String { rawValue }
@@ -66,6 +70,7 @@ enum DashboardArea: String, CaseIterable, Identifiable {
     case .local: return [.local,.lab]
     case .fleet: return [.machines,.management]
     case .diagnostics: return [.diagnostics,.incidents]
+    case .security: return [.security]
     case .settings: return [.settings]
     }
   }
@@ -78,6 +83,7 @@ enum DashboardArea: String, CaseIterable, Identifiable {
     case .local: return "desktopcomputer"
     case .fleet: return "network"
     case .diagnostics: return "stethoscope"
+    case .security: return "lock.shield"
     case .settings: return "gearshape"
     }
   }
@@ -115,7 +121,8 @@ struct OperationsView: View {
     case .local: LocalView(store:store,d:data)
     case .lab: LabView(session:store.labSession)
     case .machines, .management: DashboardFleetView(store:store)
-    case .diagnostics: DiagnosticsView(store:store,d:data)
+    case .diagnostics,.security:
+      if let target = DeveloperCheckTarget(store) { DiagnosticsWorkspace(store:store,target:target).id(target) }
     case .incidents: IncidentsView()
     case .settings: SettingsView(store:store)
     }

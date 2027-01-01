@@ -299,7 +299,7 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
     if (demo.value("host")!="demo" || demo.value("mode")!="report" || demo.value("platform")!="Linux" ||
         demo.value("enrolled").toBool() || demo.value("sharedReport").toObject().value("aiCPUPercent")!=83.5) return false;
     const auto pages=demo.value("pages").toObject();
-    if (pages.size()!=14) return false;
+    if (pages.size()!=15) return false;
     auto catalog=Engine::query({"manage","tools","--json"});
     const auto now=QDateTime::currentSecsSinceEpoch();
     const auto id=demo.value("machineID").toString();
@@ -323,6 +323,14 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
         const auto key=waiting ? QStringLiteral("Activity/Agents"):route;
         const auto original=pages.value(key).toObject();
         if (original.value("automatic").toBool()) return false;
+        if (key=="Security & Privacy/Security & Privacy") {
+            // This page is displayed through the separately scoped doctor
+            // controller (see MachineSwitch), never by the automatic reader.
+            if (original.value("automatic")!=false || original.value("tool")!="doctor" ||
+                original.value("arguments").toArray()!=QJsonArray{"doctor"} ||
+                !original.value("privacyPermissions").isArray()) return false;
+            continue;
+        }
         for (bool managed : {false,true}) {
             auto target=demo;
             auto page=original;

@@ -4,12 +4,19 @@ import SwiftUI
 /// An unavailable installation can never fall back to this computer.
 struct DeveloperCheckTarget:Hashable {
   let machine:DashboardMachine.ID?
+  // Give Security its own workspace lifetime, even on the same computer.
+  // No previous inventory or update approval can be reused across these pages.
+  let security:Bool
+  private let enrolled:Bool
   var label:String { machine?.host ?? "This computer" }
   private var scope:[String] { machine.map { ["--machine",$0.installation ?? $0.host] } ?? [] }
 
   init?(_ store:Store) {
-    guard store.page == .diagnostics,store.machines.local || store.machines.active != nil else { return nil }
+    guard store.page == .diagnostics || store.page == .security,
+          store.machines.local || store.machines.active != nil else { return nil }
+    security = store.page == .security
     machine = store.machines.active?.id
+    enrolled = security && store.machines.active?.managed == true
   }
   func arguments(refresh:Bool,tool:String? = nil) -> [String] {
     var args = ["doctor","--json"]
@@ -20,8 +27,9 @@ struct DeveloperCheckTarget:Hashable {
     return args + scope
   }
   var inspect:[String] { ["doctor","--inspect","--json"] + scope }
-  func privacy(inspect:Bool) -> [String] {
-    ["doctor","--privacy"] + (inspect ? ["--inspect"]:[]) + ["--json"] + scope
+  func privacy(inspect:Bool,monitor:UUID? = nil) -> [String] {
+    let args = ["doctor","--privacy"] + (inspect ? ["--inspect"]:[]) + ["--json"] + scope
+    return args + (monitor.map { ["--monitor",$0.uuidString] } ?? [])
   }
   func updateTool(_ item:UpdateSource,at now:Int = epoch()) -> [String]? {
     guard item.canStart,!item.app,item.detected,item.deferredUntil == nil,
@@ -411,7 +419,9 @@ enum ToolRowAction { case start, guide, recheck, check }
   @Published private(set) var toolResults = [String:ToolUpdateFeedback]()
   @Published private(set) var historical = false
   @Published private(set) var copied = false
-  @Published private(set) var privacyVisible = false
+  var privacyVisible:Bool { target.security }
+  @Published private(set) var monitor:UUID?
+  private var nextObservation = 0
   @Published var review:DiagnosticApproval?
   private var operation:Task<Void,Never>?
   private var access:Task<Void,Never>?
@@ -422,7 +432,7 @@ enum ToolRowAction { case start, guide, recheck, check }
   var busy:Bool { !progress.isEmpty }
   var current:Bool {
     guard let store else { return false }
-    return store.dashboardVisible && target == DeveloperCheckTarget(store) && store.fleetTools == nil
+    return store.dashboardVisible && target == DeveloperCheckTarget(store) && store.fleetTools == nil && store.inspector == nil
   }
   private var changed:EngineFailure { EngineFailure("The report changed. Read it again and review the current selection.") }
 
@@ -433,11 +443,9 @@ enum ToolRowAction { case start, guide, recheck, check }
   }
   func start() {
     guard current else { return }
-    store?.diagnosticsController = self
-    if report == nil { read() }
+    if report == nil && !busy { read() }
   }
   func stop() {
-    if store?.diagnosticsController === self { store?.diagnosticsController = nil }
     generation += 1
     operation?.cancel()
     access?.cancel()
@@ -448,10 +456,26 @@ enum ToolRowAction { case start, guide, recheck, check }
     review = nil
     progress = ""
     copied = false
-    privacyVisible = false
+    endWatch()
     outcome = ""
     toolResults.removeAll()
     error = ""
+  }
+
+  private func forget(_ session:UUID) {
+    // This command only clears the local, in-memory baseline. No transport.
+    PrivacyMonitor.shared.forget(session)
+  }
+  private func endWatch() {
+    guard let session = monitor else { return }
+    monitor = nil
+    nextObservation = 0
+    forget(session)
+  }
+  func watch(_ enabled:Bool) {
+    guard current,privacyVisible,!busy,review == nil,enabled != (monitor != nil) else { return }
+    if enabled { monitor = UUID() } else { endWatch() }
+    read()
   }
 
   private func query(_ args:[String]) async throws -> ObjectMap {
@@ -487,12 +511,22 @@ enum ToolRowAction { case start, guide, recheck, check }
       catch is CancellationError { return }
       catch {
         guard ticket == self.generation,self.current else { return }
+        if self.privacyVisible {
+          self.report = nil
+          self.endWatch()
+        }
         self.error = (error as? EngineFailure)?.message ?? "The request could not be completed."
       }
     }
   }
 
   private func load(_ args:[String],reconcile:Bool = true) async throws {
+    // An already running engine query may finish after the tab has closed.
+    // Discard that session again after it returns, including on cancellation.
+    let session = monitor
+    defer {
+      if let session,monitor != session { forget(session) }
+    }
     let raw = try await query(args)
     let now = epoch()
     guard let next = DeveloperCheckReport(raw,target:target,at:now),next.valid(at:now) else {
@@ -555,20 +589,10 @@ enum ToolRowAction { case start, guide, recheck, check }
     nextValidation = now+15
   }
   func read() {
-    if current { store?.diagnosticsController = self }
-    let args = privacyVisible ? target.privacy(inspect:false):target.arguments(refresh:false)
+    guard current,!busy else { return }
+    let args = privacyVisible ? target.privacy(inspect:false,monitor:monitor):target.arguments(refresh:false)
+    if monitor != nil { nextObservation = epoch()+30 }
     launch(target.machine == nil ? "Reading local checks…":"Reading saved checks…") { try await self.load(args) }
-  }
-  func showPrivacy() {
-    guard current,!busy,!privacyVisible else { return }
-    privacyVisible = true
-    report = nil
-    read()
-  }
-  func closePrivacy() {
-    guard privacyVisible else { return }
-    stop()
-    start()
   }
   var canInspect:Bool {
     if privacyVisible { return report?.privacy?["canInspect"] as? Bool == true }
@@ -580,6 +604,10 @@ enum ToolRowAction { case start, guide, recheck, check }
   }
 
   func tick(at now:Int) {
+    guard current else {
+      if monitor != nil || report != nil || busy { stop() }
+      return
+    }
     if copied && now-copiedAt >= 5 { copied = false }
     if let review,review.expires <= now {
       self.review = nil
@@ -588,13 +616,17 @@ enum ToolRowAction { case start, guide, recheck, check }
       }
     }
     guard let report else { return }
-    guard current,report.valid(at:now) else {
+    guard report.valid(at:now) else {
       stop()
       error = "Access expired. Check the selected machine and read the report again."
       return
     }
     let stale = report.historical(at:now)
     if stale != historical { historical = stale }
+    if monitor != nil,!busy,review == nil,now >= nextObservation {
+      read()
+      return
+    }
     if !privacyVisible,!busy,review == nil,let nextProjection,nextProjection <= now {
       self.nextProjection = nil
       read()
@@ -668,13 +700,13 @@ enum ToolRowAction { case start, guide, recheck, check }
     switch action {
     case .inspect: return canInspect
     case .check(let item):
-      guard !report.historical(at:now) else { return false }
+      guard !privacyVisible,!report.historical(at:now) else { return false }
       if let item { return item.canCheck && report.center?.items.contains(item) == true }
       return report.center?.canCheck == true
     case .start(let start):
       return canStart(start.item,at:now) && start.arguments(on:target,report:report,at:now) != nil
     case .package(let update):
-      guard target.machine == nil,!report.historical(at:now) else { return false }
+      guard !privacyVisible,target.machine == nil,!report.historical(at:now) else { return false }
       if let record = update.record { return report.center?.history.contains(record) == true }
       guard let app = report.center?.app,app.state == "available",app.latest == update.version,
             app.deferredUntil == nil else { return false }
@@ -696,7 +728,7 @@ enum ToolRowAction { case start, guide, recheck, check }
     if target.machine != nil && canInspect { request(.inspect); return }
     if target.machine == nil {
       store?.refreshVisibleReading?()
-      let args = privacyVisible ? target.privacy(inspect:true):target.inspect
+      let args = privacyVisible ? target.privacy(inspect:true,monitor:monitor):target.inspect
       launch("Rechecking this computer…") { try await self.load(args) }
       return
     }
@@ -712,7 +744,7 @@ enum ToolRowAction { case start, guide, recheck, check }
     switch item.action {
     case .inspect:
       launch("Checking inventory…") {
-        try await self.load(self.privacyVisible ? self.target.privacy(inspect:true):self.target.inspect)
+        try await self.load(self.privacyVisible ? self.target.privacy(inspect:true,monitor:self.monitor):self.target.inspect)
         if !self.privacyVisible,let inline = self.store?.inlineReport,inline.selection.tool == "diagnose",inline.automaticRead(at:epoch()) {
           inline.refreshReport()
         }
@@ -869,11 +901,13 @@ struct DiagnosticActions:View {
       if checks.busy { ProgressView().controlSize(.small).accessibilityLabel(checks.progress) }
       Button("Recheck",systemImage:"arrow.clockwise") { checks.recheck() }
         .keyboardShortcut("r",modifiers:.command)
-        .help("Check system and tool readings again without contacting publishers.")
+        .help(checks.privacyVisible ? "Refresh the selected computer’s privacy report. A remote inspection requires confirmation." :
+              "Check system and tool readings again without contacting publishers.")
       Button(checks.copied ? "Copied" : "Copy summary",systemImage:checks.copied ? "checkmark":"doc.on.doc") {
         checks.copySummary()
       }.disabled(checks.summary.isEmpty)
-        .help("Copy the redacted diagnostics summary to this Mac.")
+        .help(checks.privacyVisible ? "Copy a summary without app details or observed changes." :
+              "Copy the redacted diagnostics summary to this Mac.")
     }.fixedSize().disabled(checks.busy)
   }
 }

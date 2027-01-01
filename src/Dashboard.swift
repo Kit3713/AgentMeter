@@ -24,7 +24,6 @@ final class Store: ObservableObject {
   @Published var inspector: Store?
   @Published var fleetTools: FleetToolLaunch?
   weak var inlineReport:FleetToolModel?
-  weak var diagnosticsController:DiagnosticsModel?
   weak var reportFind:MachineReportFind?
   var managementTarget = ""
   var managementSelection: FleetToolAction?
@@ -305,9 +304,6 @@ final class Store: ObservableObject {
   }
   @MainActor func goBack() {
     if fleetTools != nil { fleetTools = nil }
-    else if let diagnosticsController,diagnosticsController.current,diagnosticsController.privacyVisible {
-      diagnosticsController.closePrivacy()
-    }
     else if let previousReport { previousReport.goBack() }
     else { inspector = nil }
   }
@@ -1102,15 +1098,21 @@ private struct Sidebar: View {
     VStack(spacing:10) {
       brand
       DashboardMachineMenu(store:store,compact:compactMode)
-      VStack(spacing:3) {
-        ForEach(DashboardArea.primary) { area in nav(area) }
+      ScrollViewReader { scroll in
+        ScrollView {
+          VStack(spacing:10) {
+            VStack(spacing:3) {
+              ForEach(DashboardArea.primary) { area in nav(area).id(area) }
+            }
+            Divider().padding(.horizontal,6)
+            if store.showingLocalPage { sourcesList }
+            else if !compactMode { DashboardMachineInfo(store:store) }
+          }
+        }.scrollIndicators(compactMode ? .hidden:.automatic)
+        .onChange(of:store.page.area) { _,area in
+          if area != .settings { scroll.scrollTo(area) }
+        }
       }
-      Divider().padding(.horizontal,6)
-      ScrollView {
-        if store.showingLocalPage { sourcesList }
-        else if !compactMode { DashboardMachineInfo(store:store) }
-      }
-        .scrollIndicators(compactMode ? .hidden:.automatic)
       if store.showingLocalPage, let d = store.data, d.indexing > 0 {
         ProgressView(value:Double(d.scanned),total:Double(max(1,d.indexing+d.scanned)))
           .accessibilityLabel("Indexing usage files")
@@ -1173,7 +1175,7 @@ struct Dashboard: View {
         PeriodPicker(store:store)
       }
       if store.showingLocalPage {
-        if store.page.area != .diagnostics { ReadingStatus(store:store) }
+        if ![.diagnostics,.security].contains(store.page.area) { ReadingStatus(store:store) }
       }
       else if store.page.area != .fleet { DashboardMachineHeading(store:store) }
     }.frame(minHeight:35)
@@ -1187,7 +1189,7 @@ struct Dashboard: View {
       if store.showingLocalPage && (store.page == .history || store.isResourcePage) { PeriodDates(store:store) }
       if store.page.area == .fleet {
         DashboardFleetView(store:store)
-      } else if store.page == .diagnostics,let target = DeveloperCheckTarget(store) {
+      } else if let target = DeveloperCheckTarget(store) {
         DiagnosticsWorkspace(store:store,target:target).id(target)
       } else if !store.machines.local {
         DashboardRemotePage(store:store)

@@ -30,6 +30,9 @@ struct FleetInspection:Codable {
   // Optional envelope field. Keep the v1 Doctor payload readable by older
   // clients. There is no sensor configuration, detection or identity here.
   var observerSample:AIObserverCoverage.Sample?
+  // Older viewers ignore optional envelope fields but strictly validate
+  // every setting in the v1 payload. Only three coarse enums can travel.
+  var mcpPackages:[String:String]?
   static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
@@ -139,6 +142,12 @@ struct FleetInspection:Codable {
     }
     if let aiPrivacy { guard aiPrivacy,query.name == .doctor,FleetTools.supportsPrivacy(version),
                              (1...4_102_444_800).contains(sampledAt),expiresAt <= sampledAt+900 else { return false } }
+    if let mcpPackages {
+      guard aiPrivacy == true, unavailable == nil, !mcpPackages.isEmpty,
+            mcpPackages.count <= MCPPackageReference.clients.count,
+            mcpPackages.allSatisfy({ MCPPackageReference.clients.contains($0.key) &&
+              MCPPackageReference(rawValue:$0.value) != nil }) else { return false }
+    }
     if let quotaPace { guard quotaPace, query.supportsQuotaPace else { return false } }
     if let resourceScope { guard resourceScope, query.supportsResourceScope else { return false } }
     if let retainedStorage { guard retainedStorage, query.supportsRetainedStorage else { return false } }
@@ -185,6 +194,7 @@ struct FleetInspection:Codable {
     var methods:[String:String]?
     var retries:[String:Int]?
     var observer:AIObserverCoverage.Sample?
+    var packages = [String:String]()
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
       var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
@@ -207,8 +217,11 @@ struct FleetInspection:Codable {
       if include {
         // Personal configuration files stay on the reporting computer.
         // Limit even an authorized, typed receipt to a short review.
-        let snapshot = AIPrivacyEvidence.capture(now:now,details:true)
+        var snapshot = AIPrivacyEvidence.capture(now:now,details:true)
         guard snapshot.valid(platform:platformName,now:now) else { throw FleetTools.corrupt }
+        for id in MCPPackageReference.clients {
+          packages[id] = snapshot.settings[id]?.removeValue(forKey:MCPPackageReference.key)
+        }
         payload["aiPrivacy"] = snapshot.json
       }
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
@@ -231,7 +244,8 @@ struct FleetInspection:Codable {
                 devicePowerScopes:issue == nil ? scopes:nil,labEnergy:issue == nil ? labEnergy:nil,
                 additionalTools:issue == nil ? additional:nil,
                 toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil,
-                toolRetryAt:issue == nil ? retries:nil,observerSample:issue == nil ? observer:nil)
+                toolRetryAt:issue == nil ? retries:nil,observerSample:issue == nil ? observer:nil,
+                mcpPackages:issue == nil && !packages.isEmpty ? packages:nil)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {
@@ -242,7 +256,15 @@ struct FleetInspection:Codable {
     var review:AIPrivacyEvidence?
     if aiPrivacy == true {
       guard expiresAt <= sampledAt+900,
-            let verified = AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt) else { throw FleetTools.corrupt }
+            var verified = AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt),
+            verified.settings.values.allSatisfy({ $0[MCPPackageReference.key] == nil }) else { throw FleetTools.corrupt }
+      if let mcpPackages {
+        for (id,code) in mcpPackages {
+          guard verified.settings[id] != nil else { throw FleetTools.corrupt }
+          verified.settings[id]?[MCPPackageReference.key] = code
+        }
+        guard verified.valid(platform:platform,now:sampledAt) else { throw FleetTools.corrupt }
+      }
       if includePrivacy { review = verified }
     } else if evidence != nil { throw FleetTools.corrupt }
     var result = try FleetToolReports.checked(query,object,at:sampledAt,quotaPace:quotaPace == true,
@@ -349,7 +371,7 @@ struct FleetInspection:Codable {
     var display = FleetToolDisplay(query:query,result:result)
     let explain = !stale && quotaPace == true && query.name == .quotas && FleetTools.supports090(version)
     result["display"] = display.render(stale:stale,platform:platform,at:now,freshUntil:freshUntil,explain:explain)
-    if includePrivacy { result["aiPrivacy"] = evidence }
+    if let review { result["aiPrivacy"] = review.json }
     result["fleet"] = metadata
     result["tool"] = query.name.rawValue
     return result

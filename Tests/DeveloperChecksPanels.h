@@ -31,6 +31,14 @@ inline bool bridge(QJsonObject context,const QString &folder) {
         if (privacy.value("host")!="test-node" || privacy.value("source")!="shared" ||
             !privacy.value("privacy")["detailed"].toBool() || privacy.value("privacy")["support"].toString().isEmpty() ||
             privacy.contains("update") || privacy.contains("expiresAt")) return failure(__LINE__,"shared-privacy-detail");
+        const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto watched=Engine::query({"doctor","--privacy","--monitor",id,"--json","--machine","test-node"},{},context);
+        const auto released=Engine::query({"privacy","--forget",id,"--json"},{},context);
+        const auto monitor=watched.value("privacy")["monitor"].toObject();
+        if (watched.value("source")!="shared" || watched.value("host")!="test-node" ||
+            monitor.value("intervalSeconds")!=30 || monitor.value("summary").toString().isEmpty() ||
+            !monitor.value("rows").toArray().isEmpty() || !released.value("ok").toBool())
+            return failure(__LINE__,"shared-privacy-watch");
     }
     const auto absent=lookup("absent-host");
     if (!absent.contains("error") || absent.contains("display")) return failure(__LINE__,"unavailable-host");
@@ -54,7 +62,7 @@ inline QJsonObject example(const QJsonObject &machine={}) {
     const QJsonObject health{{"title","Low disk space"},{"detail","Review free space before the next build."},
         {"state","warning"},{"warnings",1},{"unknown",1},{"checks",4}};
     const QJsonObject display{{"title","Developer checks"},{"health",health},
-        {"source",host+" · Linux · "+Dashboard::Diagnostics::time(now)},{"rows",rows},
+        {"source",host+" · "+machine.value("platform").toString("Linux")+" · "+Dashboard::Diagnostics::time(now)},{"rows",rows},
         {"notes",QJsonArray{"A missing version means the installation could not be verified."}}};
     QJsonObject payload=QJsonDocument::fromJson(R"data({
       "updateCenter":{"title":"Update Center","summary":"4 updates available · 4 AI tools detected",
@@ -151,9 +159,35 @@ inline QJsonObject privacyFixture() {
 }
 inline Dashboard::DeveloperChecksPanel::Query windowQuery(const QJsonObject &machine) {
     return [machine](const QStringList &args){
+        if (args.value(0)=="privacy" && args.value(1)=="--forget") return QJsonObject{{"ok",true}};
         if (args.value(0)!="doctor") return QJsonObject{{"error","Unexpected fixture request"}};
         auto result=example(machine);
-        if (args.contains("--privacy")) result["privacy"]=privacyFixture();
+        if (args.contains("--privacy")) {
+            auto data=privacyFixture();
+            data["platform"]=machine.value("platform").toString("Linux");
+            if (result.value("source")=="shared") {
+                // A shared report can include process totals, never private preferences.
+                data=QJsonDocument::fromJson(R"shared({
+                  "summary":"1 AI tool observed","note":"Saved permissions require Insights and AI privacy access.",
+                  "detailed":true,"canInspect":false,"support":"Synthetic activity summary",
+                  "observerCoverage":{"rows":[{"title":"Process tree","value":"Unknown"},
+                     {"title":"TCP connections","value":"Unknown"},{"title":"Saved configuration","value":"Unknown"}]},
+                  "apps":[{"id":"ollama","name":"Ollama","state":"info","status":"Observed",
+                    "summary":"Runtime service observed","sections":[
+                      {"id":"activity","title":"Observed activity","rows":[
+                        {"title":"Linked processes","value":"2 observed","state":"info"},
+                        {"title":"TCP connections","value":"Unknown","state":"unknown"}]}
+                    ]}]
+                })shared").object();
+                result["fresh"]=machine.value("fresh");
+                if (args.contains("--monitor")) data["monitor"]=QJsonObject{
+                    {"title","Changes since watch started"},{"summary","No comparable readings"},
+                    {"note","Shared summaries omit detailed privacy checks."}};
+            } else if (!machine.isEmpty()) {
+                result["privacyPermissions"]=QJsonArray{"insights","ai-privacy"};
+            }
+            result["privacy"]=data;
+        }
         if (result.value("source")=="shared") {
             auto center=result.value("updateCenter").toObject();
             center["items"]=QJsonArray{center.value("items").toArray().first()};
@@ -211,6 +245,11 @@ inline bool run() {
         auto *panel=new Panel(nullptr,machine,[=](const QStringList &args)->QJsonObject {
             QMutexLocker guard(&log->lock);
             log->calls.append(args);
+            if (args.value(0)=="privacy") {
+                if (args.size()!=4 || args[1]!="--forget" || QUuid(args[2]).isNull() || args[3]!="--json")
+                    log->invalid=true;
+                return {};
+            }
             if (QThread::currentThread()==owner) log->invalid=true;
             auto response=example(machine);
             if (args.first()=="update" && args.value(1)=="--start") {
@@ -268,7 +307,22 @@ inline bool run() {
             if (test=="expired") response["expiresAt"]=QDateTime::currentSecsSinceEpoch()-1;
             if (test=="stale") response["freshUntil"]=QDateTime::currentSecsSinceEpoch()-1;
             if (!local && args.contains("--inspect")) response["source"]="live";
-            if (args.contains("--privacy")) response["privacy"]=privacyFixture();
+            if (args.contains("--privacy")) {
+                auto data=privacyFixture();
+                if (!local) response["privacyPermissions"]=QJsonArray{"insights","ai-privacy"};
+                if (args.contains("--monitor")) {
+                    const auto session=args.value(args.indexOf("--monitor")+1);
+                    if (session.size()!=36 || QUuid(session).isNull() || args.contains("--refresh")) log->invalid=true;
+                    auto changes=QJsonObject{{"title","Observed changes"},{"summary","Baseline ready"}};
+                    if (log->mutation=="new-snapshot") {
+                        changes["summary"]="Review one change";
+                        changes["rows"]=QJsonArray{QJsonObject{{"title","Synthetic model"},
+                            {"value","Setting changed"},{"note","Snapshot only"},{"state","review"}}};
+                    }
+                    data["monitor"]=changes;
+                }
+                response["privacy"]=data;
+            }
             if ((log->mutation=="recent" || log->mutation=="duplicate") && log->retry>0) {
                 auto center=response["updateCenter"].toObject();
                 auto items=center["items"].toArray();
@@ -371,12 +425,12 @@ inline bool run() {
             checkpoint="preview-"+key;
             QCoreApplication::processEvents();
             QCoreApplication::processEvents();
-            const auto expectedSize=key=="narrow" ? QSize(405,360):QSize(860,690);
+            const auto expectedSize=key.endsWith("narrow") ? QSize(405,360):QSize(860,690);
             if (scroll.size()!=expectedSize) {
                 detail=QString("expected=%1x%2").arg(expectedSize.width()).arg(expectedSize.height());
                 return false;
             }
-            if (key=="narrow" || key=="updates" || key=="system" || key=="tool") {
+            if (key.endsWith("narrow") || key=="updates" || key=="system" || key=="tool" || key=="watch") {
                 QString where;
                 const auto fits=[&] {
                     if (scroll.horizontalScrollBar()->maximum()>0) {
@@ -406,6 +460,9 @@ inline bool run() {
             return fail(__LINE__);
         if (test=="expired" || test=="replaced") {
             if (panel->actions.readable() || control("copyCheckSummary") || control("checkUpdate")) return fail(__LINE__);
+            panel->setView(Panel::Security);
+            if (!ready() || panel->actions.readable() || control("privacyWatch") || control("copyCheckSummary") ||
+                panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
             continue;
         }
         if (legacy || test=="stale") {
@@ -415,6 +472,12 @@ inline bool run() {
                 control("guide-codex") || control("guide-codex-desktop") || !control("diagnosticRecheck"))
                 return fail(__LINE__);
             if (legacy && !panel->findChild<QLabel *>("checkNote")) return fail(__LINE__);
+            panel->setView(Panel::Security);
+            if (!ready() || !log->last().contains("--privacy") || log->last().contains("--inspect") ||
+                control("privacySettingAction") || control("privacyChanges")) return fail(__LINE__);
+            if (legacy && (panel->findChild<QWidget *>("privacyReport") || !panel->findChild<QLabel *>("privacyNotice")))
+                return fail(__LINE__);
+            if (!legacy && !panel->actions.historical()) return fail(__LINE__);
             continue;
         }
         if (test=="managed") {
@@ -436,7 +499,8 @@ inline bool run() {
             copy!="Synthetic health summary" || !click("openUpdateCenter") || route!="updates") return fail(__LINE__);
         checkpoint="overview-target";
         if (!DiagnosticTest::disclosure(control("otherChecks")) ||
-            !DiagnosticTest::clickAt(control("openPrivacy"),QPoint(4,4))) return fail(__LINE__);
+            !DiagnosticTest::clickAt(control("openPrivacy"),QPoint(4,4)) || route!="security") return fail(__LINE__);
+        panel->setView(Panel::Security);
         if (!ready() || !log->last().contains("--privacy") || log->last().contains("--inspect") ||
             !capture("privacy") || !click("copyCheckSummary") || copy!="Synthetic permission summary") return fail(__LINE__);
         checkpoint="monitoring-coverage";
@@ -452,9 +516,42 @@ inline bool run() {
             readings.last()->text()!="Network sampling · Unavailable" || control("privacySettingAction") ||
             !click("privacyMonitoringCoverage") || readings.last()->isVisible() || log->count()!=priorCalls)
             return fail(__LINE__);
+        checkpoint="watch-start";
+        auto *watchTimer=panel->findChild<QTimer *>("privacyWatchTimer");
+        auto *picker=panel->findChild<QComboBox *>("privacyPicker");
+        if (!picker || !watchTimer || watchTimer->interval()!=30000 || watchTimer->isActive() ||
+            log->last().contains("--monitor") || control("closePrivacy")) return fail(__LINE__);
+        picker->setCurrentIndex(1);
+        if (!click("privacyWatch") || !ready() || !watchTimer->isActive() || control("privacyChanges") ||
+            !log->last().contains("--monitor") || log->last().contains("--inspect") ||
+            !panel->findChild<QLabel *>("privacyWatchSummary") ||
+            panel->findChild<QLabel *>("privacyWatchSummary")->text()!="Baseline ready") return fail(__LINE__);
+        const auto session=log->last().value(log->last().indexOf("--monitor")+1);
+        log->alter("new-snapshot");
+        if (!QMetaObject::invokeMethod(watchTimer,"timeout",Qt::DirectConnection) || !ready() ||
+            !log->last().contains(session) || log->last().contains("--inspect") ||
+            !panel->findChild<QComboBox *>("privacyPicker") ||
+            panel->findChild<QComboBox *>("privacyPicker")->currentData()!="codex" ||
+            !click("privacyChanges") || !panel->findChild<QLabel *>("privacyChangeRow") ||
+            !click("copyCheckSummary") || copy!="Synthetic permission summary") return fail(__LINE__);
+        if (!capture("watch")) return fail(__LINE__);
+        scroll.resize(405,360);
+        if (!capture("watch-narrow")) return fail(__LINE__);
+        scroll.resize(860,690);
         if (!click("diagnosticRecheck") || (!local && !confirm(true,"Insights")) || !ready() ||
-            !log->last().contains("--inspect") || !log->last().contains("--privacy") || !click("closePrivacy")) return fail(__LINE__);
+            !log->last().contains("--inspect") || !log->last().contains("--privacy") || !log->last().contains(session))
+            return fail(__LINE__);
+        log->alter({});
+        if (!click("privacyWatch") || !ready() || watchTimer->isActive() || control("privacyChanges") ||
+            log->last()!=QStringList{"privacy","--forget",session,"--json"}) return fail(__LINE__);
+        if (!click("privacyWatch") || !ready() || log->last().contains(session)) return fail(__LINE__);
+        const auto nextSession=log->last().value(log->last().indexOf("--monitor")+1);
+        surface.hide();
+        if (watchTimer->isActive() || panel->actions.readable() || control("privacyChanges") ||
+            log->last()!=QStringList{"privacy","--forget",nextSession,"--json"}) return fail(__LINE__);
         panel->setView(1);
+        surface.show();
+        if (!ready() || log->last().contains("--privacy") || log->last().contains("--monitor")) return fail(__LINE__);
         if (!capture("updates") || bool(control("checkUpdate"))!=local || bool(control("updateHistory"))!=local ||
             bool(control("toolUpdateHistory"))!=local ||
             panel->findChild<QTableWidget *>() || !control("tool-gemini") || control("tool-gemini")->isVisible()) return fail(__LINE__);
@@ -688,7 +785,8 @@ inline bool run() {
             return fail(__LINE__);
         if (!local) {
             panel->setView(0);
-            if (!click("openPrivacy") || !ready() || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
+            panel->setView(Panel::Security);
+            if (!ready() || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
             checkpoint="historical-coverage";
             auto historical=privacyFixture();
             historical["detailed"]=false;
@@ -706,9 +804,10 @@ inline bool run() {
             panel->actions.changed();
             if (!control("privacyMonitoringCoverage") || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
             checkpoint="revoked-privacy";
+            if (!click("privacyWatch") || !ready()) return fail(__LINE__);
             panel->actions.revoke();
             if (control("system-capacity") || control("copyCheckSummary") || control("privacyMonitoringCoverage") ||
-                panel->actions.readable() ||
+                watchTimer->isActive() || panel->actions.readable() || !log->last().contains("--forget") ||
                 panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
         }
     }

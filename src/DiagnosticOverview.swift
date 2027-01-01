@@ -95,15 +95,18 @@ struct DiagnosticsWorkspace:View {
   }
 
   @ViewBuilder private var content:some View {
-    switch store.diagnosticsSection {
-    case .updates: UpdateCenterView(store:store,checks:checks)
-    case .system: DiagnosticSystemView(store:store,checks:checks)
-    case .overview:
-      if checks.privacyVisible { DiagnosticsPrivacy(checks:checks) }
-      else if !store.machines.local { DashboardRemotePage(store:store) }
-      else if let data = store.data { DiagnosticsView(store:store,d:data) }
-      else { ProgressView("Opening local readings…").frame(maxWidth:.infinity,maxHeight:.infinity) }
-    case .incidents: EmptyView()
+    if checks.privacyVisible {
+      SecurityWorkspace(checks:checks)
+    } else {
+      switch store.diagnosticsSection {
+      case .updates: UpdateCenterView(store:store,checks:checks)
+      case .system: DiagnosticSystemView(store:store,checks:checks)
+      case .overview:
+        if !store.machines.local { DashboardRemotePage(store:store) }
+        else if let data = store.data { DiagnosticsView(store:store,d:data) }
+        else { ProgressView("Opening local readings…").frame(maxWidth:.infinity,maxHeight:.infinity) }
+      case .incidents: EmptyView()
+      }
     }
   }
 
@@ -126,7 +129,6 @@ struct DiagnosticsWorkspace:View {
     }
     .onChange(of:store.diagnosticsSection) { _,_ in
       checks.review = nil
-      if checks.privacyVisible { checks.closePrivacy() }
     }
     .onReceive(Timer.publish(every:5,on:.main,in:.common).autoconnect()) { date in checks.tick(at:stamp(date)) }
     .task(id:checks.report?.expiresAt) {
@@ -140,20 +142,44 @@ struct DiagnosticsWorkspace:View {
   }
 }
 
-private struct DiagnosticsPrivacy:View {
+private struct SecurityWorkspace:View {
   @ObservedObject var checks:DiagnosticsModel
+  private var watching:Bool { checks.monitor != nil }
+  private var help:String {
+    checks.target.machine == nil ?
+      "Compare local snapshots in memory every 30 seconds while this page is open." :
+      "Compare saved reports in memory every 30 seconds. Use Recheck to request a fresh report."
+  }
+  private var watch:some View {
+    Toggle("Watch changes",isOn:Binding(get:{ watching },set:checks.watch))
+      .toggleStyle(.switch).tint(accent)
+      .disabled(checks.busy || checks.review != nil)
+      .help(help)
+      .accessibilityHint(Text(verbatim:help))
+      .accessibilityIdentifier("security.watch")
+  }
   var body:some View {
     VStack(alignment:.leading,spacing:10) {
-      HStack(spacing:12) {
-        Button("Overview",systemImage:"chevron.left") { checks.closePrivacy() }.keyboardShortcut(.cancelAction)
-        Text("Privacy & permissions").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-        Spacer()
-        DiagnosticActions(checks:checks)
+      ViewThatFits(in:.horizontal) {
+        HStack(spacing:12) {
+          watch.fixedSize()
+          Spacer(minLength:8)
+          DiagnosticActions(checks:checks)
+        }
+        VStack(alignment:.leading,spacing:8) { watch; DiagnosticActions(checks:checks) }
       }
       if let report = checks.report,let privacy = report.privacy {
         let old = checks.historical || privacy["historical"] as? Bool == true
-        Text(verbatim:(old ? "Historical · ":"") + report.source).foregroundStyle(old ? Color.orange:soft).font(.callout)
-        AIPrivacyView(report:privacy,managed:checks.target.machine != nil,historical:old)
+        TimelineView(.periodic(from:.now,by:5)) { clock in
+          let age = duration(max(0,stamp(clock.date)-report.captured)) + " ago"
+          let origin = privacy["source"] as? String ?? report.source
+          let scope = report.requiresPrivacy ? "AI privacy access":""
+          let historical = old && origin != "Historical report" ? "Historical":""
+          let parts = [report.host,origin == report.host ? "":origin,scope,historical,age]
+          Label(parts.filter { !$0.isEmpty }.joined(separator:" · "),systemImage:old ? "clock":"camera.viewfinder")
+            .foregroundStyle(old ? Color.orange:soft).font(.callout).fixedSize(horizontal:false,vertical:true)
+        }
+        AIPrivacyView(report:privacy,managed:checks.target.machine != nil,historical:old,watching:watching)
       } else if checks.busy {
         ProgressView("Reading AI app settings and activity…").frame(maxWidth:.infinity,maxHeight:.infinity)
       } else {
@@ -330,20 +356,20 @@ struct DiagnosticOverview<Details:View,Tools:View>:View {
     let summary = checks.report?.privacy?["summary"] as? String ?? "Review AI app access and activity"
     let scope = store.machines.local ? "Review AI settings, connections and recorded requests." :
       "Opens the selected computer’s saved report."
-    return Button { checks.showPrivacy() } label: {
+    return Button { store.navigate(.security) } label: {
       HStack(spacing:12) {
-        Image(systemName:"hand.raised.fill").font(.system(size:19)).foregroundStyle(accent)
+        Image(systemName:"lock.shield").font(.system(size:19)).foregroundStyle(accent)
           .frame(width:36,height:36).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
           .accessibilityHidden(true)
         VStack(alignment:.leading,spacing:4) {
-          Text("Privacy & permissions").font(.headline)
+          Text("Security & Privacy").font(.headline)
           Text(verbatim:summary).font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
           Text(verbatim:scope).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
         }
         Spacer()
         Image(systemName:"chevron.right").foregroundStyle(accent)
       }.frame(maxWidth:.infinity,minHeight:60,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle()).modifier(Panel())
-    }.buttonStyle(.plain).disabled(checks.busy).help(scope + " Connection contents and addresses are excluded.")
+    }.buttonStyle(.plain).help(scope + " Connection contents and addresses are excluded.")
   }
 
   @ViewBuilder private var priorities:some View {

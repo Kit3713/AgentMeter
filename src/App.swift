@@ -215,9 +215,8 @@ struct RootView: View {
       return !store.setup && store.canFindSession
     }
     if item.action == #selector(closeInspector) {
-      let privacy = store.diagnosticsController?.privacyVisible == true && store.diagnosticsController?.current == true
-      item.title = privacy ? "Back to Diagnostics" : store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
-      return !store.setup && (privacy || store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
+      item.title = store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
+      return !store.setup && (store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
     }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }

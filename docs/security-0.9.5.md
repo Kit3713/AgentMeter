@@ -1,0 +1,54 @@
+# Security & Privacy · 0.9.5 development
+
+[Milestone](https://github.com/Kit3713/AgentMeter/milestone/4) · [Workspace issue](https://github.com/Kit3713/AgentMeter/issues/33) · [Ongoing security board](https://github.com/users/Kit3713/projects/1)
+
+**0.9.5 is in development.** The [stable download](https://github.com/Kit3713/AgentMeter/releases/latest) still uses Diagnostics for privacy review. The following instructions apply to a build of the development branch.
+
+![Windows reporter with synthetic saved settings, access expiry and selected scope](../website/static/security-preview.png)
+
+## Try a comparison
+
+Open **Security & Privacy** with ⌘8 on macOS or Ctrl+8 in Qt. Select the computer where the tool ran. Check the report time, the permissions and **Monitoring coverage** before interpreting a missing reading. Review the current flags even if you just installed the app. The initial snapshot does not make a risky setting safe.
+
+Turn on **Watch changes** to compare the selected computer with its first eligible reading. For example, change a harmless setting in a disposable test profile and wait for the next sample. Local review can compare saved preferences, reported app versions, app declarations, linked tool categories, process counts and TCP categories. A difference after an update cannot establish that the update caused it. An exact package reference cannot establish what code ran.
+
+```sh
+agentmeter privacy
+agentmeter privacy --watch --samples 3 --json
+agentmeter privacy --machine studio --watch --samples 3 --json
+agentmeter privacy --machine studio --inspect --json
+```
+
+Replace `studio` with an existing machine. The CLI watch emits one line per check including the first. It waits 30 seconds between checks. Omit `--samples` to continue until interrupted. A single review also remains available via `doctor --privacy`. The CLI watch and desktop sessions are independent. Requesting an explicit inspection is a separate operation.
+
+### Scope and gaps
+
+- Watching a selected host reads permitted reports on the controller. It does not start remote polling. A basic report can compare already-shared process and child counts for supported providers. Absence of a provider or a count stays unknown. Detailed settings and connection checks require Insights and AI privacy permission. A **Recheck** can request a new authorized snapshot. The reporter supplies the evidence, including on a headless installation.
+- Inactive, stale or inaccessible samples cannot report current differences. A scoped receipt expires after at most 15 minutes, or earlier when its grant ends. Selection, identity, scope and clock changes can start a new comparison. A repeated cached sample adds no independent evidence. Older reporters may lack some readings.
+- The comparison is held in the viewer process. Leaving the workspace or stopping watch discards its baseline. The engine bounds comparisons to eight concurrent sessions and expires idle baselines after two minutes. There is no new on-disk watch history. The existing Fleet snapshot cache retains its existing lifetime. Redacted support text and the agent plugin omit this comparison. There is no new privileged service, block rule, hook installation or incident feed.
+
+### What counts as a difference?
+
+The [comparison engine](../src/Engine/PrivacyMonitor.swift) pairs observations for the same computer, evidence scope, tool and field. For baseline keys B and current keys C, the denominator is the number of keys in their intersection. The numerator counts pairs with unequal values. The comparison excludes instructions, ambiguous controls and unknown values. A current flag without an earlier value can be shown for review separately. No overlap produces an unavailable result. A setting changed and restored between two samples may never appear. A value that returns to baseline stops counting as a difference.
+
+Process counters describe observed process populations. TCP comparisons require a complete eligible snapshot for that tool. A connection can be inbound or outbound. Non-loopback does not prove an internet connection, an upload or a particular destination. OS permissions and package declarations describe possible access. They cannot establish that an operation happened.
+
+### Package review
+
+The configuration reader checks selected bare `npx` and `uvx` launch forms in Codex and Grok TOML and Gemini JSON. It prioritizes recognizable floating references, then unknown selectors, then exact versions. It never executes the command. It omits names, arguments and package details from the resulting category. Disabled configurations, arbitrary wrappers, remote services, Claude project/user definitions and unsupported files do not establish a pin. The optional field requires the existing privacy grant. Earlier reports without the field stay readable.
+
+## What is proven
+
+Local preflight on January 1, 2027 UTC, using disposable profiles. These are development results. Hosted operating-system checks and release validation remain separate.
+
+| Check | Evidence | Limit |
+| --- | --- | --- |
+| Shared engine | 1,054 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
+| Desktops | 35 native dashboard checks and five Qt suites passed on a Mac. The Qt desktop and panels also passed at 125% and 150% offscreen scaling. | Physical Windows DPI, native Linux desktop interaction and assistive technology still need verification. |
+| [Linux](../Observers/Linux/README.md) | Linux 6.12, x86-64, btrfs. Four unprivileged controlled one-byte self-reads passed. A separate inotify check observed creation and atomic replacement of a disposable configuration. | Unprivileged fanotify masks other process IDs. inotify cannot identify the writer. |
+| [Windows](../Observers/Windows/README.md) | Windows 10.0.26300, x64. Three controlled 37-byte reads were corroborated. None of nine idle, seek-only or EOF controls produced a positive read. Nine file-change trials passed. | The child cooperated. These tests do not attribute arbitrary file reads or identify the writer of a settings change. |
+| [macOS](../Observers/macOS/README.md) | Three runs of a vnode notification check detected a write and replacement of a disposable file. Neighboring file writes were excluded. | A notification on an object has no reliable actor or file content. Endpoint Security live delivery remains untested. |
+
+The Linux and Windows hosts lacked a Swift compiler. Their native probes ran on those hosts and the synthetic Swift handoffs were tested separately on macOS. The hosted workflow runs the combined checks. A skip due to missing kernel support must never count as a successful observation.
+
+The OS probes run only during development tests. Installed app features use snapshots. The synthetic [device survey replay](../Tests/ObserverScenarios.swift) tests classification given three signals. None of these results proves live visibility into security-chip queries, device identifiers or security product checks. Read the [remaining approval, event and operator requirements](../TODO-0.9.4.md) before extending coverage.

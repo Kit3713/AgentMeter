@@ -15,7 +15,7 @@ namespace Dashboard {
 
 enum class Page {
     Agents, Execution, History, Analytics, Quotas, Costs, Performance, Storage, IO,
-    Local, Lab, Machines, Management, Diagnostics, Incidents,
+    Local, Lab, Machines, Management, Diagnostics, Incidents, Security,
 };
 
 struct Destination {
@@ -41,6 +41,7 @@ inline const QList<Section> &sections()
         {"Local AI", {{Page::Local, "Overview"}, {Page::Lab, "Model lab"}}},
         {"Fleet", {{Page::Machines, "Machines"}, {Page::Management, "Management"}}},
         {"Diagnostics", {{Page::Diagnostics, "Overview"}, {Page::Incidents, "Incidents"}}},
+        {"Security & Privacy", {{Page::Security, "Security & Privacy"}}},
     };
     return items;
 }
@@ -200,7 +201,8 @@ class Panels final : public QWidget {
         case Page::IO:
         case Page::Local:
         case Page::Machines:
-        case Page::Diagnostics: return nullptr;
+        case Page::Diagnostics:
+        case Page::Security: return nullptr;
         }
         Q_UNREACHABLE();
     }

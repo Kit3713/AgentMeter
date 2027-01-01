@@ -8,6 +8,7 @@ struct DeveloperCheckOptions {
   let refresh:Bool
   let inspect:Bool
   let privacy:Bool
+  let monitor:UUID?
   let change:Preference?
   // Only an explicit inventory recheck can request the signed Mac CLI's
   // version. Publisher checks, timer polls and privacy reports stay passive.
@@ -20,7 +21,7 @@ struct DeveloperCheckOptions {
   init(_ args:[String],updatesOnly:Bool) throws {
     let invalid = EngineFailure(updatesOnly ? UpdateCenter.help : DeveloperDiagnostics.help)
     let switches:Set<String> = ["--refresh","--inspect","--privacy","--json","--apply","--all"]
-    let values:Set<String> = ["--machine","--tool","--defer","--restore","--version"]
+    let values:Set<String> = ["--machine","--tool","--defer","--restore","--version","--monitor"]
     var it = args.makeIterator(), flags = [String:String]()
     while let key = it.next() {
       guard flags[key] == nil else { throw invalid }
@@ -33,6 +34,8 @@ struct DeveloperCheckOptions {
     refresh = flags["--refresh"] != nil
     inspect = flags["--inspect"] != nil
     privacy = flags["--privacy"] != nil
+    monitor = flags["--monitor"].flatMap(UUID.init(uuidString:))
+    guard flags["--monitor"] == nil || (privacy && monitor != nil) else { throw invalid }
     tool = flags["--tool"]
     let all = flags["--all"] != nil
     guard !(all && (!updatesOnly || tool != nil)), !(inspect && refresh),

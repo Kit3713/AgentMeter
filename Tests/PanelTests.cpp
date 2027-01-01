@@ -177,6 +177,8 @@ bool fleet()
     for (const auto &value : catalog.value("tools").toArray()) {
         const auto entry = value.toObject();
         managed.insert(entry.value("area").toString() + "/" + entry.value("page").toString());
+        // The viewer's dedicated privacy route shares the scoped doctor tool.
+        if (entry.value("name")=="doctor") managed.insert("Security & Privacy/Security & Privacy");
     }
     if (local != managed) {
         qWarning() << "Qt pages missing a Fleet tool" << (local-managed)

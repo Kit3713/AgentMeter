@@ -129,7 +129,7 @@ class DesktopExercise final : public QObject {
         {Qt::Key_BracketRight, true, "Diagnostics", "System & drivers", false},
         {Qt::Key_BracketRight, true, "Diagnostics", "Incidents", true},
         {Qt::Key_BracketRight, true, "Diagnostics", "Overview", false},
-        {Qt::Key_8, false, "Fleet", "Machines", false},
+        {Qt::Key_8, false, "Security & Privacy", "Security & Privacy", false},
         {Qt::Key_9, false, "Usage", "Analytics", true},
         {Qt::Key_BracketRight, true, "Usage", "Quotas", false},
         {Qt::Key_BracketLeft, true, "Usage", "Analytics", true},
@@ -154,7 +154,7 @@ class DesktopExercise final : public QObject {
             auto *find = window->findChild<QPushButton *>("findReporters");
             if (!settings || settings->isEnabled() || !find || find->isEnabled()) return fail(__LINE__);
             if (heading->text() != "Activity" || tabs->currentIndex() != 0 ||
-                window->findChildren<QPushButton *>("nav").size() != 7) return fail(__LINE__);
+                window->findChildren<QPushButton *>("nav").size() != 8) return fail(__LINE__);
             if (!realGlyphs(tabs)) return fail(__LINE__);
             if (!checkSelectorResize()) return fail(__LINE__);
             window->resize(690, 300);

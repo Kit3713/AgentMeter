@@ -255,7 +255,18 @@ inline QIcon sectionIcon(int index, const QColor &active = Dashboard::activeColo
             p.drawLine(12,7,12,12);
             p.drawPoint(12,16);
             break;
-        case 7: // Settings
+        case 7: { // Security & Privacy
+            QPainterPath shield;
+            shield.moveTo(12,2); shield.lineTo(20,5); shield.lineTo(20,10);
+            shield.cubicTo(20,16,16,20,12,22);
+            shield.cubicTo(8,20,4,16,4,10);
+            shield.lineTo(4,5); shield.closeSubpath();
+            p.drawPath(shield);
+            p.drawEllipse(10,8,4,4);
+            p.drawLine(12,12,12,15);
+            break;
+        }
+        case 15: // Settings
             p.drawEllipse(5,5,14,14);
             p.drawEllipse(9,9,6,6);
             for (int i = 0; i < 8; ++i) {

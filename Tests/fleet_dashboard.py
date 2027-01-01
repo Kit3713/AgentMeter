@@ -43,7 +43,7 @@ def stress(folder, query):
         full = [row for row in machines[1:] if "pages" in row or "sharedReport" in row]
         assert len(full) == (1 if flags else 0)
         if full:
-            assert full[0]["host"] == "machine14" and len(full[0]["pages"]) == 14
+            assert full[0]["host"] == "machine14" and len(full[0]["pages"]) == 15
             assert len(full[0]["sharedReport"]["history"]) == 60
         size = len(json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode())
         assert size < (524_288 if flags else 131_072)
@@ -102,7 +102,7 @@ def check(program, load=False):
             assert len(selected["dashboard"]) == 4 and len(expanded) == 1
             row = expanded[0]
             assert row["host"] == card["host"] and row["selectionKey"] == card["selectionKey"]
-            assert len(row["pages"]) == 14 and row["mode"] == "report"
+            assert len(row["pages"]) == 15 and row["mode"] == "report"
             assert not row["controlRoute"] and not any(page["automatic"] for page in row["pages"].values())
             assert row["sharedReport"]["childWriteBytesPerSecond"] == 350_000
             assert row["pages"]["Storage/Overview"]["permission"] == "storage"
@@ -114,7 +114,7 @@ def check(program, load=False):
                 assert row["sharedReport"]["totalTokens"] == 1425
         filtered = query("manage", "list", "--dashboard", "--host", "builder")
         assert [row["host"] for row in filtered["dashboard"]] == ["@local", "builder"]
-        assert len(filtered["dashboard"][1]["pages"]) == 14
+        assert len(filtered["dashboard"][1]["pages"]) == 15
         return query("manage", "list", "--dashboard", "--selected", "builder")
 
 
@@ -130,4 +130,4 @@ if __name__ == "__main__":
     else:
         for machine in output["dashboard"]:
             print(machine["label"], machine["state"], machine["overview"], sep=" · ")
-        print("PASS - isolated previews, permissions, 14 dashboard pages and shared report privacy")
+        print("PASS - isolated previews, permissions, 15 dashboard pages and shared report privacy")

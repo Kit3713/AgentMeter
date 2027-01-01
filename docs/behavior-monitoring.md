@@ -1,4 +1,4 @@
-# AI behavior monitoring · 0.9.4
+# AI behavior monitoring
 
 The [security roadmap](../TODO-0.9.4.md) tracks approvals, remaining engineering and required live tests.
 
@@ -6,7 +6,7 @@ The [security roadmap](../TODO-0.9.4.md) tracks approvals, remaining engineering
 
 ## What a user can check
 
-Select this computer or a managed computer and open **Diagnostics → Privacy & permissions**. Check **Monitoring coverage** for the source and limits of each observation. A saved headless sample and a dashboard sample can have different ages. The machine running the dashboard cannot fill gaps in another machine's report.
+Select this computer or a managed computer and open [Security & Privacy](security-0.9.5.md) in development builds or **Diagnostics → Privacy & permissions** in 0.9.4. Check **Monitoring coverage** for the source and limits of each observation. A saved headless sample and a dashboard sample can have different ages. The machine running the dashboard cannot fill gaps in another machine's report.
 
 ```sh
 agentmeter doctor --json

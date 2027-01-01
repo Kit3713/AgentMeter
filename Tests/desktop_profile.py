@@ -215,7 +215,7 @@ def verify(desktop, cli):
             for log in logs:
                 log.close()
         assert initial == {f.relative_to(outer): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
-    print("PASS  Two private Qt windows, seven sections and fifteen views, scrolling, live CLI and second launches")
+    print("PASS  Two private Qt windows, eight sections and sixteen views, scrolling, live CLI and second launches")
 
 
 if __name__ == "__main__":

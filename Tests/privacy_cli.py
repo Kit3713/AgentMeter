@@ -56,6 +56,12 @@ def check(executable):
         assert call("doctor")["privacy"]["detailed"] is False
         assert call("doctor")["privacy"]["detected"] == 0
         raw = call("doctor", "--privacy")
+        assert call("privacy")["privacy"]["detected"] == raw["privacy"]["detected"]
+        watch = call("privacy", "--watch", "--samples", "1")
+        assert watch["monitor"]["state"] == "baseline" and watch["reviewCount"] > 0
+        assert "doctor" not in watch and "apps" not in watch
+        call("privacy", "--watch", "--samples", "0", reject=True)
+        call("privacy", "--watch", "--inspect", reject=True)
         detail = raw["privacy"]
         apps = {item["id"]: item for item in detail["apps"]}
         assert set(apps) == {"codex", "gemini", "claude", "ollama"}, sorted(apps)
@@ -87,6 +93,10 @@ def check(executable):
             (target / (host + ".agentmeter.json")).write_text(json.dumps(report), encoding="utf-8")
         for host in ("studio", "past"):
             selected = call("doctor", "--machine", host, "--privacy")
+            observed = call("privacy", "--machine", host, "--watch", "--samples", "1")
+            assert observed["host"] == host and observed["source"] == "shared"
+            assert observed["monitor"]["state"] == ("paused" if host=="past" else "baseline")
+            assert "apps" not in observed and "privacyPermissions" not in observed
             assert selected["source"] == "shared" and selected["host"] == host
             pane = selected["privacy"]
             assert pane["platform"] == "Linux" and pane["historical"] == (host == "past")

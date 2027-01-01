@@ -122,7 +122,7 @@ bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource)
     const auto storage=[&] { return visibleBody() && visibleBody()->objectName()=="storageOverview"; };
     const auto concealed=[this] {
         if (!rail->isVisible() || !workspace->isVisible() || status->isVisible() || !metrics->isHidden() ||
-            traffic->isVisible() || insights->isVisible() || details->isVisible() || providerCaption->isVisible() ||
+            traffic->isVisible() || insights->isVisible() || security->isVisible() || details->isVisible() || providerCaption->isVisible() ||
             connection->isVisible()) return false;
         for (auto *provider : std::as_const(providers)) if (provider->isVisible()) return false;
         return true;
@@ -161,6 +161,29 @@ bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource)
         if (item.page==Page::Machines || item.page==Page::Management) continue;
         navigate(item.page);
         display(snapshot);
+        if (item.page==Page::Security) {
+            const auto opened=[&](const QString &host) {
+                return wait([&]{return machineChecks && machineChecks->isSecurity() && machineChecks->isVisible() &&
+                    !machineChecks->actions.busy && machineChecks->actions.host==host;}) &&
+                    machineChecks->actions.readable() && machineChecks->actions.privacy && !machinePanel &&
+                    machineChecks->findChild<QAbstractButton *>("privacyWatch") &&
+                    !machineChecks->actions.watching() && !machineChecks->findChild<QPushButton *>("privacySettingAction") &&
+                    heading->text()==QString::fromLatin1(section.name) && concealed();
+            };
+            if (!opened("test-headless") || machineChecks->actions.report.contains("privacyPermissions") ||
+                machineChecks->findChild<QAbstractButton *>("privacy-0-settings")) return fail(__LINE__);
+            screenshot("security");
+            machineChecks->findChild<QAbstractButton *>("privacyWatch")->click();
+            if (!wait([&]{return machineChecks->actions.watching() && !machineChecks->actions.busy;}) ||
+                !choose("test-win") || !opened("test-win") || !machineChecks->actions.historical() ||
+                !choose("test-desk") || !opened("test-desk") ||
+                machineChecks->actions.report.value("privacyPermissions").toArray()!=QJsonArray{"insights","ai-privacy"} ||
+                !machineChecks->findChild<QAbstractButton *>("privacy-0-settings")) return fail(__LINE__);
+            screenshot("security-granted");
+            if (!choose("test-headless") || !opened("test-headless") ||
+                machineChecks->findChild<QAbstractButton *>("privacy-0-settings")) return fail(__LINE__);
+            continue;
+        }
         if (!shared() || !concealed() || currentPage!=item.page || machinePanel->selectedMachine()!="test-headless" ||
             heading->text()!=QString::fromLatin1(section.name) || machineChoice->accessibleName()!="test-headless")
             return fail(__LINE__);

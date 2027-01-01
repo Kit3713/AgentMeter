@@ -14,7 +14,7 @@ import tempfile
 
 # Every public entry point must map to a read or a concrete controller task.
 # A profile-specific requirement below must also be visible in manage tools.
-ALIASES = {"--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas",
+ALIASES = {"privacy": "doctor", "--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas",
            "power": "impact", "timer": "timers", "watchdog": "timers"}
 CONTROLLER = {"report", "fleet", "machines", "manage", "days", "mcp"}
 REQUIREMENTS = {"phone": "Phone pairing and status line", "statusline": "Phone pairing and status line",
@@ -222,6 +222,8 @@ def review_options(schema, tools, actions, limits):
     assert remaining["mcp"] <= {"help"}
     if "help" in flags["mcp"]:
         route("mcp", "help", "mcp")
+    route("privacy", "machine", "fleet")
+    route("privacy", "inspect watch samples", "doctor")
     route("doctor update", "machine", "fleet")
     route("doctor update", "inspect", "doctor")
     route("doctor", "privacy", "doctor")

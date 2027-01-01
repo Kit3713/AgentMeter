@@ -209,7 +209,8 @@ struct Report {
       agentmeter --version [--json]    identify the installed helper
       agentmeter diagnose              resource warnings and session changes
       agentmeter doctor [--inspect] [--machine HOST]   AI tool versions, drivers and system checks
-      agentmeter doctor --privacy [--inspect] [--machine HOST]   AI app access and observed behavior
+      agentmeter privacy [--inspect | --watch] [--machine HOST]   Review AI access or watch for changes
+      agentmeter doctor --privacy [--inspect] [--machine HOST]   Same privacy report for existing scripts
       agentmeter update --all [--machine HOST]   open Update Center for the selected computer
       agentmeter update --tool ID --refresh [--machine HOST]   check a publisher from this viewer
       agentmeter update --history       review, resume or remove saved local downloads

@@ -2,7 +2,7 @@
 
 [AgentMeter](../README.md) · [Guides](../README.md#guides) · [How we measure](measurement-audit.md)
 
-Start with a task below, then jump to the [seven sections](#dashboard-and-command-line) or read the [CLI reference for agents](agent-cli.md).
+Start with a task below, then jump to the [eight sections](#dashboard-and-command-line) or read the [CLI reference for agents](agent-cli.md).
 
 ## What to check before the next build
 
@@ -10,7 +10,7 @@ Start with a task below, then jump to the [seven sections](#dashboard-and-comman
 - **What needs attention?** Look for verified Claude waits or create [watchdog timers](watchdog-timers.md) in the app, CLI or [Claude Code and Codex plugins](agent-plugins.md).
 - **Where did the work happen?** Choose a machine in the sidebar. [Day history](day-history.md) compares dates and weekdays on that computer or across Fleet. [Headless reporters](fleet-dashboard.md) can show host load and supported AI services even when the reporting user has no active agent.
 - **What did the build leave behind?** Compare [retained files](storage-folders.md) with writes by compilers and other children. Check [estimated power](power.md), covered energy and a [monthly energy budget](finance.md).
-- **What did an AI app do?** Open [Privacy & permissions](ai-privacy.md) under Diagnostics. Compare recorded requests and child processes with saved settings and OS permissions. Read [what the evidence can tell you](ai-privacy-research.md).
+- **What did an AI app do?** Open [Security & Privacy](security-0.9.5.md). Compare recorded requests and child processes with saved settings and OS permissions. Read [what the evidence can tell you](ai-privacy-research.md).
 - **Is this environment current?** Check [System & drivers](developer-system.md), compare installed versions in [Update Center](verified-updates.md) and review the matching package.
 
 Read the [community research behind 0.9.0](usage-research-0.9.md), the [0.9.1 power checks on three platforms](verification-0.9.1.md) and the [Fleet connection evaluation](fleet-transport-research.md).
@@ -50,7 +50,7 @@ Open a provider in the sidebar and select **Models**. Choose a model to compare 
 
 Use the same commands on all three platforms. With the dashboard closed, check `agentmeter index preview --json` and run `agentmeter index update --json` to import new records. See [archive migration, backups and recovery](history.md) before changing retention.
 
-Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Each shortcut opens the first view in that section. Move between views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt.
+Press ⌘1 through ⌘8 on Mac or Ctrl+1 through Ctrl+8 on Windows and Linux. Each shortcut opens the first view in that section. Move between views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt.
 
 | Key | Section | Views | Terminal example |
 |---|---|---|---|
@@ -60,7 +60,8 @@ Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Ea
 | 4 | [Storage](storage.md) | Overview, Live I/O | `agentmeter storage --since 7d --json` |
 | 5 | Local AI | Overview, [Model lab](laboratory.md) | `agentmeter lab --since 24h --details --json` |
 | 6 | Fleet | [All machines](fleet-dashboard.md), [Connections](../FLEET.md), [Management](fleet-management.md) | `agentmeter manage list --dashboard --json` |
-| 7 | Diagnostics | [Overview and incidents](diagnostics.md), [Privacy](ai-privacy.md), [Update Center](verified-updates.md), [System & drivers](developer-system.md) | `agentmeter doctor --privacy` |
+| 7 | Diagnostics | [Overview and incidents](diagnostics.md), [Update Center](verified-updates.md), [System & drivers](developer-system.md) | `agentmeter doctor` |
+| 8 | [Security & Privacy](security-0.9.5.md) | [App access](ai-privacy.md), changes and [monitoring coverage](behavior-monitoring.md) | `agentmeter privacy --watch` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](../Desktop/README.md#agent-queries) and [platform differences](../Desktop/README.md#platform-differences).
 

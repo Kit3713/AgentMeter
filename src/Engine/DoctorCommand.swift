@@ -4,13 +4,22 @@ import AgentMeterCore
 extension DeveloperDiagnostics {
   static func run(_ flags:[String],now:Int,updatesOnly:Bool = false) throws -> ObjectMap {
     let query = try DeveloperCheckOptions(flags,updatesOnly:updatesOnly)
+    do { return try evaluate(query,now:now,updatesOnly:updatesOnly) }
+    catch {
+      if let id = query.monitor { PrivacyMonitor.shared.forget(id) }
+      throw error
+    }
+  }
+
+  private static func evaluate(_ query:DeveloperCheckOptions,now:Int,updatesOnly:Bool) throws -> ObjectMap {
     let start = ProcessInfo.processInfo.systemUptime
     #if os(macOS)
     if AppleAgyVersion.requested(query) { AppleAgyVersion.recheck() }
     #endif
     func observedTime() -> Int { now+max(0,Int(ProcessInfo.processInfo.systemUptime-start)) }
     var report = try observe(machine:query.machine,refresh:query.inspect || query.refresh,now:now,
-                             privacy:query.privacy,pull:query.inspect,inspectAgy:query.inspectAgy)
+                             privacy:query.privacy,pull:query.inspect,inspectAgy:query.inspectAgy,
+                             watching:query.monitor != nil)
     var notes = [String]()
     if query.refresh {
       // The selected computer only supplies fixed inventory fields, never
@@ -89,9 +98,15 @@ extension DeveloperDiagnostics {
         asOf:stamp,now:at,historical:context.historical,review:authorized ? evidence:nil).json
       AIObserverCoverage.append(coverage,to:&panel)
       result["observerCoverage"] = coverage
-      result["privacy"] = AIPrivacyReport(evidence:evidence,platform:platform,scope:scope,asOf:stamp,now:at,
+      let review = AIPrivacyReport(evidence:evidence,platform:platform,scope:scope,asOf:stamp,now:at,
         historical:context.historical,detailed:query.privacy,tools:raw["tools"] as? [String:String] ?? [:],
-        observerCoverage:coverage).json
+        observerCoverage:coverage)
+      var privacy = review.json
+      if let id = query.monitor {
+        privacy["monitor"] = PrivacyMonitor.shared.observe(id,report:review,context:result,
+          apps:privacy["apps"] as? [ObjectMap] ?? [],authorized:authorized)
+      }
+      result["privacy"] = privacy
     }
     result["display"] = panel
     result["ageSeconds"] = max(0,at-((result["asOf"] as? Int) ?? at))
@@ -111,10 +126,10 @@ extension DeveloperDiagnostics {
   }
 
   private static func observe(machine:String?,refresh:Bool,now:Int,privacy:Bool = false,pull:Bool = false,
-                              inspectAgy:Bool = false) throws -> Observation {
+                              inspectAgy:Bool = false,watching:Bool = false) throws -> Observation {
     guard let machine else {
       var sample:AIObserverCoverage.Sample?
-      let raw = capture(now:now) { sample = $0 }
+      let raw = capture(now:now,privacyWatch:watching) { sample = $0 }
       guard checked(raw,at:now) != nil else { throw EngineFailure("The local system report is incomplete.",2) }
       return Observation(data:["schema":1,"host":"This computer","asOf":now,"source":"local","doctor":raw],sample:sample)
     }

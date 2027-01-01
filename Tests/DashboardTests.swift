@@ -52,16 +52,17 @@ import SwiftUI
     // Every local page has a managed destination. The two Fleet pages are
     // controller operations themselves and never recurse through inspect.
     let local = Set(DashboardPage.allCases.map { $0.area.title + "/" + $0.title })
-    var destinations: Set<String> = ["Fleet/Machines", "Fleet/Management"]
+    // Security explicitly uses the scoped doctor report, with no automatic inspection.
+    var destinations: Set<String> = ["Fleet/Machines", "Fleet/Management","Security & Privacy/Security & Privacy"]
     for name in FleetToolQuery.Name.allCases {
       let route = name.titles
       destinations.insert(route.area + "/" + route.page)
     }
     precondition(local == destinations,
       "SwiftUI and Fleet routes differ: \(local.symmetricDifference(destinations).sorted())")
-    precondition(primary.map(\.title) == ["Activity","Usage","Performance","Storage","Local AI","Fleet","Diagnostics"])
+    precondition(primary.map(\.title) == ["Activity","Usage","Performance","Storage","Local AI","Fleet","Diagnostics","Security & Privacy"])
     let pages = primary.flatMap(\.pages)
-    precondition(pages.map(\.rawValue) == [2,11,0,9,3,12,1,10,5,7,13,8,14,4,15])
+    precondition(pages.map(\.rawValue) == [2,11,0,9,3,12,1,10,5,7,13,8,14,4,15,16])
     precondition(pages.count == DashboardPage.allCases.count - 1)
     for area in primary {
       for page in area.pages {

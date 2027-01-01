@@ -44,17 +44,17 @@ enum DeveloperDiagnostics {
   static func validInstallation(_ id:String,_ value:String) -> Bool {
     tools.contains(id) && (safeVersion(value) || (["agy","grok"].contains(id) && value == "Unknown"))
   }
-  static func capture(now:Int,observer:(AIObserverCoverage.Sample) -> Void = { _ in }) -> ObjectMap {
+  static func capture(now:Int,privacyWatch:Bool = false,observer:(AIObserverCoverage.Sample) -> Void = { _ in }) -> ObjectMap {
     var row:ObjectMap = ["schema":1,"asOf":now,"platform":FleetInspection.platformName,"version":AM_VERSION]
     var observed = ObjectMap()
     var versions = [String:String]()
     if !StorageDevices.isolated {
-      if let capacity = StorageDevices.systemCapacity() {
+      if !privacyWatch,let capacity = StorageDevices.systemCapacity() {
         observed["diskAvailable"] = capacity.available
         observed["diskCapacity"] = capacity.total
       }
       versions = DeveloperTools.installed()
-      row["system"] = DeveloperSystem.read(now:now).json
+      if !privacyWatch { row["system"] = DeveloperSystem.read(now:now).json }
     }
     if let saved = ResourceCapture.savedObservation(at:now), (now-90...now+5).contains(saved.impact.load.t) {
       let load = saved.impact.load

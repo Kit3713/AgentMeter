@@ -37,6 +37,7 @@ enum EngineRouter {
     "storage": StorageCommand.help,
     "diagnose": ProcessReport.guide,
     "doctor": DeveloperDiagnostics.help,
+    "privacy": PrivacyMonitor.help,
     "update": UpdateCommand.help + "\n" + UpdateCenter.help,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
@@ -108,6 +109,7 @@ enum EngineRouter {
     case "analytics": return try AnalyticsCommand.run(flags, now:now)
     case "days": return try ActivityDays.run(args,now:now)
     case "doctor": return try DeveloperDiagnostics.run(flags,now:now)
+    case "privacy": return try PrivacyMonitor.query(flags,now:now)
     case "update":
       if UpdateCenter.manages(flags) { return try UpdateCenter.command(flags,now:now) }
       return try UpdateCommand.run(flags,now:now)
@@ -185,6 +187,10 @@ enum EngineRouter {
   /// Stale cached summaries still carry useful data on stdout. Preserve that
   /// distinction from a failed request, which only has an error on stderr.
   static func command(_ args:[String], now:Int = epoch(), desktop:Bool = false) throws -> (String,Int32) {
+    if args.first == "privacy",args.contains("--watch"),!args.contains("--help"),!args.contains("-h") {
+      try PrivacyMonitor.watch(Array(args.dropFirst()))
+      return ("",0)
+    }
     if args == ["mcp"] {
       try AgentPlugin.serve()
       return ("",0)
@@ -211,7 +217,7 @@ enum EngineRouter {
       if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
       if name == "savings" { return SavingsCommand.table(result) }
       if name == "days" { return ActivityDays.text(result) }
-      if name == "doctor" { return DeveloperDiagnostics.text(result) }
+      if name == "doctor" || name == "privacy" { return DeveloperDiagnostics.text(result) }
       if name == "update" && args.contains("--start") { return ToolUpdateCommand.text(result) }
       if name == "update" { return result["updateCenter"] != nil ? UpdateCenter.text(result) : UpdateCommand.text(result) }
       if name == "power" { return PowerCommand.text(result) }

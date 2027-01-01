@@ -67,6 +67,7 @@ struct AIPrivacyReport {
     }
     // Useful settings to inspect, never infer provider-side behavior from
     // a local app launch, a paid plan or a network connection.
+    let instructions = rows.count
     switch id {
     case "cursor":
       rows.append(Self.row("Codebase indexing","Check in Cursor",
@@ -93,6 +94,7 @@ struct AIPrivacyReport {
           "Check indexing, extensions, connected accounts, conversation history and feedback settings before sharing a project."))
       }
     }
+    for i in instructions..<rows.count { rows[i]["guidance"] = true }
     let note = cli ? "Saved CLI settings. Project rules, organization policies, profiles and session choices can override them." :
       "Your account, installation and active project can change what the app can access."
     return section("settings","Configuration",note,rows)

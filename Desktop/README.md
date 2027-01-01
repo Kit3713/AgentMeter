@@ -53,7 +53,9 @@ agentmeter diagnose --json
 
 The dashboard opens on **Activity → Agents**. Use **Execution tree** to follow a job and its helpers. Select a provider in the sidebar to see its model, daily, session and live views. Choose **Usage → History** to return to all providers.
 
-Ctrl+1 through Ctrl+7 open [the seven sections](../docs/desktop-guide.md#dashboard-and-command-line). Use `Ctrl+Shift+[` and `Ctrl+Shift+]` to cycle through views in a section. Ctrl+Shift+1 through Ctrl+Shift+6 open Analytics, Execution tree, Incidents, Model lab, Costs and Management, respectively. Ctrl+8 opens Fleet and Ctrl+9 opens Analytics. Ctrl+, opens Settings.
+Ctrl+1 through Ctrl+8 open [the sidebar sections](../docs/desktop-guide.md#dashboard-and-command-line). Use `Ctrl+Shift+[` and `Ctrl+Shift+]` to cycle through views in a section. Ctrl+Shift+1 through Ctrl+Shift+6 open Analytics, Execution tree, Incidents, Model lab, Costs and Management, respectively. Ctrl+6 opens Fleet, Ctrl+8 opens Security & Privacy and Ctrl+9 opens Analytics. Ctrl+, opens Settings.
+
+**Security & Privacy** shows the selected computer's AI app settings, permissions and snapshot coverage. **Watch changes** compares readings every 30 seconds while this view is visible. A selected peer uses permitted reports already saved here. **Recheck** can request fresh evidence with your approval and existing access. Leaving the view, switching computers or stopping the watch discards its in-memory comparison. Snapshots can miss short-lived activity and cannot establish what data was sent.
 
 Choose **Needs attention** and select a row to inspect it. Use the column menu to compare timing, cost or outcomes. The same review is available with `agentmeter --json --by agents --view attention --compact`. See [how review signals work](../METRICS.md#agent-review).
 

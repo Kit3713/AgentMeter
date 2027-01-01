@@ -86,7 +86,7 @@ final class FleetDashboardTests:XCTestCase {
       XCTAssertEqual(expanded.count,1)
       let row = try XCTUnwrap(expanded.first)
       XCTAssertEqual(row["host"] as? String,"test-63")
-      XCTAssertEqual((row["pages"] as? ObjectMap)?.count,14)
+      XCTAssertEqual((row["pages"] as? ObjectMap)?.count,15)
       let choices = try XCTUnwrap(page(row,"Usage/History")["choices"] as? [ObjectMap])
       let scopes = Dictionary(uniqueKeysWithValues:choices.map {
         ($0["tool"] as? String ?? "",$0["permission"] as? String ?? "")
@@ -140,7 +140,7 @@ final class FleetDashboardTests:XCTestCase {
       XCTAssertNil((readings["agents"]?.first?["values"] as? ObjectMap)?["remainingPct"])
       XCTAssertEqual(readings["quotas"]?.count,1)
       let pages = try XCTUnwrap(machine["pages"] as? [String:ObjectMap])
-      XCTAssertEqual(pages.count,14)
+      XCTAssertEqual(pages.count,15)
       XCTAssertTrue(pages.values.allSatisfy { $0["automatic"] as? Bool == false && $0["access"] as? String == "blocked" })
       XCTAssertFalse(try XCTUnwrap(pages["Storage/Overview"]?["rows"] as? [ObjectMap]).isEmpty)
       let wire = String(decoding:try JSONSerialization.data(withJSONObject:machine),as:UTF8.self)

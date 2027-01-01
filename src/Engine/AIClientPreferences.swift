@@ -134,6 +134,105 @@ enum AIClientPreferences {
   }
 }
 
+/// Fixed categories for an explicit local MCP package runner. Never invoke a
+/// runner, parse a shell command, resolve a URL, or retain a package name.
+enum MCPPackageReference:String {
+  case exact, floating, unknown
+
+  static let key = "mcpPackages"
+  static let clients = ["codex","gemini","grok"]
+
+  enum Runner {
+    case npm, uv
+    init?(_ command:String?) {
+      switch command {
+      case "npx","npx.cmd": self = .npm
+      case "uvx","uvx.exe": self = .uv
+      default: return nil
+      }
+    }
+  }
+
+  /// Classify at most the first two positional tokens, even if the runner
+  /// appears later in the TOML. Keep just the two possible interpretations.
+  struct Prefix {
+    let npm, uv:MCPPackageReference
+    private static let npmSelector = try! NSRegularExpression(
+      pattern:#"\A(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:@([A-Za-z0-9.*^~_-]+))?\z"#)
+    private static let uvFrom = try! NSRegularExpression(
+      pattern:#"\A[A-Za-z0-9][A-Za-z0-9._-]*(?:==([0-9.*]+))?\z"#)
+    private static let uvSelector = try! NSRegularExpression(
+      pattern:#"\A[A-Za-z0-9][A-Za-z0-9._-]*(?:@([0-9.]+|latest))?\z"#)
+    init(_ first:String?,_ second:String?) {
+      let arg = first == "-y" || first == "--yes" ? second:first
+      npm = Self.classify(arg,Self.npmSelector)
+      let from = first == "--from"
+      uv = Self.classify(from ? second:first,from ? Self.uvFrom:Self.uvSelector)
+    }
+    private static func classify(_ arg:String?,_ regex:NSRegularExpression) -> MCPPackageReference {
+      guard let arg,(1...256).contains(arg.utf8.count),
+            let match = regex.firstMatch(in:arg,range:NSRange(arg.startIndex...,in:arg)) else { return .unknown }
+      guard let selector = Range(match.range(at:1),in:arg) else { return .floating }
+      let token = String(arg[selector])
+      if regex !== npmSelector {
+        if token == "latest" || token.hasSuffix(".*") { return .floating }
+        return token.range(of:#"\A[0-9]+(?:\.[0-9]+)*\z"#,options:.regularExpression) == nil ? .unknown:.exact
+      }
+      if token.range(of:#"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z"#,
+                     options:.regularExpression) != nil { return .exact }
+      if ["latest","next","canary","beta","alpha","stable"].contains(token) ||
+        token.range(of:#"\A[~^]?(?:0|[1-9][0-9]*|[xX*])(?:\.(?:0|[1-9][0-9]*|[xX*])){0,2}\z"#,options:.regularExpression) != nil {
+        return .floating
+      }
+      return .unknown
+    }
+  }
+
+  struct Launch {
+    var runner:Runner?
+    var prefix:Prefix?
+    var disabled = false
+    var remote = false
+    var reference:MCPPackageReference? {
+      guard !disabled,!remote,let runner else { return nil }
+      guard let prefix else { return .unknown }
+      return runner == .npm ? prefix.npm:prefix.uv
+    }
+  }
+
+  static func summarize(_ refs:[MCPPackageReference]) -> String? {
+    if refs.contains(.floating) { return floating.rawValue }
+    if refs.contains(.unknown) { return unknown.rawValue }
+    return refs.isEmpty ? nil:exact.rawValue
+  }
+
+  static func valid(_ id:String,_ fields:[String:String]) -> Bool {
+    guard let code = fields[key] else { return true }
+    guard clients.contains(id), Self(rawValue:code) != nil else { return false }
+    return id == "codex" ? fields["mcp"] == "configured" : fields["integrations"] != nil
+  }
+
+  var row:ObjectMap {
+    let value:String,note:String,state:String
+    switch self {
+    case .floating:
+      value = "Unpinned reference"
+      note = "A saved package runner may select a different version on a later launch. Review the source and consider choosing an exact version."
+      state = "review"
+    case .exact:
+      value = "Exact versions observed"
+      note = "Recognized package references specify a version. Dependencies, install contents and actual execution are unverified."
+      state = "info"
+    case .unknown:
+      value = "Version unclear"
+      note = "A saved package runner uses an unsupported argument form. Check its version in the client."
+      state = "unknown"
+    }
+    return ["title":"MCP package versions","value":value,"state":state,
+            "note":note + " Only simple npx and uvx references in user settings are checked."]
+  }
+}
+
 // Decode only the named policy switches. Authentication, arbitrary
 // environment entries and hook bodies have no matching decoding keys.
 extension AIClientPreferences {
@@ -248,8 +347,22 @@ extension AIClientPreferences {
       var folderTrust:FolderTrust?
       var toolSandboxing,disableYoloMode,disableAlwaysAllow:Bool?
     }
-    // Intentionally omit the command, arguments, URL, headers and environment.
-    struct Server:Decodable { var trust:Bool? }
+    struct Server:Decodable {
+      enum Keys:String,CodingKey { case trust,command,args,url,httpUrl }
+      let trust:Bool?
+      var launch = MCPPackageReference.Launch()
+      init(from decoder:Decoder) throws {
+        let keys = try decoder.container(keyedBy:Keys.self)
+        trust = try keys.decodeIfPresent(Bool.self,forKey:.trust)
+        guard !keys.contains(.url), !keys.contains(.httpUrl),
+              let runner = MCPPackageReference.Runner(try? keys.decode(String.self,forKey:.command)) else { return }
+        launch.runner = runner
+        guard var args = try? keys.nestedUnkeyedContainer(forKey:.args),
+              let first = try? args.decode(String.self) else { return }
+        let second = ["-y","--yes","--from"].contains(first) ? try? args.decode(String.self):nil
+        launch.prefix = .init(first,second)
+      }
+    }
     struct HooksConfig:Decodable { var enabled:Bool? }
     struct Privacy:Decodable { var usageStatisticsEnabled:Bool? }
     struct Telemetry:Decodable { var enabled,traces,logPrompts,useCollector:Bool?; var target:String? }
@@ -400,6 +513,7 @@ extension AIClientPreferences {
     if let servers = input.mcpServers, !servers.isEmpty {
       guard servers.count <= 128 else { throw Invalid.settings }
       fields["integrations"] = servers.values.contains { $0.trust == true } ? "trusted":"listed"
+      fields[MCPPackageReference.key] = MCPPackageReference.summarize(servers.values.compactMap { $0.launch.reference })
     }
     fields["hooks"] = try hooks(input.hooks,claude:false)
     fields["hookSwitch"] = toggle(input.hooksConfig?.enabled)
@@ -467,6 +581,7 @@ extension AIClientPreferences {
       }
     }
     try parser.parse()
+    fields[MCPPackageReference.key] = parser.packageReview
     var rules = [String:Set<String>]()
     if !compact.isEmpty { rules["compactRules"] = compact }
     for (index,action) in actions {
@@ -672,8 +787,8 @@ extension AIClientPreferences {
     if status != "configured" {
       return fields.count == 1 && (status == "empty" || status == "unavailable" || (status == "missing" && id != "grok"))
     }
-    return fields.count > 1 && fields.allSatisfy { key,value in
-      key == "status" || schema.first(where:{ $0.key == key })?.choices[value] != nil
+    return fields.count > 1 && MCPPackageReference.valid(id,fields) && fields.allSatisfy { key,value in
+      key == "status" || key == MCPPackageReference.key || schema.first(where:{ $0.key == key })?.choices[value] != nil
     }
   }
 
@@ -684,7 +799,7 @@ extension AIClientPreferences {
       return [["title":"Saved user settings","value":values[fields["status"] ?? ""] ?? "Unknown",
                "note":"Installation and current access cannot be established from this check.","state":"unknown"]]
     }
-    return schema.compactMap { field -> ObjectMap? in
+    var rows = schema.compactMap { field -> ObjectMap? in
       guard let code = fields[field.key], let item = field.choices[code] else { return nil }
       if id == "claude", field.key == "mode",
          (code == "bypass" && fields["bypass"] == "blocked") || (code == "auto" && fields["autoMode"] == "blocked") {
@@ -698,5 +813,9 @@ extension AIClientPreferences {
          fields["telemetry"] == "off" { state = "info" }
       return ["title":field.title,"value":item.value,"note":field.note,"state":state]
     }
+    if let code = fields[MCPPackageReference.key],let reference = MCPPackageReference(rawValue:code) {
+      rows.append(reference.row)
+    }
+    return rows
   }
 }

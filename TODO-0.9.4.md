@@ -1,5 +1,7 @@
 # AgentMeter security and privacy roadmap
 
+**[0.9.5 progress](docs/security-0.9.5.md)** · [Workspace and watch](https://github.com/Kit3713/AgentMeter/issues/33) in development. The three OS checks below remain open until they work with independent processes and documented coverage.
+
 **0.9.4 is the first monitoring coverage milestone.** This checklist continues across releases. [Security and privacy board](https://github.com/users/Kit3713/projects/1) · [0.9.4 milestone](https://github.com/Kit3713/AgentMeter/milestone/1). Apple and SignPath applications were submitted January 1, 2027 UTC. Both decisions are pending. Keep correspondence, request IDs, certificates, personal details and private test traces outside Git.
 
 **Goal.** Help people investigate unexpected behavior by AI software they chose to install. Apply the same rules regardless of brand, origin or presumed intent. Observation only. No blocking or default telemetry. An incomplete observation never establishes that a computer is safe.

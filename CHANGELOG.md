@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5 · In development
+
+- Open [Security & Privacy](docs/security-0.9.5.md) directly with ⌘8 or Ctrl+8. Compare snapshots in memory on one machine at a time, including permitted headless reports.
+- Review recognized unpinned MCP launches in supported settings. Use `agentmeter privacy --watch` to compare saved readings from a terminal.
+- Add disposable OS observation checks on Linux, Windows and macOS. Live incident detection and blocking remain outside this development build.
+
 ## 0.9.4 · Monitoring coverage and tool updates · January 1, 2027 UTC
 
 See the [security and privacy roadmap](TODO-0.9.4.md) for later milestones and live observation requirements.

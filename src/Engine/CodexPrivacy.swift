@@ -19,7 +19,8 @@ enum CodexPrivacy {
     "proxy":["enabled","disabled","unknown"], "web":["disabled","cached","indexed","live","unknown"],
     "approval":["never","on-request","granular","legacy","unknown"],
     "reviewer":["user","auto_review","unknown"],
-    "mcp":["configured","disabled"], "plugins":["configured","disabled"],
+    "mcp":["configured","disabled"], MCPPackageReference.key:["exact","floating","unknown"],
+    "plugins":["configured","disabled"],
     "apps":["enabled","disabled","unknown"], "legacyProfile":["present"],
     "history":["save-all","none","unknown"], "historyLimit":["configured","unknown"],
     "analytics":["enabled","disabled","unknown"], "feedback":["enabled","disabled","unknown"],
@@ -39,7 +40,7 @@ enum CodexPrivacy {
     guard fields["status"] == "configured" else {
       return fields.count == 1 && ["missing","empty","unavailable"].contains(fields["status"] ?? "")
     }
-    guard fields.count > 1, fields.count <= vocabulary.count+1 else { return false }
+    guard fields.count > 1, fields.count <= vocabulary.count+1, MCPPackageReference.valid("codex",fields) else { return false }
     for (key,value) in fields where key != "status" {
       guard vocabulary[key]?.contains(value) == true else { return false }
     }
@@ -86,6 +87,10 @@ struct CodexPolicyFile {
   var otherProjection:((Path,Value) -> Void)?
   private var pos = 0
   private(set) var values = [Path:Value]()
+  private var launches = [String:MCPPackageReference.Launch]()
+  var packageReview:String? {
+    MCPPackageReference.summarize(launches.values.compactMap { $0.reference })
+  }
   private var sections = Set<Path>(), implied = Set<Path>()
   private var keys = Set<Path>()
   private var count = 0
@@ -184,6 +189,10 @@ struct CodexPolicyFile {
     }
     if take(91) {
       var strings = true, any = false
+      var prefix = [String]()
+      let launch = path.flatMap { key -> String? in
+        key.count == 3 && key.first == "mcp_servers" && key.last == "args" ? key[1]:nil
+      }
       lines()
       while !take(93) {
         // Keep lists opaque except the separate reader's two known arrays
@@ -195,12 +204,19 @@ struct CodexPolicyFile {
           element = path + ["\0\(pos)"]
         }
         let item = try value(element,depth:depth+1)
+        if launch != nil, prefix.count < 2 {
+          if let arg = item.text, arg.utf8.count <= 256 { prefix.append(arg) }
+          else { prefix.append("") }
+        }
         strings = strings && item.text?.isEmpty == false
         any = true
         lines()
         if take(93) { break }
         guard take(44) else { throw Invalid.format }
         lines()
+      }
+      if let launch, strings {
+        launches[launch,default:.init()].prefix = .init(prefix.first,prefix.dropFirst().first)
       }
       return strings ? .roots(any):.other
     }
@@ -240,6 +256,16 @@ struct CodexPolicyFile {
     guard !implied.contains(path) else { throw Invalid.format }
     let result = try value(path,depth:depth)
     keys.insert(path)
+    if path.count == 3, path[0] == "mcp_servers" {
+      let name = path[1]
+      switch path[2] {
+      case "command": launches[name,default:.init()].runner = MCPPackageReference.Runner(result.text)
+      case "enabled": launches[name,default:.init()].disabled = result != .boolean(true)
+      case "url": launches[name,default:.init()].remote = true
+      default: break
+      }
+      guard launches.count <= 128 else { throw Invalid.format }
+    }
     if let otherProjection { otherProjection(path,result); return }
     // Do not keep unrelated values, endpoint URLs, integration commands,
     // headers, environment variables or arbitrary helper text.
@@ -368,6 +394,7 @@ extension CodexPrivacy {
       }
     }
 
+    result[MCPPackageReference.key] = parser.packageReview
     let prompts = saved.filter { $0.key.count == 3 && $0.key.prefix(2).elementsEqual(["approval_policy","granular"]) }
     if !prompts.isEmpty {
       let types = ["sandbox_approval","rules","mcp_elicitations","request_permissions","skill_approval"]
@@ -557,6 +584,9 @@ extension CodexPrivacy {
           role == "auto_review" ? "review":role == "user" ? "ask":"unknown")
     }
     let tools = group([("mcp","MCP servers"),("plugins","Plugins"),("apps","Apps"),("hooks","Hooks")])
+    if let code = fields[MCPPackageReference.key],let reference = MCPPackageReference(rawValue:code) {
+      rows.append(reference.row)
+    }
     if !tools.isEmpty {
       add("Integrations",tools,"Only explicit entries are shown. A configured integration may be inactive. No connection was tested.","info")
     }

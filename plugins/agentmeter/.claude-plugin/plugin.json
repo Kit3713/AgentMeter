@@ -1,6 +1,6 @@
 {
   "name": "agentmeter",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Check AI plan headroom, compare Fleet activity and energy, and set local watchdogs for coding tasks.",
   "author": {
     "name": "AgentMeter contributors",

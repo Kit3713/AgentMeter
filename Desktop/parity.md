@@ -20,7 +20,7 @@ AgentMeter uses the [shared Swift engine](../docs/engine.md) and SQLite archive 
 | Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
 | Connect machines | SSH, private folder | Same | Same |
 | [Discover names](../docs/discovery.md) on request | Bonjour | Windows DNS-SD | Optional Avahi |
-| [Dashboard](../docs/desktop-guide.md#dashboard-and-command-line) | Seven sections and fifteen views | Same | Same |
+| [Dashboard](../docs/desktop-guide.md#dashboard-and-command-line) | Eight sections and sixteen views | Same | Same |
 | [Scoped management](../docs/fleet-management.md) | Controller and approved targets | Same | Same, plus activation of approved headless packages |
 | [Fleet tool reports](../docs/fleet-coverage.md) | Selected machine, cached and live, saved views and CSV | Same | Same |
 | [Managed diagnostic sample](../docs/fleet-tools.md) | Native CLI | Latest collector reading only | Native CLI |

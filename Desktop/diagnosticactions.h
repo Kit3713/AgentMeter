@@ -127,6 +127,27 @@ private:
     QWidget *owner;
     QPointer<QMessageBox> review;
     QTimer timer;
+    QString watchID;
+    QTimer *watchTimer=new QTimer(this);
+    void forget() {
+        watchTimer->stop();
+        // The engine synchronously forgets this view's in-memory baseline.
+        // It also rejects a late snapshot for a retired session.
+        if (watching()) {
+            const auto id=watchID;
+            watchID.clear();
+            query({"privacy","--forget",id,"--json"});
+        }
+        if (report.contains("privacy")) {
+            auto data=privacyReport();
+            data.remove("monitor");
+            report["privacy"]=data;
+        }
+    }
+    void readPrivacy() {
+        run(doctor({"--privacy"}),tr("Reading AI access for %1…").arg(name),
+            [this](const auto &result){accept(result);});
+    }
     qint64 nextCheck=0,nextRetry=0;
     quint64 generation=0;
     bool validating=false, preparingTool=false;
@@ -183,6 +204,7 @@ private:
     }
     QStringList doctor(const QStringList &flags={}) const {
         auto args=QStringList{"doctor"}+flags;
+        if (watching() && flags.contains("--privacy")) args<<"--monitor"<<watchID;
         args<<"--json";
         if (remote) args<<"--machine"<<(identity.isEmpty() ? host : identity);
         return args;
@@ -285,12 +307,16 @@ private:
     }
     void accept(const QJsonObject &result,bool inspected=false) {
         if (!matches(result)) {
+            forget();
             report={};
             toolOutcomes.clear();
             expired=remote;
             message(result.value("error").toString(tr("The report no longer matches this computer or its access.")),true);
         } else {
+            const bool lostScope=watching() && report.contains("privacyPermissions") &&
+                report.value("privacyPermissions")!=result.value("privacyPermissions");
             report=result;
+            if (lostScope) forget();
             expired=false;
             past=false;
             past=historical();
@@ -403,39 +429,59 @@ public:
         if (!query) query=[](const auto &args){return Engine::query(args);};
         timer.setInterval(1000);
         connect(&timer,&QTimer::timeout,this,&Actions::poll);
+        watchTimer->setObjectName("privacyWatchTimer");
+        watchTimer->setTimerType(Qt::PreciseTimer);
+        watchTimer->setInterval(30000);
+        connect(watchTimer,&QTimer::timeout,this,[this] {
+            if (!watching() || !privacy || !idle()) return;
+            if (!readable()) { revoke(); return; }
+            // No --inspect, --refresh or remote pull on a watch tick.
+            readPrivacy();
+        });
     }
-    void start() {
+    void start(bool security=false) {
         timer.start();
+        privacy=security;
+        if (security) {
+            if (!busy && enabled) readPrivacy();
+            return;
+        }
         if (!busy && enabled) run(doctor(),tr("Reading saved checks for %1…").arg(name),[this](const auto &result){accept(result);});
     }
     void stop() {
         timer.stop();
         cancelToolReview();
         if (review) review->reject();
-        if (privacy) leavePrivacy();
-        if (remote) { ++generation; report={}; toolOutcomes.clear(); busy=false; }
+        if (privacy || remote) {
+            ++generation;
+            forget();
+            report={};
+            toolOutcomes.clear();
+            busy=false;
+            privacy=false;
+            status.clear();
+        }
     }
-    bool openPrivacy() {
-        if (!idle() || !readable() || privacy) return false;
-        privacy=true;
-        run(doctor({"--privacy"}),tr("Reading permission evidence for %1…").arg(name),[this](const auto &result){accept(result);});
-        return true;
-    }
-    void leavePrivacy() {
-        if (!privacy) return;
-        ++generation;
-        if (review) review->reject();
-        privacy=false;
-        busy=false;
-        status.clear();
-        auto summary=privacyReport();
-        summary.remove("apps");
-        summary.remove("support");
-        summary["detailed"]=false;
-        report["privacy"]=summary;
+    ~Actions() override { if (watching()) forget(); }
+    bool watching() const { return !watchID.isEmpty(); }
+    void setWatching(bool active) {
+        if (!privacy || active==watching()) return;
+        if (active) {
+            if (!idle() || !query || !readable()) return;
+            watchID=QUuid::createUuid().toString(QUuid::WithoutBraces);
+            watchTimer->start();
+            readPrivacy();
+        } else {
+            ++generation;
+            busy=false;
+            status.clear();
+            forget();
+        }
+        notify();
     }
     void revoke() {
         ++generation;
+        forget();
         busy=preparingTool=false;
         report={};
         toolOutcomes.clear();

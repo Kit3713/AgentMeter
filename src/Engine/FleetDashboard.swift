@@ -200,6 +200,23 @@ struct FleetDashboard {
       page["system"] = FleetSystemPresentation.shared(name,report:sharedReport)
       pages[titles.area + "/" + titles.page] = page
     }
+    // A controller-side view of the existing typed doctor request. A
+    // dashboard preview never initiates a privacy inspection or presumes
+    // the second grant from the presence of an Insights receipt.
+    let receipt = binding.flatMap { try? FleetToolCache.read($0,query:FleetToolQuery(name:.doctor),now:now) }
+    let reviewAccess = receipt?.aiPrivacy == true ? "authorized" : binding == nil ? "blocked" : "unknown"
+    var security:ObjectMap = [
+      "title":"Security & Privacy","subtitle":detail.joined(separator:" · "),
+      "rows":[ObjectMap](),"notes":["Shared activity only. Detailed review requires Insights and AI privacy access."],
+      "partial":true,"automatic":false,"tool":"doctor","arguments":["doctor"],
+      "access":reviewAccess,"permission":"insights","privacyPermissions":FleetInspection.privacyScopes,
+      "choices":[ObjectMap]()
+    ]
+    if reviewAccess == "authorized" {
+      security["expiresAt"] = receipt?.expiresAt
+      security["notes"] = ["Open the saved privacy report to check its age and monitoring coverage."]
+    }
+    pages["Security & Privacy/Security & Privacy"] = security
     row["metrics"] = metrics
     row["sharedReport"] = sharedReport
     row["pages"] = pages

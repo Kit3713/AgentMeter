@@ -170,7 +170,10 @@ final class FleetToolsTests:XCTestCase {
       let dashboard = try XCTUnwrap(roster["dashboard"] as? [ObjectMap])
       let host = try XCTUnwrap(dashboard.first { $0["machineID"] as? String == target })
       let pages = try XCTUnwrap(host["pages"] as? [String:ObjectMap])
-      XCTAssertEqual(pages.count,14)
+      XCTAssertEqual(pages.count,15)
+      let security = try XCTUnwrap(pages["Security & Privacy/Security & Privacy"])
+      XCTAssertEqual(security["automatic"] as? Bool,false)
+      XCTAssertEqual(security["privacyPermissions"] as? [String],FleetInspection.privacyScopes)
       func verify(_ page:String) throws {
         let recipe = try XCTUnwrap(pages[page])
         let flags = try XCTUnwrap(recipe["arguments"] as? [String])
@@ -192,7 +195,17 @@ final class FleetToolsTests:XCTestCase {
         XCTAssertEqual(meta["stale"] as? Bool,true,page)
         XCTAssertEqual(meta["source"] as? String,"cached",page)
         func data(_ report:ObjectMap) throws -> Data {
-          try JSONSerialization.data(withJSONObject:report.filter { !["fleet","display"].contains($0.key) },options:.sortedKeys)
+          // Coverage age and historical labels are evaluated at read time.
+          var facts = report.filter { !["fleet","display"].contains($0.key) }
+          if let coverage = facts["observerCoverage"] as? ObjectMap {
+            XCTAssertEqual(coverage["historical"] as? Bool,(report["fleet"] as? ObjectMap)?["stale"] as? Bool)
+            var stable = coverage.filter { !["historical","ageSeconds","summary"].contains($0.key) }
+            stable["rows"] = (coverage["rows"] as? [ObjectMap])?.map { row in
+              row.filter { !["historical","ageSeconds","value"].contains($0.key) }
+            }
+            facts["observerCoverage"] = stable
+          }
+          return try JSONSerialization.data(withJSONObject:facts,options:.sortedKeys)
         }
         XCTAssertEqual(try data(cached),try data(current),page)
         if current["tool"] as? String == "savings" {

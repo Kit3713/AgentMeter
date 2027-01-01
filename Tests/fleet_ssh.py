@@ -339,7 +339,7 @@ def inspect_reports(client, reporter, minute, accepted):
     # from the matched reporter, including the exact archived time bounds.
     row = next(item for item in ctl("list", "--dashboard", "--selected", "station")["dashboard"]
                if item["host"] == "station")
-    check(row["machineID"] == reporter.id and row["mode"] == "managed" and len(row["pages"]) == 14
+    check(row["machineID"] == reporter.id and row["mode"] == "managed" and len(row["pages"]) == 15
           and row["pages"]["Storage/Overview"]["tool"] == "storage" and accepted("control") == count,
           "Dashboard selected the wrong installation or read a report before selection")
     period = ("--since", str(minute-180), "--until", str(minute-120))

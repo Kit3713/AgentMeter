@@ -120,6 +120,7 @@ final class MachineDashboardPanels {
       page["system"] = FleetSystemPresentation.shared(name,report:metrics)
       pages[name.titles.area + "/" + name.titles.page] = page
     }
+    pages["Security & Privacy/Security & Privacy"] = ["tool":"doctor","arguments":["doctor"],"automatic":false] as ObjectMap
     var result:ObjectMap = ["host":alias,"label":alias,"platform":platform,"state":state,"timestamp":at,"connection":route,
             "detail":platform + " · " + FleetDashboard.source(route),"overview":preview.overview(metrics),
             "version":host.version ?? "","local":false,"machineID":identity as Any? ?? NSNull(),"selectionKey":key,
@@ -167,7 +168,11 @@ final class MachineDashboardPanels {
       return item
     }
     if args.first == "doctor" {
-      let options = args.filter { !["--machine",id].contains($0) }
+      var options = args.filter { !["--machine",id].contains($0) }
+      if options.dropLast().last == "--monitor" {
+        precondition(options.contains("--privacy") && UUID(uuidString:options.last!) != nil)
+        options.removeLast(2)
+      }
       let remote = args.contains("--machine")
       precondition(!remote || args.contains(id))
       precondition([["doctor","--json"],["doctor","--inspect","--json"],["doctor","--privacy","--json"],
@@ -178,7 +183,10 @@ final class MachineDashboardPanels {
         reply["source"] = remote ? "live":"local"
         reply["asOf"] = epoch()
       }
-      if args.contains("--privacy") { reply["privacy"] = Self.privacyReport(managed:remote,at:now) }
+      if args.contains("--privacy") {
+        reply["privacy"] = Self.privacyReport(managed:remote,at:now)
+        if remote { reply["privacyPermissions"] = FleetInspection.privacyScopes }
+      }
       return reply
     }
     if args.starts(with:["manage","list","--dashboard"]) {
@@ -773,6 +781,12 @@ extension MachineDashboardPanels {
       precondition(!store.showingLocalPage && !store.loading && store.page == page)
       precondition(store.machines.active?.display(page) != nil)
       store.chooseMachine(msi.id)
+      if page == .security {
+        let plan = msi.display(page)!
+        precondition(plan["tool"] as? String == "doctor" && plan["automatic"] as? Bool == false)
+        precondition(DeveloperCheckTarget(store)?.machine == msi.id)
+        continue
+      }
       let model = open(msi,store:store,fixture:demo)
       let plan = msi.display(page)!
       let expected = plan["arguments"] as! [String]
@@ -1054,7 +1068,7 @@ extension MachineDashboardPanels {
       RunLoop.main.run(until:Date().addingTimeInterval(0.01))
     }
     precondition(switched.machines.active?.id == pair[1].id)
-    precondition(switched.machines.active?.pages.count == 14 && switched.machines.rows[0].pages.isEmpty)
+    precondition(switched.machines.active?.pages.count == 15 && switched.machines.rows[0].pages.isEmpty)
     precondition(lean.requests.suffix(2).elementsEqual([
       ["manage","list","--dashboard","--selected","msi","--json"],
       ["manage","list","--dashboard","--selected","builder","--json"]]))
@@ -1449,10 +1463,11 @@ extension MachineDashboardPanels {
     precondition(shared.center?.tools.isEmpty == true && shared.historical(at:demo.now+180))
     let controller = DiagnosticsModel(store:remote,target:host)
     var inventory:[[String]] { demo.requests.filter { $0.first == "doctor" } }
-    func settle() {
+    func settle(_ model:DiagnosticsModel? = nil) {
+      let active = model ?? controller
       let end = Date().addingTimeInterval(4)
-      while controller.busy && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
-      precondition(!controller.busy && controller.error.isEmpty)
+      while active.busy && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+      precondition(!active.busy && active.error.isEmpty)
     }
     controller.start()
     settle()
@@ -1468,16 +1483,51 @@ extension MachineDashboardPanels {
     controller.confirm(controller.review!)
     settle()
     precondition(inventory.last == host.arguments(refresh:true,tool:"codex"))
-    controller.showPrivacy()
-    settle()
+    remote.navigate(.security)
+    precondition(!controller.current)
+    controller.stop()
+    let security = DiagnosticsModel(store:remote,target:DeveloperCheckTarget(remote)!)
+    precondition(security.privacyVisible && security.target != host)
+    security.start()
+    settle(security)
     let summary = privacyReport(managed:true,at:demo.now)["support"] as? String
-    precondition(!controller.summary.isEmpty && controller.summary == summary && inventory.last == host.privacy(inspect:false))
-    controller.recheck()
-    precondition(controller.review != nil && inventory.last == host.privacy(inspect:false))
-    controller.confirm(controller.review!)
-    settle()
+    precondition(!security.summary.isEmpty && security.summary == summary && inventory.last == host.privacy(inspect:false))
+    security.recheck()
+    precondition(security.review != nil && inventory.last == host.privacy(inspect:false))
+    security.confirm(security.review!)
+    settle(security)
     precondition(inventory.last == host.privacy(inspect:true))
-    remote.goBack()
+    security.watch(true)
+    settle(security)
+    let session = security.monitor!
+    let observed = inventory.count
+    precondition(inventory.last == host.privacy(inspect:false,monitor:session))
+    security.tick(at:epoch()+31)
+    settle(security)
+    precondition(inventory.count == observed+1 && inventory.last == host.privacy(inspect:false,monitor:session))
+    security.watch(false)
+    settle(security)
+    precondition(security.monitor == nil && inventory.last == host.privacy(inspect:false))
+    security.watch(true)
+    settle(security)
+    precondition(security.monitor != nil && security.monitor != session)
+    let watched = inventory.count
+    demo.access = "denied"
+    security.tick(at:epoch()+16)
+    let revoked = Date().addingTimeInterval(4)
+    while security.report != nil && Date() < revoked { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+    precondition(security.report == nil && security.monitor == nil && !security.error.isEmpty)
+    security.tick(at:epoch()+32)
+    precondition(inventory.count == watched)
+    demo.access = "authorized"
+    security.start()
+    settle(security)
+    security.watch(true)
+    settle(security)
+    remote.navigate(.diagnostics)
+    security.tick(at:epoch()+32)
+    precondition(!security.current && security.monitor == nil && security.report == nil)
+    controller.start()
     settle()
     precondition(!controller.privacyVisible && controller.summary == previousSummary)
     controller.request(.check(nil))
@@ -2162,6 +2212,18 @@ extension MachineDashboardPanels {
       AIPrivacyDisplay(input,managed:managed).tools.flatMap { $0.sections.flatMap { $0.rows.compactMap(\.control) } }
     }
     let current = privacyReport()
+    var comparison = current
+    comparison["monitor"] = ["summary":"First observation","rows":[ObjectMap]()] as ObjectMap
+    let baseline = AIPrivacyDisplay(comparison,managed:false)
+    precondition(baseline.monitor?.rows.isEmpty == true && baseline.monitorSummary == "First observation")
+    comparison["monitor"] = ["title":"Changes","summary":"One observation","note":"Saved evidence",
+      "rows":[["title":"Policy","value":"Updated","note":"After a refresh","control":"camera","action":"Open","state":"review"]]] as ObjectMap
+    for managed in [true,false] {
+      let result = AIPrivacyDisplay(comparison,managed:managed)
+      precondition(result.monitor?.rows.first?.control == nil && result.monitor?.rows.first?.state == "review")
+      precondition(result.monitor?.rows.first?.value == "Updated" && result.monitor?.note == "Saved evidence")
+      precondition(AIPrivacyDisplay(comparison,managed:managed,historical:true).monitor == nil)
+    }
     var legacy = current
     legacy["observerCoverage"] = nil
     precondition(AIPrivacyDisplay(legacy,managed:false).coverage.isEmpty)

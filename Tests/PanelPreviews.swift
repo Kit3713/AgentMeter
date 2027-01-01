@@ -325,14 +325,9 @@ extension MachineDashboardPanels {
         try PanelPreviews.capture(name + "-" + host,AnyView(Dashboard(store:selected)),destination:destination,
                                   padding:0,sizes:[("narrow",890,610),("wide",1120,830)])
       }
-      selected.openDiagnostics(.overview)
+      selected.navigate(.security)
       try PanelPreviews.capture("app-access-" + host,AnyView(Dashboard(store:selected)),destination:destination,
-                                padding:0,sizes:[("narrow",890,610),("wide",1120,830)]) {
-        guard let checks = selected.diagnosticsController,checks.current,!checks.busy else {
-          throw PanelPreviews.Failure.records
-        }
-        checks.showPrivacy()
-      }
+                                padding:0,sizes:[("narrow",890,610),("wide",1120,830)])
     }
     let updateScreen = fixture.dashboard(.diagnostics,machine:nil)
     updateScreen.openDiagnostics(.updates)

@@ -1600,7 +1600,7 @@ struct FleetToolsView: View {
           MachineActivityView(report:decorated,model:model,open:open)
         case .history,.quotas,.analytics,.costs:
           MachineUsageView(report:decorated,model:model,open:open)
-        case .local,.lab,.diagnostics,.incidents,.settings:
+        case .local,.lab,.diagnostics,.incidents,.security,.settings:
           MachineSystemView(report:decorated,model:model,open:open)
         default: FleetToolTable(report:report,canManage:model.canManage,canRestore:false,open:open)
         }
