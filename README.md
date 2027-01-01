@@ -85,9 +85,9 @@ The client may share tool results with its model. [Review permissions and remova
 
 **Help test the mobile beta** · [Android](https://github.com/Kit3713/AgentMeter/issues/25) · [Google Play enrollment](https://github.com/Kit3713/AgentMeter/issues/24) · [iPhone and iPad](https://github.com/Kit3713/AgentMeter/issues/26) · [Project boards](https://github.com/Kit3713/AgentMeter/projects)
 
-## Install 0.9.5
+## Install 0.9.6
 
-[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.5) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
+[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.6) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
 
 The macOS 14+ app and installer are signed and notarized. Windows and Linux packages are unsigned. [Check system requirements and downloads](docs/installation.md#windows-linux-and-macos-downloads).
 

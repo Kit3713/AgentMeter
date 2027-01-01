@@ -18,6 +18,7 @@ struct PrivateAlertRequest {
   let verify:() async throws -> Void
   let enroll:(Bool) async throws -> Data
   let open:(Data,Data) async throws -> Data
+  var awaitingOwner:() -> Bool = { false }
 
   private static let queue = DispatchQueue(label:"AgentMeter.private-review",qos:.userInitiated)
   static var desktop:Self {
@@ -38,7 +39,8 @@ struct PrivateAlertRequest {
          if persistent { return try await PrivateReviewApple.enroll() }
          return try await PrivateReviewApple.enrollSession()
        },
-       open:{ try await PrivateReviewApple.open($0,modulus:$1) })
+       open:{ try await PrivateReviewApple.open($0,modulus:$1) },
+       awaitingOwner:{ PrivateReviewApple.awaitingOwner })
   }
 }
 
@@ -226,6 +228,16 @@ struct PrivateAlertRequest {
       invalidate()
     }
   }
+  /// The system prompt takes focus on some Macs. Keep just the pending
+  /// operation while macOS checks the owner. Dismissal, sleep and a change
+  /// of target still tear down the whole session.
+  private var inSystemPrompt:Bool {
+    (operation == .recipient || operation == .reveal) && presented && detail == nil &&
+      current() && (peer == nil || canFetch) && client.awaitingOwner()
+  }
+  func lostFocus() {
+    if !inSystemPrompt { conceal() }
+  }
   func dismiss() {
     presented = false
     conceal()
@@ -269,13 +281,13 @@ struct PrivateAlertRequest {
 
   func tick(at now:Int) {
     guard current() else { leave(); return }
-    if !ready && (detail != nil || operation == .reveal || follow != nil || newNotice) { conceal() }
+    if !ready && (detail != nil || operation == .reveal || follow != nil || newNotice) { lostFocus() }
     if let detail,now >= detail.expiry || now < detail.observed-10 || (peer != nil && !canFetch) { clear() }
     if let follow { pollFollow(follow,at:now) }
     if newNotice && !canFetch { newNotice = false }
     guard let status else { return }
     guard now < status.expiry,now >= status.observed-10,
-          peer == nil ? now < localLimit : canFetch && ready && now-status.observed <= 150 else {
+          peer == nil ? now < localLimit : canFetch && (ready || inSystemPrompt) && now-status.observed <= 150 else {
       stop()
       warning = "The private session expired or lost access. Start a new check."
       return
@@ -301,14 +313,15 @@ struct PrivateAlertRequest {
       catch {
         guard self.generation == ticket,!Task.isCancelled else { return }
         // Never forward platform, transport or payload errors to the view.
+        let identityError = PrivateReviewApple.verificationMessage(error)
         if action == .reveal && self.peer == nil {
           self.clear()
-          self.warning = "Review unavailable. Verify your identity and try again."
+          self.warning = identityError ?? "Review unavailable. Verify your identity and try again."
         } else {
           self.stop()
-          self.warning = action == .recipient ? "Recipient unavailable. Check Mac authentication and the current administrator connection to an AgentMeter 0.9.5 or newer reporter." :
+          self.warning = identityError ?? (action == .recipient ? "Recipient unavailable. Check the current administrator connection to an AgentMeter 0.9.5 or newer reporter." :
             self.peer == nil ? "Local observation is unavailable. Check access and try again." :
-            "Private report unavailable. Check the connection, dedicated approval, recipient and reporter version."
+            "Private report unavailable. Check the connection, dedicated approval, recipient and reporter version.")
         }
       }
     }
@@ -470,7 +483,7 @@ struct PrivateAlertRequest {
         ])
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)) { _ in model.conceal() }
+    .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)) { _ in model.lostFocus() }
     .onReceive(NotificationCenter.default.publisher(for:NSApplication.didHideNotification)) { _ in model.leave() }
     .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.sessionDidResignActiveNotification)) { _ in model.leave() }
     .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.screensDidSleepNotification)) { _ in model.leave() }
@@ -542,9 +555,6 @@ private struct PrivateAlertWindow:NSViewRepresentable {
       Button("Use session recipient") { copied = false; copiedPreview = false; model.prepare(persistent:false) }
     }.disabled(model.busy || !model.canFetch)
     Text(verbatim:PrivateReviewApple.sessionNotice).font(.callout).foregroundStyle(soft)
-    if !PrivateReviewApple.persistentSupported {
-      Text("This build does not support persistent recipient enrollment.").font(.callout).foregroundStyle(soft)
-    }
     if let key = model.recipient {
       VStack(alignment:.leading,spacing:9) {
         Label(key.persistent ? "Keychain recipient":"Session recipient",systemImage:"key")
@@ -707,7 +717,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
       .background(PrivateAlertWindow(model:model))
       .transaction { $0.disablesAnimations = true }
       .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)) { event in
-        if let sheet = model.window,event.object as? NSWindow === sheet { model.conceal() }
+        if let sheet = model.window,event.object as? NSWindow === sheet { model.lostFocus() }
       }
       .onDisappear { model.dismiss() }
   }

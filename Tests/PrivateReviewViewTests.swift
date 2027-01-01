@@ -16,6 +16,8 @@ import Foundation
     var deny = false
     var auth = 0
     var onVerify:(() -> Void)?
+    var onEnroll:(() -> Void)?
+    var inPrompt = false
     var onRequest:((String) -> Void)?
     let id = String(repeating:"a",count:32)
     let secondary = String(repeating:"c",count:32)
@@ -56,6 +58,7 @@ import Foundation
           grantFollow = request.operation == "fetch-follow"
           if grantFollow && !supportsFollow { throw EngineFailure("older-fixture-private-error") }
           var reply = base
+          reply["expiresAt"] = now + 90
           reply["sealed"] = Data(repeating:2,count:384).base64EncodedString()
           return reply
         case "follow":
@@ -94,6 +97,7 @@ import Foundation
         if deny { throw EngineFailure("never-show-raw-error") }
       },enroll:{ [self] persistent in
         precondition(!persistent)
+        onEnroll?()
         return key
       },open:{ [self] sealed,modulus in
         auth += 1
@@ -101,7 +105,7 @@ import Foundation
         onVerify?()
         if deny { throw EngineFailure("never-show-raw-error") }
         return Data([3,4])
-      })
+      },awaitingOwner:{ self.inPrompt })
       let instance = PrivateAlertModel(peer:remote ? peer:nil,client:client,current:{ self.current },
         reachable:{ self.connected },focused:{ _ in self.focused },
         clock:{ self.now },uptime:{ self.uptime })
@@ -259,7 +263,93 @@ import Foundation
     }
   }
 
+  private static func verifyPromptFocus() {
+    let host = Fixture()
+    let viewer = host.model(remote:true)
+    // AppKit resigns key while macOS owns the challenge. No accepted
+    // recipient or open report can exist during that interval.
+    host.onEnroll = { [weak viewer] in
+      host.inPrompt = true
+      host.focused = false
+      viewer?.lostFocus()
+      viewer?.tick(at:host.now)
+      precondition(viewer?.busy == true && viewer?.recipient == nil)
+      host.focused = true
+      host.inPrompt = false
+    }
+    viewer.prepare(persistent:false)
+    wait { !viewer.busy }
+    precondition(viewer.recipient != nil && host.operations == ["recipient"])
+    host.onEnroll = nil
+    viewer.fetch()
+    wait { !viewer.busy }
+    host.onVerify = { [weak viewer] in
+      host.inPrompt = true
+      host.focused = false
+      viewer?.lostFocus()
+      viewer?.tick(at:host.now)
+      precondition(viewer?.status?.sealed != nil && viewer?.detail == nil && !host.operations.contains("open"))
+      host.focused = true
+      host.inPrompt = false
+    }
+    viewer.reveal()
+    wait { !viewer.busy }
+    precondition(host.auth == 1 && viewer.detail != nil && host.operations.last == "open")
+    host.onVerify = nil
+    viewer.lostFocus()
+    precondition(viewer.detail == nil)
+
+    for why in ["dismiss","leave","switch","denied","expired","no-focus","revoked","outside-prompt"] {
+      let other = Fixture()
+      let screen = fetch(other,follow:false)
+      other.onVerify = { [weak screen] in
+        other.inPrompt = why != "outside-prompt"
+        other.focused = false
+        screen?.lostFocus()
+        switch why {
+        case "dismiss": screen?.dismiss()
+        case "leave": screen?.leave()
+        case "switch": other.current = false
+        case "denied": other.deny = true
+        case "expired": other.advance(91)
+        case "revoked": other.connected = false
+        default: break
+        }
+        screen?.tick(at:other.now)
+        other.focused = why != "no-focus"
+        other.inPrompt = false
+      }
+      screen.reveal()
+      wait { !screen.busy }
+      precondition(screen.detail == nil && !other.operations.contains("open") && other.auth == 1)
+      other.onVerify = nil
+      screen.leave()
+    }
+
+    let local = Fixture()
+    let panel = local.model()
+    panel.start()
+    wait { !panel.busy }
+    local.onVerify = { [weak panel] in
+      local.inPrompt = true
+      local.focused = false
+      panel?.lostFocus()
+      panel?.tick(at:local.now)
+      precondition(panel?.detail == nil && panel?.busy == true)
+      local.focused = true
+      local.inPrompt = false
+    }
+    panel.reveal()
+    wait { !panel.busy }
+    precondition(panel.detail != nil && local.auth == 1)
+    local.onVerify = nil
+    panel.lostFocus()
+    precondition(panel.detail == nil)
+    panel.leave()
+  }
+
   static func run() {
+    verifyPromptFocus()
     verifyFollow()
     let extra = Fixture()
     let check = extra.model()

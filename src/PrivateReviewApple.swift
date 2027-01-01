@@ -12,6 +12,14 @@ enum PrivateReviewApple {
   private static var session:ReviewRecipient?
   private static var current:ReviewOperation?
 
+  /// A system authentication panel may take key-window and application focus.
+  /// This is a pending challenge only. It can never authorize a reveal.
+  static var awaitingOwner:Bool { current?.awaitingOwner == true }
+
+  static func verificationMessage(_ error:Error) -> String? {
+    (error as? ReviewError)?.errorDescription
+  }
+
   /// A capability hint for the UI. Each protected operation independently
   /// requires the application's own provisioned data protection access group.
   static var persistentSupported:Bool { ReviewKeychain.accessGroup != nil }
@@ -94,23 +102,70 @@ enum PrivateReviewApple {
     else { throw ReviewError.foreground }
   }
 
-  /// A separate LAContext per call, with mandatory device-owner verification.
-  /// Keychain work may block, so take it off the app thread. Cancellation,
-  /// sleep and loss of foreground invalidate even an in-flight approval.
+  /// Another application always ends the challenge. macOS can activate the
+  /// system's own authentication UI on the way to or from evaluatePolicy.
+  /// Only tolerate that handoff during evaluation. A name alone is insufficient.
+  nonisolated static func systemPrompt(_ bundle:String?,executable:URL?) -> Bool {
+    guard let executable,executable.isFileURL else { return false }
+    let path = executable.standardizedFileURL.path
+    switch bundle {
+    case "com.apple.LocalAuthentication.UIAgent":
+      return path == "/System/Library/Frameworks/LocalAuthentication.framework/Support/coreautha.bundle/Contents/MacOS/coreautha"
+    case "com.apple.LocalAuthenticationRemoteService":
+      return path == "/System/Library/PrivateFrameworks/LocalAuthenticationUI.framework/Versions/A/XPCServices/LocalAuthenticationRemoteService.xpc/Contents/MacOS/LocalAuthenticationRemoteService"
+    case "com.apple.SecurityAgent":
+      return path == "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+    default: return false
+    }
+  }
+
+  /// The callback can arrive before AppKit has restored the sheet. Wait only
+  /// for that window, without bringing the app forward or repeating the prompt.
+  private static func restoreFocus(_ window:NSWindow,operation:ReviewOperation) async throws {
+    let limit = ContinuousClock.now.advanced(by:.seconds(2))
+    while true {
+      try operation.check()
+      try Task.checkCancellation()
+      guard !NSApp.isHidden,window.isVisible,!window.isMiniaturized else { throw ReviewError.foreground }
+      if NSApp.keyWindow === window,window.occlusionState.contains(.visible),
+         NSApp.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+        return
+      }
+      guard ContinuousClock.now < limit else { throw ReviewError.foreground }
+      try await Task.sleep(for:.milliseconds(25))
+    }
+  }
+
+  /// A fresh LAContext per check. Nothing uses the key until macOS reports
+  /// success and the original sheet owns the foreground again.
   private static func approved<T:Sendable>(_ reason:String,
                                            action:@escaping @Sendable (ReviewOperation) throws -> T) async throws -> T {
     try foreground()
     guard current == nil else { throw ReviewError.busy }
+    guard let window = NSApp.keyWindow,window.isVisible,!window.isMiniaturized else { throw ReviewError.foreground }
     let operation = ReviewOperation()
     current = operation
     let app = NotificationCenter.default, workspace = NSWorkspace.shared.notificationCenter
     let listeners:[(NotificationCenter,Notification.Name)] = [
-      (app,NSApplication.didResignActiveNotification), (app,NSApplication.didHideNotification),
-      (workspace,NSWorkspace.willSleepNotification), (workspace,NSWorkspace.sessionDidResignActiveNotification)
+      (app,NSApplication.didHideNotification),(workspace,NSWorkspace.screensDidSleepNotification),
+      (workspace,NSWorkspace.willSleepNotification),(workspace,NSWorkspace.sessionDidResignActiveNotification)
     ]
-    let tokens = listeners.map { center,name in
+    var tokens = listeners.map { center,name in
       (center,center.addObserver(forName:name,object:nil,queue:nil) { _ in operation.cancel() })
     }
+    tokens.append((app,app.addObserver(forName:NSApplication.didResignActiveNotification,object:nil,queue:nil) { _ in
+      if !operation.awaitingOwner { operation.cancel() }
+    }))
+    tokens.append((workspace,workspace.addObserver(forName:NSWorkspace.didActivateApplicationNotification,
+                                                    object:nil,queue:.main) { event in
+      guard let other = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+        operation.cancel()
+        return
+      }
+      if other.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
+      if operation.awaitingOwner,systemPrompt(other.bundleIdentifier,executable:other.executableURL) { return }
+      operation.cancel()
+    }))
     defer {
       operation.cancel()
       for (center,token) in tokens { center.removeObserver(token) }
@@ -123,10 +178,13 @@ enum PrivateReviewApple {
       guard context.canEvaluatePolicy(.deviceOwnerAuthentication,error:nil) else {
         throw ReviewError.authentication
       }
+      try operation.beginChallenge()
       do {
         guard try await context.evaluatePolicy(.deviceOwnerAuthentication,localizedReason:reason)
         else { throw ReviewError.authentication }
       } catch { throw ReviewError.authentication }
+      try await restoreFocus(window,operation:operation)
+      try operation.endChallenge()
       // The Keychain can use this operation's fresh authentication only.
       // It must fail rather than initiating another prompt on a worker.
       operation.context.interactionNotAllowed = true
@@ -137,6 +195,7 @@ enum PrivateReviewApple {
       }.value
       try operation.check()
       try foreground()
+      guard NSApp.keyWindow === window else { throw ReviewError.foreground }
       return result
     } onCancel: {
       operation.cancel()
@@ -165,6 +224,27 @@ private final class ReviewOperation:@unchecked Sendable {
   let context = LAContext()
   private let lock = NSLock()
   private var cancelled = false
+  private var prompting = false
+
+  var awaitingOwner:Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return prompting && !cancelled
+  }
+
+  func beginChallenge() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !cancelled,!prompting else { throw ReviewError.authentication }
+    prompting = true
+  }
+
+  func endChallenge() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !cancelled,prompting else { throw ReviewError.authentication }
+    prompting = false
+  }
 
   func cancel() {
     lock.lock()

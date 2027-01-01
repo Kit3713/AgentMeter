@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.6 · Mac identity checks in Private alerts
+
+- Keep a pending owner check alive while the macOS authentication panel has focus. Require a successful check and the original foreground window before using the key. Switching apps, dismissing the panel or losing access still prevents review.
+- Keep the selected computer and its authorization bound to the request. Visible details still hide immediately on focus loss. Mac viewers can continue to use 0.9.5 reporters.
+- Show a specific, local message when verification fails. The session recipient lasts until AgentMeter quits. [Pairing and recovery](docs/private-alerts.md#desktop-verification) · [Ongoing security verification](https://github.com/Kit3713/AgentMeter/issues/21)
+
 ## 0.9.5 · Private alerts and Fleet Connect · January 1, 2027 UTC
 
 - Open [Security & Privacy](docs/security-0.9.5.md) with ⌘8 or Ctrl+8. Compare authorized snapshots. Review broad tool permissions, sensitive logging settings and recognized unpinned MCP references on the first check.

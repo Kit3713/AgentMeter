@@ -1,6 +1,6 @@
 # Private alerts in Fleet Connect
 
-**AgentMeter 0.9.5** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
+**AgentMeter 0.9.6** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
 
 Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. From **Fleet → Machines**, use the shield or **Security** shortcut beside a computer to open its page directly. The overview shows no private event details. No browser login, public port or second collector is needed.
 
@@ -80,6 +80,10 @@ agentmeter fleet watch --history --private-alerts FINGERPRINT --sensitive-access
 A Mac can review either type of approved remote evidence. A Mac reporter cannot collect these file-access notices. The current implementation does not use Endpoint Security. A file notice and TCP observation shown together cannot establish a connection between the two events.
 
 ## Desktop verification
+
+**If the Mac prompt disappears immediately**, update the viewer to 0.9.6 or later. An enrolled 0.9.5 reporter can still answer. Open the shield beside that computer in **Fleet → Machines** and choose **Private alerts → Use session recipient**. Finish the macOS prompt and stay in AgentMeter until the public fingerprint appears. A different app, a closed sheet, a sleeping Mac or an expired report can interrupt the check. Return to the selected computer, refresh its connection and try again.
+
+The Mac never treats a return to the foreground as verification. A successful system check must be followed by a return to the original key window. The viewer waits up to two seconds for AppKit to restore it and does not activate itself. Opening a report requires its own check. For a session recipient, quitting AgentMeter means you need to pair a new key and restart each approved collector.
 
 | Viewer | Human check | How to prepare |
 | --- | --- | --- |

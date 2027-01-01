@@ -34,6 +34,13 @@ enum PrivateReviewAppleTests {
 
   @MainActor
   static func main() throws {
+    let auth = "com.apple.LocalAuthentication.UIAgent"
+    let system = URL(fileURLWithPath:"/System/Library/Frameworks/LocalAuthentication.framework/Support/coreautha.bundle/Contents/MacOS/coreautha")
+    try require(PrivateReviewApple.systemPrompt(auth,executable:system))
+    try require(!PrivateReviewApple.systemPrompt(auth,executable:nil))
+    try require(!PrivateReviewApple.systemPrompt("com.example.Other",executable:system))
+    try require(!PrivateReviewApple.systemPrompt(auth,executable:URL(fileURLWithPath:"/tmp/coreautha")))
+    try require(!PrivateReviewApple.awaitingOwner)
     let first = try PrivateReviewApple.syntheticRecipient()
     let second = try PrivateReviewApple.syntheticRecipient()
     try require(first.pin != second.pin)
