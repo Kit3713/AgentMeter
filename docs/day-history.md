@@ -16,6 +16,22 @@ agentmeter analytics --by weekday --since 28d --json
 - **Weekdays** averages the observed prior dates for each weekday. Today is unfinished and excluded. A blank date means no usable reading. Some machines log work only on active days, so recorded averages can be higher than actual calendar averages.
 - **Fleet** deduplicates installation IDs. Current totals exclude stale hosts. A prior day can show an offline machine’s last historical reading. The same job can still be recorded on two different machines. Always read how many reported.
 
+### Worked example: a missing day and a recorded zero
+
+The numbers below are invented. Suppose three completed Mondays look like this:
+
+| Monday | Reading | Counts toward the average? |
+| --- | --- | --- |
+| 1st | 120 tokens | Yes |
+| 8th | No reading (the computer was off) | No, the date is blank |
+| 15th | 0 tokens (recorded, nothing used) | Yes |
+
+The Monday average is (120 + 0) / 2 = 60 tokens. It divides by the two observed dates, not by three. Counting the blank date as zero would give 40 and would treat "not observed" as "no work".
+
+Today is left out even if it is a Monday, because its total is still growing.
+
+To see which computers contributed, open **Fleet → Day history** and read the per-machine columns next to the overall column. A machine with a blank date did not report that day. Also read how many reported, because the overall column adds only the machines that did.
+
 The local view uses the archive under current retention settings. Fleet can retain up to 30 days of already received data. Calendar boundaries use the viewer's local time for comparisons. A direct connection can keep the final observed day-to-date counter before a date change. It may miss work later that evening. It never invents events between polls. A previously synchronized minute history can supply coverage when day boundaries differ. When both sources cover a day the latest applicable source is used once. No account names, prompts, model names, paths or task text are written to the daily summary.
 
 Unenrolled or older reporters can have fewer observations. Reading a date comparison never grants history access or triggers a backfill. To bring in complete minutes from a managed server, use [authorized usage synchronization](fleet-management.md).
