@@ -196,6 +196,13 @@ try {
     await page.locator('label[for="replay-gap"]').click()
     assert.ok((await outcome.innerText()).includes('High priority'))
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'security replay at '+width)
+    const privateExample=page.locator('#private-alerts details')
+    await privateExample.locator('summary').press('Enter')
+    assert.ok(await privateExample.locator('dl').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'private review at '+width)
+    if([390,1440].includes(width))await page.locator('#private-alerts').screenshot({path:'previews/private-review-'+width+'.png'})
+    await privateExample.locator('summary').press('Space')
+    assert.ok(!await privateExample.locator('dl').isVisible())
     if(width===320)await page.locator('.platform-tests').screenshot({path:'previews/security-platforms-320.png'})
     if([390,1440].includes(width)){
       await page.evaluate(()=>window.scrollTo(0,0))

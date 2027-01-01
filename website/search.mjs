@@ -18,7 +18,7 @@ export const pages = [
   {route:'/measurements/',file:'measurements',name:'How we measure',title:'How AgentMeter measures AI power, disk writes and token use',
     description:'Check how AgentMeter counts tokens, estimates AI energy and attributes disk writes on macOS, Windows and Linux. Explore a worked example with missing readings.'},
   {route:'/security/',file:'security',name:'Security',title:'AI agent security and monitoring coverage · AgentMeter',
-    description:'Check process, connection and configuration snapshots for AI tools. Try a synthetic security replay and see what still needs live testing on Mac, Windows and Linux.'},
+    description:'Check process, connection and configuration snapshots for AI tools. Explore an offline replay and preview private alerts for headless servers through Fleet Connect.'},
   {route:'/guides/', file:'guides', name:'Guides', title:'AI usage, privacy, storage and energy guides · AgentMeter',
     description:'Worked examples for monitoring Claude Code, Codex and local models. Check limits, app privacy, disk writes and energy. Set watchdogs and inspect a server.'},
   ...guides.map(g=>({route:guideURL(g), file:'guides/'+g.slug, name:g.short,
