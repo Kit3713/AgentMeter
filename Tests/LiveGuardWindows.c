@@ -93,6 +93,9 @@ static void directories(void) {
     AMLiveGuard *g=am_live_guard_start(utf8,utf8,mask);
     assert(g);
     AMLiveNotice start=poll_now(g);
+    if (start.active!=mask || start.changed || start.lost!=AM_GUARD_STARTUP)
+        fprintf(stderr,"Synthetic directory masks (active/changed/gap) %u/%u/%u\n",
+                (unsigned)start.active,(unsigned)start.changed,(unsigned)start.lost);
     assert(start.active==mask && start.changed==0 && start.lost==AM_GUARD_STARTUP);
     write_dummy(L".claude.json.bak");
     folder(L".codex\\nested",true);
@@ -210,9 +213,14 @@ int main(void) {
     AMLiveNotice invalid={1,1,1};
     assert(!am_live_guard_poll(NULL,&invalid) && !(invalid.active|invalid.changed|invalid.lost));
     am_live_guard_stop(NULL);
-    WCHAR temp[MAX_PATH];
-    DWORD n=GetTempPathW(MAX_PATH,temp);
-    assert(n && n<MAX_PATH-60);
+    // A hosted runner may supply an 8.3 alias in TEMP. Keep the production
+    // requirement that the supplied root match the final directory name.
+    WCHAR temp[MAX_PATH],raw[MAX_PATH];
+    DWORD n=GetTempPathW(MAX_PATH,raw);
+    assert(n && n<MAX_PATH);
+    n=GetLongPathNameW(raw,temp,MAX_PATH);
+    assert(n && n<MAX_PATH-60 && temp[n-1]==L'\\');
+    if (_wcsicmp(raw,temp)) puts("Expanded short temporary root for exact-path testing");
     assert(swprintf(base,MAX_PATH,L"%lsAgentMeterTest-%lu-%llu",temp,(unsigned long)GetCurrentProcessId(),
                     (unsigned long long)GetTickCount64())>0);
     assert(CreateDirectoryW(base,NULL));
