@@ -429,6 +429,157 @@ def inspect_reports(client, reporter, minute, accepted):
            "--hours", "1", "--apply")
 
 
+def private_view_fixture():
+    """Only for the disposable controller below. A test recipient takes
+    the place of an OS prompt. No key or event is read from a real profile."""
+    import base64
+    import ctypes
+    import hashlib
+    import tempfile
+
+    home = Path("/home/controller")
+    check(__file__ == "/opt/fleet_ssh.py" and os.getppid() == 1 and Path("/.dockerenv").is_file()
+          and os.getuid() == pwd.getpwnam("controller").pw_uid and os.getuid() > 0
+          and os.getenv("AGENTMETER_CI_FLEET_SSH") == "1" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+          and Path.cwd() == home and {n for _, n in socket.if_nameindex()} == {"lo"},
+          "Not the disposable viewer")
+    call = ctypes.CDLL(str(PACKAGE / "lib/libAgentMeterEngine.so")).am_guard_desktop_v1
+    call.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    call.restype = ctypes.c_int32
+
+    def crypto(*args, data=b""):
+        return subprocess.run(["/usr/bin/openssl", *args], input=data, capture_output=True,
+                              check=True, timeout=16).stdout
+
+    private = crypto("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072")
+    public_bytes = bytes.fromhex(crypto("rsa", "-modulus", "-noout", data=private).decode().split("=")[1])
+    pin = hashlib.sha256(public_bytes).hexdigest()
+    recipient = base64.b64encode(public_bytes).decode("ascii")
+
+    def step(action, **fields):
+        spec = dict(home=str(home), accounts=[])
+        raw = json.dumps(dict(context=spec, operation=action, recipient=recipient, **fields)).encode()
+        answer = ctypes.create_string_buffer(32768)
+        length = call(raw, len(raw), answer, len(answer))
+        check(0 < length <= len(answer), "Private test interface unavailable")
+        return json.loads(answer.raw[:length])
+
+    def open_report(result):
+        check(result["fresh"] and result["pending"] and "rows" not in result,
+              "Events disclosed before simulated human verification")
+        cipher = base64.b64decode(result["sealed"], validate=True)
+        check(len(cipher) == 384, "Expected sealed report")
+        # The private key is in this process only. The temporary file
+        # carries the encrypted synthetic packet for the independent decoder.
+        with tempfile.NamedTemporaryFile(dir=home) as f:
+            f.write(cipher)
+            f.flush()
+            frame = crypto("pkeyutl", "-decrypt", "-inkey", "/dev/stdin", "-in", f.name,
+                           "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256",
+                           "-pkeyopt", "rsa_mgf1_md:sha256", data=private)
+        return step("open", **peer, session=result["session"], bytes=base64.b64encode(frame).decode())
+
+    registration = step("recipient")
+    check(registration["pin"] == pin and len(registration["key"]) == 516, "Public pin mismatch")
+    print(json.dumps(dict(key=registration["key"], pin=pin)), flush=True)
+    peer = dict(host="station", identity=input())
+    received = open_report(step("fetch-follow", **peer))
+    check(received["host"] == "station" and len(received["rows"]) == 15 and
+          any(row["title"] == "Home environment file" and row["state"] == "review"
+              for row in received["rows"]), "Missing independent file notice")
+    follow = received["followSession"]
+    check(step("follow", **peer, session=follow)["pending"] is False, "Unchanged report triggered an alert")
+    print("verified", flush=True)
+    check(input() == "again", "Expected second synthetic access")
+    check(step("follow", **peer, session=follow)["pending"] is True, "Missing next notice")
+    pending = step("fetch", **peer)
+    check(pending.get("sealed") and "rows" not in pending, "Expected a pending encrypted report")
+    print("pending", flush=True)
+    check(input() == "withdrawn", "Missing withdrawal")
+    check("error" in open_report(pending), "Withdrawn viewer opened a pending report")
+    print("denied", flush=True)
+
+
+def private_fleet(client, reporter, enroll, accepted):
+    """Exercise packaged CLI and the same shared desktop boundary as Qt.
+    Only the synthetic controller owns a private review key. No one prints
+    a report, passphrase, SSH command, packet, path, key or profile name."""
+    import select
+
+    print("Checking single-collector private review over restricted loopback SSH", flush=True)
+    check(client.call("fleet", "refresh", "station")["results"]["station"] == "ok", "Stale fixture")
+    enroll("control", "administrator")
+    reporter.manage("grant", client.id, "--role", "administrator", "--allow", "insights,ai-privacy",
+                    "--hours", "1", "--apply")
+    probe = reporter.home / ".env"
+    create(probe, "harmless\n", reporter)
+    start = accepted("control")
+
+    def launch(node, args, extra=None):
+        return subprocess.Popen(args, cwd=node.home, env=dict(node.env, **(extra or {})),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                user=node.uid, group=node.gid, extra_groups=[], umask=0o077)
+
+    def reply(child, label):
+        check(select.select([child.stdout], [], [], 32)[0], label + " timed out")
+        line = child.stdout.readline(8192)
+        if not line and child.poll() is not None:
+            # Never print stderr, command lines, paths, keys, IDs or replies.
+            error = child.stderr.read(4096)
+            trace = re.search(rb"Fleet SSH fixture failed at line ([0-9]+) \(([a-zA-Z]+)\)",error)
+            if trace:
+                raise Failed(label + " failed at fixture line " + trace[1].decode() + " (" + trace[2].decode() + ")")
+        check(line and line.endswith(b"\n"), label + " returned no valid reply")
+        return line.strip()
+
+    def tell(child, text):
+        child.stdin.write(text.encode() + b"\n")
+        child.stdin.flush()
+
+    def stop(child):
+        if child and child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+    viewer = launch(client, [sys.executable, "-I", "-S", "-u", "/opt/fleet_ssh.py", "--private-view-fixture"],
+                    dict(AGENTMETER_CI_FLEET_SSH="1", RUNNER_ENVIRONMENT="github-hosted",
+                         LD_LIBRARY_PATH=str(PACKAGE / "lib")))
+    worker = None
+    try:
+        public = json.loads(reply(viewer, "Synthetic viewer setup"))
+        proposal = ("approve-alerts", client.id, "--recipient", public["key"], "--sensitive-access")
+        preview = reporter.manage(*proposal)
+        check(not preview["applied"] and preview["pin"] == public["pin"], "Approval mismatch")
+        check(reporter.manage(*proposal, "--pin", public["pin"], "--expected",
+                              preview["revision"], "--apply")["applied"], "Private approval failed")
+        worker = launch(reporter, [CLI, "fleet", "watch", "--history", "--private-alerts", public["pin"],
+                                   "--sensitive-access", "--json"])
+        record = json.loads(reply(worker, "Headless startup"))
+        check("error" not in record and "alertEnvelope" not in record and worker.poll() is None,
+              "Private watch interrupted ordinary monitoring")
+        attempts = reporter.run(CLI, "fleet", "watch", "--once", "--json")
+        check(attempts.returncode == 2, "Duplicate collector was accepted")
+        check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Independent test read failed")
+        tell(viewer, reporter.id)
+        check(reply(viewer, "Initial private check") == b"verified", "Verification failed")
+        check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Repeat test read failed")
+        tell(viewer, "again")
+        check(reply(viewer, "Private attention check") == b"pending", "Attention check failed")
+        draft = reporter.manage("withdraw-alerts", client.id)
+        reporter.manage("withdraw-alerts", client.id, "--expected", draft["revision"], "--apply")
+        tell(viewer, "withdrawn")
+        check(reply(viewer, "Last permission check") == b"denied", "Missing private denial")
+        check(viewer.wait(timeout=6) == 0 and worker.poll() is None, "Unexpected client exit")
+        check(accepted("control") >= start + 6, "Private review did not traverse authenticated SSH")
+        check(len(reporter.manage("grants")["rows"]) == 1, "Ordinary grant was removed")
+        reporter.manage("deny", client.id, "--apply")
+    finally:
+        stop(viewer)
+        stop(worker)
+    print("PASS packaged private review, repeat notice and withdrawal before opening", flush=True)
+
+
+
 def exercise(client, reporter, minute, fingerprints):
     ctl, target = client.manage, reporter.manage
     transport_error = "restricted SSH channel"
@@ -558,6 +709,7 @@ def exercise(client, reporter, minute, fingerprints):
     coverage = model_coverage()
     check(coverage["detailRecords"] == 0 and coverage["aggregateOnlyRecords"] == 1,
           "An authenticated withdrawal retained private detail or lost aggregate history")
+    private_fleet(client, reporter, enroll, accepted)
     ctl("revoke", "station", "--apply")
     count = accepted("control")
     ctl(*change, denied="unavailable, paused, unenrolled")
@@ -569,7 +721,7 @@ def exercise(client, reporter, minute, fingerprints):
                 synchronizedUsageRecords=1, synchronizedTokens=35, historyReplay=True,
                 identityDeduplication=True, rejectedMismatchedActor=True, revokedGrantAndDevice=True,
                 opaqueHistoricalDetails=True, maskedWriterDrilldown=True, inspectionWithdrawal=True,
-                writeBudgetRecovered=True)
+                writeBudgetRecovered=True, privateAlertsVerified=True)
 
 
 def main():
@@ -590,7 +742,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--private-view-fixture"]:
+            private_view_fixture()
+        else:
+            main()
     except Failed as error:
         sys.exit(str(error))
     except Exception as error:

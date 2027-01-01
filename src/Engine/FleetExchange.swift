@@ -47,13 +47,22 @@ struct FleetRequest: Codable, Equatable {
   // These are only public fingerprints. No viewer-selected keys or paths.
   var alertPin:String?
   var alertCheck:String?
+  // Opt into optional, encrypted process-sample age and coverage metadata.
+  var alertBasis:Bool?
+  // "begin" requests a private attention check. Subsequent calls carry
+  // only the public ID of that verified report, never its in-memory key.
+  var alertFollow:String?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
     if kind == .privateReview {
       guard let alertPin, GuardPublicKey.validPin(alertPin), actor != target,
-            alertCheck.map(GuardPublicKey.validPin) != false else { return false }
-    } else if alertPin != nil || alertCheck != nil { return false }
+            alertBasis != false,alertCheck.map(GuardPublicKey.validPin) != false else { return false }
+      if let alertFollow {
+        guard alertCheck == nil, alertBasis == true, alertFollow == "begin" ||
+          (FleetID.valid(alertFollow) && alertFollow != id) else { return false }
+      }
+    } else if alertPin != nil || alertCheck != nil || alertBasis != nil || alertFollow != nil { return false }
     if let reviewCategories, !reviewCategories || kind != .inspect || aiPrivacy != true { return false }
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }

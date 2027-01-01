@@ -6,40 +6,45 @@ import Foundation
 enum GuardFrame {
   private static let original = Array("AMG1".utf8)
   private static let expanded = Array("AMG2".utf8)
+  private static let withBasis = Array("AMG3".utf8)
   private static let firstLength = 4 + 4*32 + 1 + (4 + GuardOptions.accessOffset)*4
   private static let secondLength = 4 + 4*32 + 1 + (6 + GuardObservation.areas.count)*4
 
-  static func encode(_ sample:GuardObservation,actor:String,target:String,permit:String,id:String) throws -> Data {
+  static func encode(_ sample:GuardObservation,actor:String,target:String,permit:String,id:String,
+                     includeBasis:Bool = true) throws -> Data {
     let ids = [actor,target,permit,id]
     guard ids.allSatisfy(FleetID.valid), actor != target,
           GuardObservation(platform:sample.platform,began:sample.began,asOf:sample.asOf,active:sample.active,
                            lost:sample.lost,last:sample.last,options:sample.options,
-                           connectionCheck:sample.connectionCheck) != nil else { throw FleetOperator.denied }
+                           connectionCheck:sample.connectionCheck,basis:sample.basis) != nil else { throw FleetOperator.denied }
     let basic = sample.options.isEmpty
-    var bytes = Data(basic ? original : expanded)
+    let basis = includeBasis ? sample.basis : nil
+    var bytes = Data(basic ? original : basis == nil ? expanded : withBasis)
     for item in ids { bytes.append(contentsOf:item.utf8) }
     bytes.append(sample.platform.rawValue)
     var values = [sample.began,sample.asOf,sample.active,sample.lost]
     if !basic { values += [sample.options.rawValue,sample.connectionCheck] }
     values += sample.last.prefix(basic ? GuardOptions.accessOffset : sample.last.count)
+    if let basis { values += [basis.source.rawValue,basis.sampleAt,basis.linked,basis.checked] }
     for value in values {
       var word = UInt32(value).bigEndian
       withUnsafeBytes(of:&word) { bytes.append(contentsOf:$0) }
     }
-    guard bytes.count == (basic ? firstLength : secondLength), bytes.count <= 300 else { throw FleetOperator.denied }
+    guard bytes.count == (basic ? firstLength : secondLength + (basis == nil ? 0 : 16)), bytes.count <= 300 else { throw FleetOperator.denied }
     return bytes
   }
 
   static func decode(_ bytes:Data,envelope:GuardEnvelope,platform:String) throws -> GuardObservation {
     let basic = bytes.count == firstLength
-    guard basic || bytes.count == secondLength else { throw FleetOperator.denied }
+    let extra = bytes.count == secondLength + 16
+    guard basic || extra || bytes.count == secondLength else { throw FleetOperator.denied }
     var data = bytes[...]
     func consume(_ count:Int) -> Data {
       defer { data = data.dropFirst(count) }
       return data.prefix(count)
     }
     func number() -> Int { consume(4).reduce(0) { $0 * 256 + Int($1) } }
-    guard consume(4).elementsEqual(basic ? original : expanded) else { throw FleetOperator.denied }
+    guard consume(4).elementsEqual(basic ? original : extra ? withBasis : expanded) else { throw FleetOperator.denied }
     for expected in [envelope.actor,envelope.target,envelope.permit,envelope.id] {
       guard FleetID.valid(expected), consume(32).elementsEqual(expected.utf8) else { throw FleetOperator.denied }
     }
@@ -48,9 +53,14 @@ enum GuardFrame {
     let start = number(), asOf = number(), active = number(), lost = number()
     let options = GuardOptions(rawValue:basic ? 0 : number()), checked = basic ? 0 : number()
     let last = GuardObservation.areas.indices.map { basic && $0 >= GuardOptions.accessOffset ? 0 : number() }
+    var basis:GuardConnections.Basis?
+    if extra {
+      guard let source = GuardConnections.Basis.Source(rawValue:number()) else { throw FleetOperator.denied }
+      basis = GuardConnections.Basis(source:source,sampleAt:number(),linked:number(),checked:number())
+    }
     guard basic == options.isEmpty,
           let sample = GuardObservation(platform:os,began:start,asOf:asOf,active:active,lost:lost,
-                                        last:last,options:options,connectionCheck:checked),
+                                        last:last,options:options,connectionCheck:checked,basis:basis),
           sample.asOf == envelope.observed, data.isEmpty else { throw FleetOperator.denied }
     return sample
   }
@@ -60,16 +70,19 @@ struct GuardEnvelope: Codable, Equatable {
   let actor:String, target:String, pin:String, permit:String, id:String
   let observed:Int, expires:Int
   let sealed:Data
+  var attention:Data? = nil
 
   func matches(_ request:FleetRequest, now:Int) -> Bool {
+    let signalOnly = request.alertFollow.map { $0 != "begin" } ?? false
     guard request.kind == .privateReview, request.actor == actor, request.target == target,
-          request.alertPin == pin, FleetID.valid(permit), FleetID.valid(id), sealed.count == 384,
+          request.alertPin == pin, FleetID.valid(permit), FleetID.valid(id), sealed.count == (signalOnly ? 0 : 384),
           (1...4_102_444_800).contains(observed), (1...4_102_444_800).contains(expires),
           expires > now, expires > observed, expires <= observed + 90, observed <= now + 10 else { return false }
+    if let attention, attention.count != 32 { return false }
     if let check = request.alertCheck {
       return (try? AppUpdate.checksum(sealed)) == check
     }
-    return id == request.id && observed >= request.at - 10
+    return (attention != nil) == (request.alertFollow != nil) && id == request.id && observed >= request.at - 10
   }
 }
 
@@ -121,18 +134,53 @@ enum GuardMailbox {
     }
   }
 
-  /// The serve process holds the target policy lease. A separate watcher
-  /// checks its own pinned permit by atomic read, never waiting on that lease.
-  static func collect(_ request:FleetRequest, policy:FleetPolicy, now:Int) throws -> GuardEnvelope {
-    guard let permit = policy.privateReview, permit.actor == request.actor, permit.target == request.target,
-          let pin = request.alertPin, request.kind == .privateReview else { throw FleetOperator.denied }
-    _ = try permit.authorized(in:policy,at:now,pin:pin)
-    let key = try localKey(permit)
+  static func answer(_ request:FleetRequest, now:Int, current:() -> Int) throws -> FleetResponse {
+    guard request.kind == .privateReview, request.valid, let pin = request.alertPin else {
+      throw FleetOperator.denied
+    }
+    func verify() throws -> GuardReviewPermit {
+      guard let policy = try FleetPolicy.load(),let permit = policy.privateReview,
+            permit.actor == request.actor,permit.target == request.target else { throw FleetOperator.denied }
+      _ = try permit.authorized(in:policy,at:current(),pin:pin)
+      return permit
+    }
+    func audit(_ outcome:String) throws {
+      try FleetJournal().audit("private-review",outcome,actor:request.actor,target:request.target,
+                               request:request.id,now:now)
+    }
+    do {
+      let (permit,key) = try IndexLease.withLock(FleetPolicy.file) { () -> (GuardReviewPermit,[UInt8]) in
+        let lease = try verify()
+        return (lease,try localKey(lease))
+      }
+      let packet = try IndexLease.withLock(inbox) {
+        try collect(request,permit:permit,key:key,now:now)
+      }
+      return try IndexLease.withLock(FleetPolicy.file) {
+        guard try verify() == permit,packet.matches(request,now:current()) else { throw FleetOperator.denied }
+        try audit("exported")
+        guard packet.expires > current() else { throw FleetOperator.denied }
+        var response = FleetResponse(request,now:now)
+        response.alertEnvelope = packet
+        return response
+      }
+    } catch {
+      if let current = try? FleetPolicy.load(), current.machineID == request.target {
+        try? audit("rejected")
+      }
+      throw FleetOperator.denied
+    }
+  }
+
+  private static func collect(_ request:FleetRequest,permit:GuardReviewPermit,key:[UInt8],now:Int) throws -> GuardEnvelope {
     remove(outbox)
     try write(request,to:inbox,key:key)
     defer { remove(inbox); remove(outbox) }
     let limit = ProcessInfo.processInfo.systemUptime + 3
     while ProcessInfo.processInfo.systemUptime < limit {
+      guard let policy = try FleetPolicy.load(),permit.current(in:policy,at:epoch()) else {
+        throw FleetOperator.denied
+      }
       if let answer = read(Answer.self,from:outbox,key:key), answer.request == request.id {
         let packet = answer.packet
         guard packet.permit == permit.revision, packet.expires <= permit.expires,

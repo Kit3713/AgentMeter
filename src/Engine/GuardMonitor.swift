@@ -58,6 +58,7 @@ struct GuardObservation: Equatable {
   let options:GuardOptions
   let began:Int
   private(set) var connectionCheck = 0
+  private(set) var basis:GuardConnections.Basis?
   private(set) var asOf:Int
   private(set) var active = 0
   private(set) var lost = 0
@@ -71,7 +72,11 @@ struct GuardObservation: Equatable {
   }
 
   init?(platform:Platform,began:Int,asOf:Int,active:Int,lost:Int,last:[Int],
-        options:GuardOptions = [],connectionCheck:Int = 0) {
+        options:GuardOptions = [],connectionCheck:Int = 0,basis:GuardConnections.Basis? = nil) {
+    if let basis {
+      guard options.contains(.network),basis.valid(at:connectionCheck),
+            (basis.checked > 0) == ((active & GuardOptions.networkMask) != 0) else { return nil }
+    }
     guard options.valid, !(platform == .mac && options.contains(.access)),
           (1...4_102_444_800).contains(asOf), (1...asOf).contains(began),
           active & ~options.mask == 0, lost & ~options.mask == 0,
@@ -83,6 +88,7 @@ struct GuardObservation: Equatable {
           }) else { return nil }
     self.options = options
     self.connectionCheck = connectionCheck
+    self.basis = basis
     self.platform = platform
     self.began = began
     self.asOf = asOf
@@ -112,6 +118,7 @@ struct GuardObservation: Equatable {
   mutating func record(network:GuardConnections) {
     guard options.contains(.network),network.at == asOf else { return }
     connectionCheck = network.at
+    basis = network.basis
     supplementary(offset:GuardOptions.networkOffset,mask:GuardOptions.networkMask,
                   armed:network.active,noticed:network.seen,partial:network.partial)
   }
@@ -143,6 +150,8 @@ struct GuardObservation: Equatable {
           "An AI-linked child had a non-loopback TCP connection. Its direction and contents are unknown."
         if !noticed { note = index == 15 ? "Check for a linked listener beyond loopback." : "Check for a linked child connection beyond loopback." }
         note += " Sampled every 30 seconds. Last check \(max(0,asOf-connectionCheck)) seconds before this report."
+        if let basis { note += " " + basis.note(at:connectionCheck) }
+        else { note += " Process sample source and coverage unverified." }
         if !armed { note += " No eligible process could be verified on the most recent check." }
       } else if access {
         value = "Access notice"
@@ -159,9 +168,11 @@ struct GuardObservation: Equatable {
       return row
     }
     let count = last.filter { $0 > 0 }.count
+    let span = min(Self.retention,asOf-began)
+    let period = span < 60 ? "\(span) seconds" : "\(span/60) min \(span%60) s"
     return ["title":"Private activity review","host":host,"fresh":true,"asOf":asOf,"expiresAt":expires,
             "summary":"\(count) areas with recent notices · \(coverage) · \(platform.source)",
-            "note":"Latest observation per area over up to 15 minutes. File and settings notices can reflect routine activity by any program. TCP samples are separate. No causal link, content or transfer is established.",
+            "note":"Latest observation per area over \(period) of this watch. File and settings notices can reflect routine activity by any program. TCP samples are separate. No causal link, content or transfer is established.",
             "rows":rows]
   }
 }

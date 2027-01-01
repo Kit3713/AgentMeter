@@ -27,21 +27,24 @@ final class GuardReporter {
     }
     (permit,recipient,key) = setup
     context = EngineContext.active
+    let attention = GuardAttentionBook()
     monitor = try GuardMonitor(expires:permit.expires,options:options) { [weak self] sample in
       guard let self else { return false }
-      return EngineContext.$active.withValue(self.context) { self.process(sample) }
+      return EngineContext.$active.withValue(self.context) { self.process(sample,book:attention) }
     }
   }
 
   func stop() { monitor?.stop() }
-  deinit { stop() }
+  // GuardMonitor owns its own cleanup. Never take its lock during the
+  // release of the callback's last temporary reference to this reporter.
 
-  private func process(_ sample:GuardObservation) -> Bool {
+  private func process(_ sample:GuardObservation,book:GuardAttentionBook) -> Bool {
     let now = sample.asOf
     guard let policy = try? FleetPolicy.load(), permit.current(in:policy,at:now) else {
       packets.removeAll()
       return false
     }
+    book.observe(sample)
     if !packets.isEmpty { packets = packets.filter { $0.value.expires > now } }
     guard fm.fileExists(atPath:GuardMailbox.inbox.path),
           let request = GuardMailbox.read(FleetRequest.self,from:GuardMailbox.inbox,key:key),
@@ -54,13 +57,26 @@ final class GuardReporter {
       if let digest = request.alertCheck {
         // Never endorse a stored reply after a restart or a second open.
         guard let prior = packets.removeValue(forKey:digest), prior.expires > now else { return true }
+        book.confirm(prior)
         packet = prior
+      } else if let follow = request.alertFollow,follow != "begin" {
+        // Send a keyed indicator only. No observation frame is even made.
+        var reply = GuardEnvelope(actor:permit.actor,target:permit.target,pin:recipient.pin,permit:permit.revision,
+                                  id:request.id,observed:now,expires:min(permit.expires,now+90),sealed:Data())
+        reply.attention = try book.code(reply,following:follow)
+        packet = reply
       } else {
-        let clear = try GuardFrame.encode(sample,actor:permit.actor,target:permit.target,
-                                          permit:permit.revision,id:request.id)
-        packet = GuardEnvelope(actor:permit.actor,target:permit.target,pin:recipient.pin,permit:permit.revision,
-                               id:request.id,observed:now,expires:min(permit.expires,now+90),
-                               sealed:try recipient.seal(clear))
+        var clear = try GuardFrame.encode(sample,actor:permit.actor,target:permit.target,
+                                          permit:permit.revision,id:request.id,includeBasis:request.alertBasis == true)
+        let setup = request.alertFollow == "begin"
+        let notice = setup ? try book.begin(id:request.id,now:now,limit:permit.expires) : nil
+        if let notice { clear = try notice.wrapping(clear) }
+        defer { clear.resetBytes(in:clear.indices) }
+        var reply = GuardEnvelope(actor:permit.actor,target:permit.target,pin:recipient.pin,permit:permit.revision,
+                                  id:request.id,observed:now,expires:min(permit.expires,now+90),
+                                  sealed:try recipient.seal(clear))
+        if let notice { reply.attention = try notice.tag(reply,changed:false) }
+        packet = reply
         if packets.count >= 8, let oldest = packets.min(by:{ $0.value.expires < $1.value.expires })?.key {
           packets.removeValue(forKey:oldest)
         }

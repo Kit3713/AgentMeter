@@ -177,6 +177,7 @@ struct Backend {
     std::function<void()> forget=GuardRecipient::forget;
 #ifdef AGENTMETER_PRIVATE_TESTS
     std::function<void(Authorize)> fakeAuth;
+    std::function<qint64()> fakeNow;
 #endif
 };
 inline QString barrier(bool remote) {
@@ -208,6 +209,9 @@ class Dialog final : public QDialog {
     QPushButton *arm=Diagnostics::action("privateStart",tr("Start 30-minute watch"),true);
     QCheckBox *fileAccess=nullptr;
     QCheckBox *network=nullptr;
+    QCheckBox *followOption=nullptr;
+    QPushButton *stopFollow=nullptr;
+    QLabel *followStatus=nullptr;
     QPushButton *pair=Diagnostics::action("privatePair",tr("Set up operator key…"),true);
     QPushButton *copy=Diagnostics::action("privateCopy",tr("Copy public key"));
     QPushButton *fetch=Diagnostics::action("privateFetch",tr("Check reporter"));
@@ -221,6 +225,12 @@ class Dialog final : public QDialog {
     quint64 generation=0;
     bool busy=false,authenticating=false,pending=false,retired=false;
     QString session,publicKey;
+    // The original packet and any follow-up authority have independent
+    // lifetimes. A positive follow-up never renews or opens private details.
+    QString followID;
+    qint64 followUntil=0,nextFollow=0;
+    QDeadlineTimer followDeadline;
+    bool followRequested=false;
     QByteArray recipient,sealed;
     std::shared_ptr<Approval> permit;
 #ifdef Q_OS_LINUX
@@ -239,7 +249,14 @@ class Dialog final : public QDialog {
         return isVisible() && !retired && !isMinimized() && target.available() &&
             (test() || (QApplication::activeWindow()==this && QGuiApplication::applicationState()==Qt::ApplicationActive));
     }
-    bool current() const {return !expires || now()<expires;}
+    qint64 clockTime() const {
+#ifdef AGENTMETER_PRIVATE_TESTS
+        if (test() && backend.fakeNow) return backend.fakeNow();
+#endif
+        return now();
+    }
+    bool current() const {return !expires || clockTime()<expires;}
+    static bool fetching(const QString &op) {return op=="fetch" || op=="fetch-follow";}
     static bool startsWatch(const QString &op) {
         return op=="start" || op=="start-access" || op=="start-network" || op=="start-both";
     }
@@ -262,6 +279,12 @@ class Dialog final : public QDialog {
         copy->setVisible(registered && !show);
         fingerprint->setVisible(registered && !show);
         fetch->setVisible(registered && !show);
+        if (followOption) {
+            followOption->setVisible(registered && !show && followID.isEmpty());
+            followOption->setEnabled(!busy && !retired && session.isEmpty() && followID.isEmpty());
+            followStatus->setVisible(registered && !followStatus->text().isEmpty());
+            stopFollow->setVisible(!followID.isEmpty());
+        }
         review->setVisible(!session.isEmpty() && !show && (!target.remote || !sealed.isEmpty()));
         stop->setVisible(!session.isEmpty() || registered);
         stop->setText(target.remote ? tr("End review") : tr("Stop watch"));
@@ -300,8 +323,22 @@ class Dialog final : public QDialog {
         busy=false;
         authenticating=false;
     }
+    void finishFollow(const QString &reason={}) {
+        if (!followOption) return;
+        if (!followID.isEmpty()) {
+            if (busy) cancel();
+            release(backend.invoke,followID);
+            followID.clear();
+        }
+        followRequested=false;
+        followUntil=nextFollow=0;
+        followOption->setChecked(false);
+        followStatus->setText(reason);
+        controls();
+    }
     void end(const QString &reason={}) {
         cancel();
+        finishFollow();
         retireSession();
         for (auto *option:{fileAccess,network}) if (option) option->setChecked(false);
         if (target.remote) backend.forget();
@@ -320,6 +357,11 @@ class Dialog final : public QDialog {
     }
     void deny() {
         cancel();
+        if (followRequested) {
+            retireSession();
+            scope->clear();
+        }
+        finishFollow();
         redact();
         message(tr("Verification unavailable or cancelled. No details shown."),true);
     }
@@ -350,12 +392,18 @@ class Dialog final : public QDialog {
         return backend.invoke(req);
     }
     void send(const QString &operation) {
-        const bool remote=operation=="fetch" || operation=="open";
+        const bool follow=operation=="follow";
+        const bool remote=fetching(operation) || operation=="open" || follow;
+        if (follow && (!foreground() || busy || followID.isEmpty() || clockTime()>=followUntil ||
+                       followDeadline.hasExpired() || recipient.size()!=384)) {
+            finishFollow(tr("Automatic checks stopped."));
+            return;
+        }
         const bool needsAuth=operation=="review" || operation=="open" || operation=="recipient";
         if (!current() || !target.available() || retired || !isVisible()) {end();return;}
         if (needsAuth && (!foreground() || !permit || !permit->live())) {deny();return;}
         const Request req{operation,remote ? target.host : QString(),remote ? target.identity : QString(),
-                          session,remote ? recipient : QByteArray(),{}};
+                          follow ? followID : session,remote ? recipient : QByteArray(),{}};
         const auto ticket=++generation;
         busy=true;
         controls();
@@ -363,15 +411,20 @@ class Dialog final : public QDialog {
         const auto done=[guard=QPointer<Dialog>(this),ticket,worker,operation,invoke=backend.invoke,needsAuth] {
             const auto response=worker->result();
             worker->deleteLater();
-            const bool created=operation=="fetch" || startsWatch(operation);
+            const bool created=fetching(operation) || startsWatch(operation);
             if (!guard || guard->retired || ticket!=guard->generation || !guard->isVisible() ||
                 !guard->current() || !guard->target.available()) {
                 if (created) release(invoke,response["session"].toString());
+                if (operation=="open") release(invoke,response["followSession"].toString());
                 if (guard && ticket==guard->generation) guard->end();
                 return;
             }
             if (needsAuth && (!guard->foreground() || !guard->permit || !guard->permit->live() ||
-                              !guard->permit->used)) {guard->end(tr("Review closed. Verify again."));return;}
+                              !guard->permit->used)) {
+                if (operation=="open") release(invoke,response["followSession"].toString());
+                guard->end(tr("Review closed. Verify again."));
+                return;
+            }
             guard->busy=false;
             guard->permit.reset();
             guard->acceptReply(operation,response);
@@ -388,11 +441,56 @@ class Dialog final : public QDialog {
         const auto bytes=QByteArray::fromBase64(value,QByteArray::AbortOnBase64DecodingErrors);
         return bytes.size()==384 && bytes.toBase64()==value ? bytes : QByteArray();
     }
+    void beginFollow(const QJsonObject &result) {
+        const auto id=result["followSession"].toString();
+        const auto until=result["followUntil"].toInteger();
+        const auto time=clockTime();
+        if (!followRequested || !validID(id) || id==session || !foreground() || !result["fresh"].toBool() ||
+            until<=time || until>time+300) {
+            if (id!=session) release(backend.invoke,id);
+            finishFollow(followRequested ? tr("Automatic checks unavailable for this report.") : QString());
+            return;
+        }
+        followRequested=false;
+        followID=id;
+        followUntil=until;
+        followDeadline=QDeadlineTimer((until-time)*1000,Qt::PreciseTimer);
+        nextFollow=time+30;
+        followStatus->setText(tr("Checking every 30 seconds until %1. No details will open automatically.")
+                              .arg(Diagnostics::time(until)));
+    }
+    void followReply(const QJsonObject &result) {
+        const auto time=clockTime();
+        const auto at=result["asOf"].toInteger();
+        const auto until=result["expiresAt"].toInteger();
+        if (!foreground() || followID.isEmpty() || followDeadline.hasExpired() || time>=followUntil ||
+            result.contains("error") || result["session"]!=followID || !result["fresh"].toBool() ||
+            !result["pending"].isBool() || at<time-150 || at>time+10 || until<=time || until>followUntil) {
+            finishFollow(tr("Automatic checks stopped. Check the reporter and its access again."));
+            return;
+        }
+        if (result["pending"].toBool()) {
+            finishFollow(tr("New private activity. Check the reporter and verify again to review."));
+            return;
+        }
+        followUntil=until;
+        nextFollow=time+30;
+        controls();
+    }
     void acceptReply(const QString &op,const QJsonObject &result) {
+        if (op=="follow") {followReply(result);return;}
         const auto refuse=[&] {
-            if ((startsWatch(op) || op=="fetch") && result["session"]!=session)
+            if ((startsWatch(op) || fetching(op)) && result["session"]!=session)
                 release(backend.invoke,result["session"].toString());
-            end(tr("Private review unavailable. Check the selected computer, alert access and session, then retry."));
+            if (op=="open" && result["followSession"]!=session) release(backend.invoke,result["followSession"].toString());
+            if (op=="fetch-follow" && !result.contains("session") && !result.contains("fresh")) {
+                // An older reporter can still support a one-time request.
+                // Do not silently fall back or discard the public pairing.
+                finishFollow();
+                message(tr("Automatic checks unavailable. Try a one-time reporter check."),true);
+            } else {
+                end(tr("Private review unavailable. Check the selected computer, alert access and session, then retry."));
+            }
         };
         if (result.isEmpty() || result.contains("error") ||
             (result.contains("fresh") && !result["fresh"].toBool())) {refuse();return;}
@@ -412,7 +510,7 @@ class Dialog final : public QDialog {
         }
         const auto at=result["asOf"].toInteger();
         const auto until=result["expiresAt"].toInteger();
-        const auto time=now();
+        const auto time=clockTime();
         if (at<time-150 || at>time+10 || until<=time) {refuse();return;}
         if (op=="review" || op=="open") {
             const auto rows=result["rows"].toArray();
@@ -429,12 +527,16 @@ class Dialog final : public QDialog {
             }
             detailsUntil=qMin(expires,qMin(until,time+45));
             if (target.remote) detailsUntil=qMin(detailsUntil,target.until);
-            const auto remaining=detailsUntil*1000-QDateTime::currentMSecsSinceEpoch();
+            const auto remaining=detailsUntil*1000-(test() ? time*1000 : QDateTime::currentMSecsSinceEpoch());
             if (remaining<=0 || remaining>45000) {refuse();return;}
             reveal=QDeadlineTimer(remaining,Qt::PreciseTimer);
             reviewDeadline.start(int(remaining));
             idle.restart();
-            if (target.remote) retireSession();
+            if (target.remote) {
+                beginFollow(result);
+                retireSession();
+                scope->clear();
+            }
             evidence->setText(lines.join("\n"));
             message(tr("Private review · Hidden after 20 seconds without interaction or 45 seconds total."));
             controls();
@@ -513,8 +615,11 @@ class Dialog final : public QDialog {
         if ((startsWatch(op) || op=="recipient") && !session.isEmpty()) return;
         if (startsWatch(op) && (target.remote || op!=startOperation())) return;
         if ((op=="review" || op=="open") && (session.isEmpty() || !evidence->text().isEmpty())) return;
-        if (op=="fetch") {
+        if (fetching(op)) {
             if (!target.remote || recipient.isEmpty()) return;
+            finishFollow();
+            followRequested=op=="fetch-follow";
+            followOption->setChecked(followRequested);
             retireSession();
             scope->clear();
         }
@@ -556,22 +661,47 @@ class Dialog final : public QDialog {
         redact();
         message(target.remote ? tr("Details hidden. Check the reporter again for a new review.") : tr("Details hidden. Verify again to review."));
     }
+    void deactivate() {
+        dismissDetails();
+        // The OS verification sheet temporarily owns focus. Its result is
+        // accepted only once the verified review window is foreground again.
+        if (authenticating) return;
+        if (followRequested || permit) {deny();return;}
+        if (!followID.isEmpty()) finishFollow(tr("Automatic checks stopped when the window became inactive."));
+        else if (followOption) followOption->setChecked(false);
+    }
     void tick() {
         if (retired) return;
         if (!target.available() || !current()) {end(tr("Session expired. Start a new review."));return;}
-        if (detailsUntil && (now()>=detailsUntil || reveal.hasExpired() || idle.hasExpired(20000) || !foreground()))
+        const auto time=clockTime();
+        if (detailsUntil && (time>=detailsUntil || reveal.hasExpired() || idle.hasExpired(20000) || !foreground()))
             dismissDetails();
-        if (busy || test()) return;
+        if (!followID.isEmpty() && (!foreground() || time>=followUntil || followDeadline.hasExpired()))
+            finishFollow(tr("Automatic checks ended."));
+        if (busy) return;
 #ifdef Q_OS_WIN
-        if (!PrivateReviewWindows::localConsole()) {end(tr("Use the unlocked local Windows desktop."));return;}
+        if (!test() && !PrivateReviewWindows::localConsole()) {end(tr("Use the unlocked local Windows desktop."));return;}
 #elif defined(Q_OS_LINUX)
-        if (now()>=nextLoginCheck && (!session.isEmpty() || !recipient.isEmpty() || detailsUntil)) {
+        if (!test() && !followID.isEmpty() && time>=nextFollow) {
+            // Validate the original unlocked local seat immediately before a
+            // follow-up. No polkit challenge or key operation on this path.
+            busy=true;
+            controls();
+            checkLogin([this](bool local) {
+                busy=false;
+                if (!local) end(tr("The local login is no longer active."));
+                else send("follow");
+            });
+            return;
+        }
+        if (!test() && now()>=nextLoginCheck && (!session.isEmpty() || !recipient.isEmpty() || detailsUntil)) {
             nextLoginCheck=now()+10;
             checkLogin([this](bool local){if (!local) end(tr("The local login is no longer active."));});
             return;
         }
 #endif
-        if (!target.remote && !session.isEmpty() && !detailsUntil && now()>=nextPoll) send("status");
+        if (!followID.isEmpty() && time>=nextFollow) send("follow");
+        if (!test() && !target.remote && !session.isEmpty() && !detailsUntil && now()>=nextPoll) send("status");
     }
 protected:
     void hideEvent(QHideEvent *event) override {
@@ -579,10 +709,7 @@ protected:
         QDialog::hideEvent(event);
     }
     bool eventFilter(QObject *object,QEvent *event) override {
-        if (object==this && event->type()==QEvent::WindowDeactivate) {
-            dismissDetails();
-            if (permit && !authenticating) deny();
-        }
+        if (object==this && event->type()==QEvent::WindowDeactivate) deactivate();
         if (detailsUntil) {
             const auto *widget=qobject_cast<QWidget *>(object);
             if (widget && (widget==this || isAncestorOf(widget)) &&
@@ -593,10 +720,7 @@ protected:
     }
     void changeEvent(QEvent *event) override {
         QDialog::changeEvent(event);
-        if (event->type()==QEvent::ActivationChange && !isActiveWindow()) {
-            dismissDetails();
-            if (permit && !authenticating) deny();
-        }
+        if (event->type()==QEvent::ActivationChange && !isActiveWindow()) deactivate();
     }
 public:
     Dialog(QWidget *owner,Target selected
@@ -659,6 +783,21 @@ public:
         auto *card=Diagnostics::group(layout);
         card->addWidget(notice);
         card->addWidget(scope);
+        if (target.remote) {
+            followOption=new QCheckBox(tr("Check for new notices for 5 minutes"));
+            followOption->setObjectName("privateFollow");
+            followOption->setMinimumHeight(typeSize(36));
+            followOption->setChecked(false);
+            const auto hint=tr("After verification, check every 30 seconds while this window is active. These checks never reveal details.");
+            followOption->setAccessibleDescription(hint);
+            followStatus=Diagnostics::label({},"privateFollowStatus");
+            stopFollow=Diagnostics::action("privateStopFollow",tr("Stop checks"));
+            card->addWidget(followOption);
+            card->addWidget(Diagnostics::label(hint,"privateFollowHint"));
+            card->addWidget(followStatus);
+            card->addWidget(stopFollow,0,Qt::AlignLeading);
+            connect(stopFollow,&QPushButton::clicked,this,[this]{finishFollow(tr("Automatic checks stopped."));});
+        }
         fingerprint->setTextInteractionFlags(Qt::NoTextInteraction);
         card->addWidget(fingerprint);
         evidence->setTextInteractionFlags(Qt::NoTextInteraction);
@@ -672,7 +811,9 @@ public:
         card->addWidget(bar);
         connect(arm,&QPushButton::clicked,this,[this]{request(startOperation());});
         connect(pair,&QPushButton::clicked,this,[this]{request("recipient");});
-        connect(fetch,&QPushButton::clicked,this,[this]{request("fetch");});
+        connect(fetch,&QPushButton::clicked,this,[this] {
+            request(followOption && followOption->isEnabled() && followOption->isChecked() ? "fetch-follow" : "fetch");
+        });
         connect(review,&QPushButton::clicked,this,[this]{request(target.remote ? "open":"review");});
         connect(copy,&QPushButton::clicked,this,[this] {
             if (foreground() && !busy && !detailsUntil && !publicKey.isEmpty())
@@ -686,13 +827,10 @@ public:
         buttons->addButton(stop,QDialogButtonBox::ActionRole);
         connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
         column->addWidget(buttons);
-        resize(QSize(typeSize(590),typeSize(fileAccess ? 630 : 475)).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
+        resize(QSize(typeSize(590),typeSize(fileAccess || target.remote ? 630 : 475)).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
         qApp->installEventFilter(this);
         connect(qApp,&QGuiApplication::applicationStateChanged,this,[this](Qt::ApplicationState state) {
-            if (state!=Qt::ApplicationActive) {
-                dismissDetails();
-                if (permit && !authenticating) deny();
-            }
+            if (state!=Qt::ApplicationActive) deactivate();
             if (state==Qt::ApplicationHidden || state==Qt::ApplicationSuspended) reject();
         });
         message(target.remote ? tr("No private report requested.") : tr("Off · No active watch."));
@@ -701,9 +839,16 @@ public:
         reviewDeadline.setTimerType(Qt::PreciseTimer);
         connect(&reviewDeadline,&QTimer::timeout,this,&Dialog::dismissDetails);
         connect(&heartbeat,&QTimer::timeout,this,&Dialog::tick);
+#ifdef AGENTMETER_PRIVATE_TESTS
+        if (test() && backend.fakeNow) return;
+#endif
         heartbeat.start(500);
     }
     ~Dialog() override {retire();}
+#ifdef AGENTMETER_PRIVATE_TESTS
+    void testPulse() {if (test() && backend.fakeNow) tick();}
+    bool testBusy() const {return busy;}
+#endif
     void updateTarget(const Target &next) {
         if (!target.matches(next) || !target.available() || !next.available()) {reject();return;}
         target=next;

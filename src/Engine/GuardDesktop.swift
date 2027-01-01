@@ -29,12 +29,12 @@ struct GuardRemote {
     return place
   }
 
-  private static func exchange(_ place:FleetExchange.Destination, pin:String, check:String?,
+  private static func exchange(_ place:FleetExchange.Destination, pin:String, check:String?, follow:String? = nil,
                                transport:FleetExchange.Transport) throws -> GuardEnvelope {
     let now = epoch(), start = ProcessInfo.processInfo.systemUptime
     guard let device = place.device, let origin = place.report else { throw unavailable }
     let request = FleetRequest(kind:.privateReview,id:FleetID.make(),actor:place.actor,target:place.target,
-                               at:now,alertPin:pin,alertCheck:check)
+                               at:now,alertPin:pin,alertCheck:check,alertBasis:true,alertFollow:follow)
     guard request.valid else { throw unavailable }
     let result = try transport(device.channel,request)
     let finished = epoch(), elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -47,10 +47,10 @@ struct GuardRemote {
     return envelope
   }
 
-  init(host:String, identity:String, key:GuardPublicKey, transport:FleetExchange.Transport = send) throws {
+  init(host:String, identity:String, key:GuardPublicKey, follow:Bool = false, transport:FleetExchange.Transport = send) throws {
     let current = try Self.current(host,identity:identity,now:epoch())
     guard let report = current.report else { throw Self.unavailable }
-    let sealed = try Self.exchange(current,pin:key.pin,check:nil,transport:transport)
+    let sealed = try Self.exchange(current,pin:key.pin,check:nil,follow:follow ? "begin" : nil,transport:transport)
     let now = epoch()
     let until = min(sealed.expires,report.timestamp+150,now+90)
     guard until > now else { throw Self.unavailable }
@@ -64,18 +64,61 @@ struct GuardRemote {
 
   func review(host:String,identity:String,key:GuardPublicKey,bytes:Data,
               transport:FleetExchange.Transport = send) throws -> ObjectMap {
+    try open(host:host,identity:identity,key:key,bytes:bytes,transport:transport).report
+  }
+
+  func open(host:String,identity:String,key:GuardPublicKey,bytes:Data,
+            transport:FleetExchange.Transport = send) throws -> (report:ObjectMap,follow:Follow?) {
     guard self.host == host, binding.target == identity, packet.pin == key.pin,
           ProcessInfo.processInfo.systemUptime < deadline, epoch() < expires else { throw Self.unavailable }
     let current = try Self.current(host,identity:identity,now:epoch())
     guard current.actor == binding.actor, current.device == binding.device, current.report?.platform == platform
       else { throw Self.unavailable }
-    let observation = try GuardFrame.decode(bytes,envelope:packet,platform:platform)
+    var frame = bytes
+    defer { frame.resetBytes(in:frame.indices) }
+    let attention = packet.attention != nil ? try GuardAttention(opening:&frame,for:packet,now:epoch()) : nil
+    let observation = try GuardFrame.decode(frame,envelope:packet,platform:platform)
     let confirmed = try Self.exchange(binding,pin:key.pin,check:AppUpdate.checksum(packet.sealed),transport:transport)
     let now = epoch()
     guard packet == confirmed, now < expires, ProcessInfo.processInfo.systemUptime < deadline else {
       throw Self.unavailable
     }
-    return observation.review(host:host,expires:min(expires,now+45))
+    let follow = attention.map { Follow(origin:self,attention:$0,now:now) }
+    return (observation.review(host:host,expires:min(expires,now+45)),follow)
+  }
+
+  struct Follow {
+    let host:String, target:String
+    let expires:Int
+    private let actor:String, pin:String, permit:String, platform:String
+    private let device:FleetDevice?
+    private let attention:GuardAttention
+    private let deadline:TimeInterval
+    init(origin:GuardRemote,attention:GuardAttention,now:Int) {
+      self.attention = attention
+      host = origin.host
+      actor = origin.binding.actor
+      target = origin.binding.target
+      pin = origin.packet.pin
+      permit = origin.packet.permit
+      platform = origin.platform
+      device = origin.binding.device
+      expires = min(attention.expires,now+GuardAttention.duration)
+      deadline = ProcessInfo.processInfo.systemUptime + Double(expires-now)
+    }
+
+    func check(host:String,identity:String,key:GuardPublicKey,
+               transport:FleetExchange.Transport = GuardRemote.send) throws -> (pending:Bool,at:Int) {
+      guard self.host == host,identity == target,key.pin == pin,epoch() < expires,
+            ProcessInfo.processInfo.systemUptime < deadline else { throw GuardRemote.unavailable }
+      let direct = try GuardRemote.current(host,identity:identity,now:epoch())
+      guard direct.actor == actor,direct.device == device,direct.report?.platform == platform
+        else { throw GuardRemote.unavailable }
+      let reply = try GuardRemote.exchange(direct,pin:pin,check:nil,follow:attention.id,transport:transport)
+      guard reply.permit == permit,reply.sealed.isEmpty,reply.observed < expires,epoch() < expires,
+            ProcessInfo.processInfo.systemUptime < deadline else { throw GuardRemote.unavailable }
+      return (try attention.pending(reply),reply.observed)
+    }
   }
 }
 
@@ -88,22 +131,31 @@ enum GuardDesktop {
     let root:URL, storage:URL, expires:Int
     let local:GuardMonitor?
     let remote:GuardRemote?
+    let follow:GuardRemote.Follow?
     var valid:Bool { root == home && storage == support && expires > epoch() }
   }
   private static var sessions = [String:Session]()
 
-  private static func remember(local:GuardMonitor? = nil,remote:GuardRemote? = nil) throws -> String {
+  private static func remember(local:GuardMonitor? = nil,remote:GuardRemote? = nil,
+                               follow:GuardRemote.Follow? = nil) throws -> String {
     lock.lock()
     defer { lock.unlock() }
     sessions = sessions.filter { $0.value.expires > epoch() }
-    if let remote {
-      sessions = sessions.filter { $0.value.remote?.binding.target != remote.binding.target }
+    if let target = remote?.binding.target ?? follow?.target {
+      sessions = sessions.filter { $0.value.remote?.binding.target != target && $0.value.follow?.target != target }
     }
-    guard sessions.count < 8, let expires = local?.expires ?? remote?.expires, expires > epoch() else {
+    guard sessions.count < 8, let expires = local?.expires ?? remote?.expires ?? follow?.expires, expires > epoch() else {
       throw GuardMonitor.unavailable
     }
     let id = FleetID.make()
-    sessions[id] = Session(root:home,storage:support,expires:expires,local:local,remote:remote)
+    sessions[id] = Session(root:home,storage:support,expires:expires,local:local,remote:remote,follow:follow)
+    if follow != nil {
+      DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now() + .seconds(max(0,expires-epoch()))) {
+        lock.lock()
+        sessions[id] = nil
+        lock.unlock()
+      }
+    }
     return id
   }
 
@@ -150,9 +202,10 @@ enum GuardDesktop {
     case "recipient" where here && session.isEmpty && bytes.isEmpty:
       let key = try GuardPublicKey(recipient)
       return ["key":key.encoded,"pin":key.pin,"note":"Copy only this public key. Compare its complete fingerprint on the reporter before approval."]
-    case "fetch" where !here && session.isEmpty && bytes.isEmpty:
+    case "fetch","fetch-follow":
+      guard !here,session.isEmpty,bytes.isEmpty else { throw GuardRemote.unavailable }
       let key = try GuardPublicKey(recipient)
-      let remote = try GuardRemote(host:host,identity:identity,key:key)
+      let remote = try GuardRemote(host:host,identity:identity,key:key,follow:operation == "fetch-follow")
       let id = try remember(remote:remote)
       // A report is available even when there were no notices. Revealing
       // whether this host changed would itself leak information.
@@ -161,7 +214,23 @@ enum GuardDesktop {
               "asOf":remote.packet.observed,"expiresAt":remote.expires,"sealed":remote.packet.sealed.base64EncodedString()]
     case "open" where !here && hasID && !bytes.isEmpty:
       guard let saved = lookup(session,remove:true)?.remote else { throw GuardRemote.unavailable }
-      return try saved.review(host:host,identity:identity,key:GuardPublicKey(recipient),bytes:bytes)
+      let opened = try saved.open(host:host,identity:identity,key:GuardPublicKey(recipient),bytes:bytes)
+      var result = opened.report
+      if let follow = opened.follow {
+        result["followSession"] = try remember(follow:follow)
+        result["followUntil"] = follow.expires
+      }
+      return result
+    case "follow" where !here && hasID && bytes.isEmpty:
+      guard let follow = lookup(session,remove:false)?.follow else { throw GuardRemote.unavailable }
+      do {
+        let result = try follow.check(host:host,identity:identity,key:GuardPublicKey(recipient))
+        guard lookup(session,remove:result.pending)?.follow != nil else { throw GuardRemote.unavailable }
+        return ["session":session,"asOf":result.at,"expiresAt":follow.expires,"pending":result.pending,"fresh":true]
+      } catch {
+        _ = lookup(session,remove:true)
+        throw GuardRemote.unavailable
+      }
     default: throw GuardMonitor.unavailable
     }
   }

@@ -98,12 +98,92 @@ final class GuardReviewTests:XCTestCase {
         XCTAssertFalse(String(describing:view).contains("ollama"))
       }
     }
+    var host = GuardObservation(at:now,platform:.linux,options:.network)
+    host.record(network:GuardConnections(at:now,evidence:evidence,source:.headless))
+    let id = FleetID.make(), revision = FleetID.make()
+    let frame = try GuardFrame.encode(host,actor:actor,target:target,permit:revision,id:id)
+    let packet = GuardEnvelope(actor:actor,target:target,pin:pin,permit:revision,id:id,
+                               observed:now,expires:now+90,sealed:Data())
+    XCTAssertEqual(frame.count,241)
+    let full = try GuardFrame.decode(frame,envelope:packet,platform:"Linux")
+    XCTAssertEqual(full,host)
+    let detail = full.review(host:"fixture",expires:now+45)
+    let rows = try XCTUnwrap(detail["rows"] as? [ObjectMap])
+    let basis = try XCTUnwrap(rows.last?["note"] as? String)
+    XCTAssertTrue(basis.contains("Headless collector") && basis.contains("10 s") && basis.contains("2 of 2"))
+    let earlier = try GuardFrame.encode(host,actor:actor,target:target,permit:revision,id:id,includeBasis:false)
+    XCTAssertEqual(earlier.count,225)
+    XCTAssertNil(try GuardFrame.decode(earlier,envelope:packet,platform:"Linux").basis)
+    for offset in [225,229,233,237] {
+      var bad = frame
+      bad[offset] = 255
+      XCTAssertThrowsError(try GuardFrame.decode(bad,envelope:packet,platform:"Linux"))
+    }
     use.tcp = Int(AM_AI_TCP_LOCAL)
     use.childTCP = Int(AM_AI_TCP_LOCAL)
     evidence.activity["ollama"] = use
     XCTAssertEqual(GuardConnections(at:now,evidence:evidence).seen,0)
     evidence.observedAt = now-100
     XCTAssertEqual(GuardConnections(at:now,evidence:evidence).active,0)
+  }
+
+  func testForegroundWatchNeedsTheOpenedReportAndSuppressesDuplicateObservations() throws {
+    let begin = FleetID.make(),revision = FleetID.make(),ledger = GuardAttentionBook()
+    var sample = GuardObservation(at:now,platform:.linux,options:.all)
+    func record(at t:Int,flags:Int) {
+      var evidence = AIPrivacyEvidence()
+      evidence.observedAt = t
+      evidence.networkAt = t
+      var use = AIPrivacyEvidence.Use()
+      use.processes = 1
+      use.children = 0
+      use.tcp = flags
+      use.tcpChecked = 1
+      evidence.activity["codex"] = use
+      sample.record(AMLiveNotice(active:2047,changed:0,lost:0),at:t)
+      sample.record(network:GuardConnections(at:t,evidence:evidence,source:.dashboard))
+      ledger.observe(sample)
+    }
+    let listener = Int(AM_AI_LISTEN_OTHER)
+    record(at:now,flags:listener)
+    let material = try ledger.begin(id:begin,now:now,limit:now+1800)
+    let frame = try GuardFrame.encode(sample,actor:actor,target:target,permit:revision,id:begin)
+    var clear = try material.wrapping(frame)
+    XCTAssertEqual(clear.count,281)
+    var original = GuardEnvelope(actor:actor,target:target,pin:pin,permit:revision,id:begin,
+                                 observed:now,expires:now+90,sealed:Data(repeating:1,count:384))
+    original.attention = try material.tag(original,changed:false)
+    var wrong = clear
+    wrong[10] ^= 1
+    XCTAssertThrowsError(try GuardAttention(opening:&wrong,for:original,now:now))
+    let opened = try GuardAttention(opening:&clear,for:original,now:now)
+    XCTAssertEqual(clear,frame)
+    XCTAssertEqual(opened.expires,now+300)
+    func tick(_ t:Int) throws -> GuardEnvelope {
+      var value = GuardEnvelope(actor:actor,target:target,pin:pin,permit:revision,id:FleetID.make(),
+                                observed:t,expires:t+90,sealed:Data())
+      value.attention = try ledger.code(value,following:begin)
+      return value
+    }
+    XCTAssertThrowsError(try tick(now))
+    ledger.confirm(original)
+    record(at:now+30,flags:listener)
+    let quiet = try tick(now+30)
+    XCTAssertFalse(try opened.pending(quiet))
+    XCTAssertTrue(quiet.sealed.isEmpty)
+    XCTAssertEqual(quiet.attention?.count,32)
+    record(at:now+60,flags:0)
+    XCTAssertFalse(try opened.pending(tick(now+60)))
+    record(at:now+90,flags:listener)
+    var changed = try tick(now+90)
+    XCTAssertTrue(try opened.pending(changed))
+    changed.attention = quiet.attention
+    XCTAssertThrowsError(try opened.pending(changed))
+    let second = GuardAttention(id:FleetID.make(),now:now,limit:now+1800)
+    XCTAssertThrowsError(try second.pending(quiet))
+    XCTAssertThrowsError(try tick(now+300))
+    record(at:now+301,flags:0)
+    XCTAssertThrowsError(try tick(now+301))
   }
 
   func testNoScopeConfusionOrOrdinaryTransport() throws {
@@ -119,6 +199,16 @@ final class GuardReviewTests:XCTestCase {
     request.alertCheck = pin
     XCTAssertFalse(reply.matches(request,now:now))
     request.alertCheck = nil
+    request.alertFollow = "begin"
+    XCTAssertFalse(request.valid)
+    request.alertBasis = true
+    XCTAssertTrue(request.valid)
+    XCTAssertFalse(reply.matches(request,now:now))
+    request.alertFollow = "unexpected"
+    XCTAssertFalse(request.valid)
+    request.alertFollow = request.id
+    XCTAssertFalse(request.valid)
+    request.alertFollow = nil
     request.aiPrivacy = true
     XCTAssertFalse(request.valid)
     request.aiPrivacy = nil
@@ -340,6 +430,10 @@ final class GuardReviewTests:XCTestCase {
             XCTAssertFalse(raw.contains(forbidden))
           }
           XCTAssertNil(reply.inspection)
+          if let reference = request.alertFollow, reference != "begin" {
+            XCTAssertTrue(reply.alertEnvelope?.sealed.isEmpty == true)
+            XCTAssertEqual(reply.alertEnvelope?.attention?.count,32)
+          }
           XCTAssertFalse(fm.fileExists(atPath:GuardMailbox.inbox.path))
           XCTAssertFalse(fm.fileExists(atPath:GuardMailbox.outbox.path))
           return try JSONDecoder().decode(FleetResponse.self,from:data)
@@ -374,6 +468,14 @@ final class GuardReviewTests:XCTestCase {
       XCTAssertLessThanOrEqual(try XCTUnwrap(report["expiresAt"] as? Int),epoch()+45)
       XCTAssertThrowsError(try first.review(host:peer.id,identity:machine,key:key,bytes:clear,transport:send))
 
+      let listen = try GuardRemote(host:peer.id,identity:machine,key:key,follow:true,transport:send)
+      let start = try decrypt(listen.packet,privateKey)
+      let opened = try listen.open(host:peer.id,identity:machine,key:key,bytes:start,transport:send)
+      let follow = try XCTUnwrap(opened.follow)
+      XCTAssertFalse(try follow.check(host:peer.id,identity:machine,key:key,transport:send).pending)
+      try Data("new harmless notice".utf8).write(to:file,options:.atomic)
+      XCTAssertTrue(try follow.check(host:peer.id,identity:machine,key:key,transport:send).pending)
+      XCTAssertThrowsError(try follow.check(host:peer.id,identity:controller,key:key,transport:never))
       let second = try GuardRemote(host:peer.id,identity:machine,key:key,transport:send)
       XCTAssertNotEqual(first.packet.sealed,second.packet.sealed)
       let next = try decrypt(second.packet,privateKey)
@@ -392,6 +494,7 @@ final class GuardReviewTests:XCTestCase {
         XCTAssertFalse(String(describing:audit).contains("config.toml"))
       }
       XCTAssertThrowsError(try second.review(host:peer.id,identity:machine,key:key,bytes:next,transport:send))
+      XCTAssertThrowsError(try follow.check(host:peer.id,identity:machine,key:key,transport:send))
       XCTAssertThrowsError(try GuardRemote(host:peer.id,identity:machine,key:key,transport:send))
       // No implicit expansion of the running collector. A new launch
       // needs an exact match of all optional scopes with this second permit.

@@ -117,13 +117,14 @@ struct FleetPeer: Codable, Identifiable, Equatable {
   func request(setup:String?=nil, control:FleetRequest?=nil, controlTimeout:TimeInterval?=nil) -> Result<Data, Failure> {
     let seconds:TimeInterval
     if let controlTimeout {
-      guard control?.tool?.quotaWait == true || control?.tool?.name == .timers,
-            controlTimeout > 0, controlTimeout <= 55 else {
+      let privateRead = control?.kind == .privateReview && control?.valid == true
+      guard privateRead || control?.tool?.quotaWait == true || control?.tool?.name == .timers,
+            controlTimeout > 0, controlTimeout <= (privateRead ? 8 : 55) else {
         return .failure(.rejected)
       }
       seconds = controlTimeout
     } else { seconds = control != nil ? 55 : setup == nil ? 22 : 210 }
-    let maximum = hub == true || control != nil ? FleetBundle.limit : 524288
+    let maximum = control?.kind == .privateReview ? 4096 : (hub == true || control != nil ? FleetBundle.limit : 524288)
     guard var args=arguments else { return .failure(.unavailable) }
     if let setup { args[args.count-1]=setup }
     if let control {

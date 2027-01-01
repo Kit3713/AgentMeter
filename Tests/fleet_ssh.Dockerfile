@@ -21,5 +21,5 @@ RUN set -eu; \
     mkdir /opt/AgentMeter-CLI
 
 COPY fleet_ssh.py fleet_transport_benchmark.py /opt/
-RUN chmod 0644 /opt/fleet_transport_benchmark.py
+RUN chmod 0644 /opt/fleet_transport_benchmark.py /opt/fleet_ssh.py
 ENTRYPOINT ["/usr/bin/python3", "-I", "-S", "/opt/fleet_ssh.py"]

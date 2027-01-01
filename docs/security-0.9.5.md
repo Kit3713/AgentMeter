@@ -8,7 +8,7 @@
 
 ## Review private notices
 
-Use [Private alerts](private-alerts.md) to watch supported configuration changes. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector. Optional file-access notices and sampled AI connections require extra consent. Each has independent coverage. No rule infers an upload by joining them.
+Use [Private alerts](private-alerts.md) to watch supported configuration changes. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector. After verification the viewer can check for new notices for five minutes. A fresh verification is required to open another report. Optional file-access notices and sampled AI connections require extra consent. Each has independent coverage. No rule infers an upload by joining them.
 
 ## Try a comparison
 
@@ -59,7 +59,7 @@ Local preflight on January 1, 2027 UTC, using disposable profiles. These are dev
 
 | Check | Evidence | Limit |
 | --- | --- | --- |
-| Shared engine | 1,066 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
+| Shared engine | 1,067 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
 | Desktops | 36 native dashboard checks and 13 Qt checks passed on a Mac. The Qt desktop and panels also passed at 125% and 150% offscreen scaling. | Physical Windows DPI, native Linux desktop interaction and assistive technology still need verification. |
 | [Linux](../Observers/Linux/README.md) | Linux 6.12, x86-64, btrfs. Four unprivileged controlled one-byte self-reads passed. A separate inotify check observed creation and atomic replacement of a disposable configuration. | Unprivileged fanotify masks other process IDs. inotify cannot identify the writer. |
 | [Windows](../Observers/Windows/README.md) | Windows 10.0.26300, x64. Three controlled 37-byte reads were corroborated. None of nine idle, seek-only or EOF controls produced a positive read. Nine file-change trials passed. | The child cooperated. These tests do not attribute arbitrary file reads or identify the writer of a settings change. |
@@ -68,5 +68,7 @@ Local preflight on January 1, 2027 UTC, using disposable profiles. These are dev
 The Linux and Windows hosts lacked a Swift compiler. Their native probes ran on those hosts and the synthetic Swift handoffs were tested separately on macOS. The hosted workflow runs the combined checks. A skip due to missing kernel support must never count as a successful observation.
 
 The separate [live configuration watchers](private-alerts.md) use native notification APIs. The integrated Mac test detected a disposable settings replacement, decrypted the headless report using an independent recipient and refused repeat use, stale or paused routes, an older reporter, changed identity and revocation. This used isolated profiles, simulated UI authentication and the real request parser with in-process transport. Actual user authentication and a live enrolled SSH exchange still require verification.
+
+A separate Mac debug fixture ran the native watch, helper process and viewer against disposable data in three trials. The watch reported 2.37 to 2.47 milliseconds of process CPU over 5.21 seconds idle per trial. Launch to ready ranged from 53.7 to 331.6 milliseconds. Replacing a test setting and retrieving and independently decrypting the report took 736.0 to 749.4 milliseconds. An idle profile retained the same file sizes and modification timestamps in all three trials. A separate run verified that the pending notices were absent from `brief --scan`, `privacy`, `doctor --privacy` and the MCP developer checks. These short, sequential tests used a restricted set of fixture targets. They exclude real SSH round trips, hardware authentication, normal background workloads and ongoing optional TCP scans. File metadata is not a measurement of physical writes or SSD wear. Run `bash Tests/guard_processes.sh` to reproduce the check.
 
 The read-evidence probes are development tests. The synthetic [device survey replay](../Tests/ObserverScenarios.swift) tests classification given three signals. None of these results proves live visibility into security-chip queries, device identifiers or security product checks. Read the [remaining approval, event and operator requirements](../TODO-0.9.4.md) before extending coverage.

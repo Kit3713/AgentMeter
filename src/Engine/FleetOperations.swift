@@ -356,6 +356,12 @@ enum FleetOperator {
       guard elapsed >= 0, elapsed <= 3600 else { return now + 3600 }
       return now + Int(elapsed.rounded(.up))
     }
+    // Waiting for the live watch must not keep an administrator from
+    // withdrawing authorization. Take the policy lease only for setup
+    // and final verification, before releasing any encrypted packet.
+    if request.kind == .privateReview {
+      return try GuardMailbox.answer(request,now:now,current:current)
+    }
     // The lease survives the full local precondition/apply/readback sequence.
     // It is never held by a controller while waiting on an SSH connection.
     return try IndexLease.withLock(FleetPolicy.file) {
@@ -381,14 +387,7 @@ enum FleetOperator {
         guard let grant = policy.grants[boundActor], grant.expires > now else { throw denied }
         var response = FleetResponse(request, now:now)
         switch request.kind {
-        case .privateReview:
-          let packet = try GuardMailbox.collect(request,policy:policy,now:now)
-          guard grant.expires > current(), packet.matches(request,now:current()),
-                try FleetPolicy.load() == policy else { throw denied }
-          try journal.audit("private-review","exported",actor:boundActor,target:policy.machineID,
-                            request:request.id,now:now)
-          guard packet.expires > current() else { throw denied }
-          response.alertEnvelope = packet
+        case .privateReview: throw denied // Only the isolated mailbox above may respond.
         case .inspect:
           guard let tool = request.tool, tool.permitted(by:grant,now:now) else { throw denied }
           response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)

@@ -5,7 +5,9 @@ import Foundation
 /// authentication, configuration notices or a Fleet connection.
 @MainActor enum PrivateReviewViewTests {
   @MainActor private final class Fixture {
-    let now = epoch()
+    var now = epoch()
+    var uptime:TimeInterval = 10
+    func advance(_ seconds:Int) { now += seconds; uptime += Double(seconds) }
     var operations = [String]()
     var focused = true
     var current = true
@@ -16,6 +18,15 @@ import Foundation
     var onVerify:(() -> Void)?
     var onRequest:((String) -> Void)?
     let id = String(repeating:"a",count:32)
+    let secondary = String(repeating:"c",count:32)
+    var stopped = [String]()
+    var grantFollow = false
+    var supportsFollow = true
+    var followPending = false
+    var followLimit:Int?
+    var openFields:ObjectMap = [:]
+    var followFields:ObjectMap = [:]
+    var polls:Int { operations.filter { $0 == "follow" }.count }
     var wrongPin = false
     let key = Data(repeating:159,count:384)
     let peer = PrivateAlertModel.Peer(host:"fixture",identity:String(repeating:"b",count:32))
@@ -33,12 +44,20 @@ import Foundation
           precondition(request.recipient == key && request.host.isEmpty && request.bytes.isEmpty)
           let publicKey = try GuardPublicKey(key)
           return ["key":publicKey.encoded,"pin":wrongPin ? String(repeating:"e",count:64):publicKey.pin]
-        case "fetch":
+        case "fetch","fetch-follow":
           precondition(request.host == peer.host && request.identity == peer.identity &&
-                       request.recipient == key && request.bytes.isEmpty)
+                       request.recipient == key && request.bytes.isEmpty && request.session.isEmpty)
+          grantFollow = request.operation == "fetch-follow"
+          if grantFollow && !supportsFollow { throw EngineFailure("older-fixture-private-error") }
           var reply = base
           reply["sealed"] = Data(repeating:2,count:384).base64EncodedString()
           return reply
+        case "follow":
+          precondition(request.host == peer.host && request.identity == peer.identity &&
+            request.recipient == key && request.bytes.isEmpty && request.session == secondary)
+          let result:ObjectMap = ["pending":followPending,"fresh":true,"session":secondary,
+                                  "asOf":now,"expiresAt":followLimit!,"note":"never-show-this"]
+          return result.merging(followFields) { _,new in new }
         case "review","open":
           precondition(auth > 0 && request.session == id)
           if remote {
@@ -47,11 +66,19 @@ import Foundation
           } else {
             precondition(request.operation == "review" && request.host.isEmpty && request.bytes.isEmpty)
           }
-          return ["title":"Synthetic review","host":remote ? peer.host:"This computer","asOf":now,
+          var review:ObjectMap = ["title":"Synthetic review","host":remote ? peer.host:"This computer","asOf":now,
                   "fresh":fresh,"expiresAt":now+300,"summary":"Private summary","note":"No actual evidence",
                   "rows":[["title":"Synthetic title","value":"Synthetic test","state":"review"]]]
+          if grantFollow {
+            followLimit = now+300
+            review["followSession"] = secondary
+            review["followUntil"] = followLimit
+          }
+          return review.merging(openFields) { _,new in new }
         case "stop":
-          precondition(request.session == id && request.bytes.isEmpty && request.recipient.isEmpty)
+          precondition([id,secondary].contains(request.session) && request.host.isEmpty && request.identity.isEmpty &&
+                       request.bytes.isEmpty && request.recipient.isEmpty)
+          stopped.append(request.session)
           return ["ok":true]
         default: preconditionFailure("Unexpected private operation")
         }
@@ -70,7 +97,8 @@ import Foundation
         return Data([3,4])
       })
       let instance = PrivateAlertModel(peer:remote ? peer:nil,client:client,current:{ self.current },
-        reachable:{ self.connected },focused:{ _ in self.focused })
+        reachable:{ self.connected },focused:{ _ in self.focused },
+        clock:{ self.now },uptime:{ self.uptime })
       instance.presented = true
       return instance
     }
@@ -82,7 +110,151 @@ import Foundation
     precondition(condition())
   }
 
+  private static func fetch(_ fixture:Fixture,follow:Bool = true) -> PrivateAlertModel {
+    let panel = fixture.model(remote:true)
+    panel.prepare(persistent:false)
+    wait { !panel.busy }
+    panel.fetch(followChanges:follow)
+    wait { !panel.busy }
+    precondition(panel.followUntil == nil && fixture.auth == 0 && fixture.polls == 0)
+    return panel
+  }
+
+  private static func verifyFollow() {
+    let demo = Fixture()
+    let panel = fetch(demo)
+    panel.reveal()
+    wait { !panel.busy && demo.stopped.contains(demo.id) }
+    precondition(demo.auth == 1 && panel.followUntil == demo.now+300 && panel.detail?.expiry == demo.now+45)
+    demo.advance(29)
+    panel.tick(at:demo.now)
+    precondition(demo.polls == 0)
+    demo.advance(1)
+    panel.tick(at:demo.now)
+    panel.tick(at:demo.now) // The previous request is still in flight.
+    wait { !panel.busy }
+    precondition(demo.polls == 1 && demo.auth == 1 && panel.detail?.expiry == demo.now+15)
+    precondition(panel.followUntil == demo.now+270 && panel.warning.isEmpty)
+    demo.advance(15)
+    panel.tick(at:demo.now)
+    precondition(panel.detail == nil && panel.followUntil != nil)
+    demo.advance(15)
+    demo.followPending = true
+    panel.tick(at:demo.now)
+    wait { !panel.busy && demo.stopped.contains(demo.secondary) }
+    precondition(panel.newNotice && panel.detail == nil && panel.followUntil == nil)
+    demo.advance(31)
+    panel.tick(at:demo.now)
+    panel.reveal()
+    precondition(demo.polls == 2 && demo.auth == 1 && panel.warning.isEmpty)
+    panel.fetch()
+    wait { !panel.busy }
+    precondition(!panel.newNotice && !panel.followRequested && panel.detail == nil)
+    panel.reveal()
+    wait { !panel.busy }
+    precondition(demo.auth == 2 && panel.followUntil == nil && panel.detail != nil)
+    panel.leave()
+
+    let slow = Fixture()
+    let delayed = fetch(slow)
+    slow.advance(40)
+    delayed.reveal()
+    wait { !delayed.busy }
+    precondition(delayed.followUntil == slow.now+260)
+    slow.advance(30)
+    delayed.tick(at:slow.now)
+    wait { !delayed.busy }
+    precondition(slow.polls == 1 && delayed.followUntil == slow.now+230)
+    slow.advance(230)
+    delayed.tick(at:slow.now)
+    precondition(slow.polls == 1 && delayed.followUntil == nil)
+
+    let early = Fixture()
+    let first = fetch(early)
+    first.reveal()
+    wait { !first.busy }
+    let originalExpiry = first.detail!.expiry
+    early.followPending = true
+    early.advance(30)
+    first.tick(at:early.now)
+    wait { !first.busy }
+    precondition(first.newNotice && first.followUntil == nil && first.detail?.expiry == originalExpiry)
+    early.advance(15)
+    first.tick(at:early.now)
+    precondition(first.detail == nil && first.newNotice && early.auth == 1 && early.polls == 1)
+    first.dismiss()
+    precondition(!first.newNotice)
+
+    let late = Fixture()
+    let abandoned = fetch(late)
+    late.onRequest = { [weak abandoned] op in if op == "open" { abandoned?.dismiss() } }
+    abandoned.reveal()
+    wait { late.stopped.contains(late.id) && late.stopped.contains(late.secondary) }
+    precondition(abandoned.followUntil == nil && abandoned.detail == nil)
+
+    let old = Fixture()
+    old.supportsFollow = false
+    let unsupported = fetch(old)
+    precondition(unsupported.status == nil && !unsupported.warning.isEmpty &&
+                 !unsupported.warning.contains("older-fixture") && !old.operations.contains("fetch"))
+    let missing = Fixture()
+    let incomplete = fetch(missing)
+    missing.grantFollow = false
+    incomplete.reveal()
+    wait { !incomplete.busy }
+    precondition(incomplete.followUntil == nil && !incomplete.warning.isEmpty && incomplete.detail != nil)
+    incomplete.leave()
+
+    let unexpected = Fixture()
+    unexpected.openFields = ["followSession":unexpected.secondary,"followUntil":unexpected.now+300]
+    let ordinary = fetch(unexpected,follow:false)
+    ordinary.reveal()
+    wait { !ordinary.busy && unexpected.stopped.contains(unexpected.secondary) }
+    precondition(ordinary.followUntil == nil && ordinary.detail != nil)
+    ordinary.leave()
+
+    let denied = Fixture()
+    let refused = fetch(denied)
+    denied.deny = true
+    refused.reveal()
+    wait { !refused.busy && denied.stopped.contains(denied.id) }
+    precondition(refused.followUntil == nil && !denied.operations.contains("open"))
+    for reason in ["dismiss","switch","revoke","background","manual","stop","late","expired","uptime",
+                   "mismatch","future","stale","extension","pending"] {
+      let test = Fixture()
+      let active = fetch(test)
+      active.reveal()
+      wait { !active.busy }
+      precondition(active.followUntil != nil)
+      test.advance(30)
+      test.followPending = true
+      switch reason {
+      case "dismiss": active.dismiss()
+      case "switch": test.current = false
+      case "revoke": test.connected = false
+      case "background": test.focused = false
+      case "manual": active.fetch()
+      case "stop": active.stopFollow()
+      case "late": test.onRequest = { [weak active] op in if op == "follow" { active?.stopFollow() } }
+      case "expired": test.advance(270)
+      case "uptime": test.uptime += 270
+      case "mismatch": test.followFields["session"] = test.id
+      case "future": test.followFields["asOf"] = test.now+11
+      case "stale": test.followFields["fresh"] = false
+      case "extension": test.followFields["expiresAt"] = test.now+300
+      case "pending": test.followFields["pending"] = "true"
+      default: preconditionFailure()
+      }
+      active.tick(at:test.now)
+      wait { !active.busy && test.stopped.contains(test.secondary) }
+      precondition(active.followUntil == nil && !active.newNotice && test.auth == 1)
+      precondition(!active.warning.contains("never-show-this"))
+      active.leave()
+    }
+  }
+
   static func run() {
+    verifyFollow()
     let extra = Fixture()
     let check = extra.model()
     check.start(network:true)
@@ -186,7 +358,7 @@ import Foundation
     mismatched.prepare(persistent:false)
     wait { !mismatched.busy }
     precondition(mismatched.recipient == nil && !mismatched.warning.isEmpty)
-    print("PASS • private alerts, fresh identity check, short-lived display, dismissal and peer isolation")
+    print("PASS • private alerts, verified five-minute follow-up, short-lived display, dismissal and peer isolation")
   }
 }
 #endif

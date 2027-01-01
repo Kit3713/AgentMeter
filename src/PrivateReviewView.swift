@@ -117,11 +117,25 @@ struct PrivateAlertRequest {
     }
   }
 
-  private enum Operation { case start,status,recipient,fetch,reveal }
+  private struct Follow {
+    let id:String
+    let began:Int
+    let until:Int
+    let reporterExpiry:Int
+    let deadline:TimeInterval
+    var observed:Int
+    var next:TimeInterval
+    func valid(at now:Int,uptime:TimeInterval) -> Bool {
+      now >= began && now < until && uptime < deadline
+    }
+  }
+  private enum Operation { case start,status,recipient,fetch,reveal,follow }
   private let client:PrivateAlertClient
   private let focused:(NSWindow?) -> Bool
   private let current:() -> Bool
   private let reachable:() -> Bool
+  private let clock:() -> Int
+  private let uptime:() -> TimeInterval
   let peer:Peer?
   private var generation = 0
   private var task:Task<Void,Never>?
@@ -130,6 +144,11 @@ struct PrivateAlertRequest {
   private var localLimit = 0
   weak var window:NSWindow?
   @Published private var operation:Operation?
+  @Published private var follow:Follow?
+  @Published private var requested:(until:Int,deadline:TimeInterval)?
+  var followRequested:Bool { requested != nil }
+  @Published private(set) var newNotice = false
+  var followUntil:Int? { follow?.until }
   @Published private(set) var status:Status?
   @Published private(set) var detail:Detail?
   @Published private(set) var recipient:PublicKey?
@@ -142,12 +161,16 @@ struct PrivateAlertRequest {
   var ready:Bool { presented && current() && focused(window) }
 
   init(peer:Peer?,client:PrivateAlertClient,current:@escaping () -> Bool,
-       reachable:@escaping () -> Bool,focused:@escaping (NSWindow?) -> Bool) {
+       reachable:@escaping () -> Bool,focused:@escaping (NSWindow?) -> Bool,
+       clock:@escaping () -> Int = { epoch() },
+       uptime:@escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
     self.peer = peer
     self.client = client
     self.current = current
     self.reachable = reachable
     self.focused = focused
+    self.clock = clock
+    self.uptime = uptime
   }
 
   private func release(_ id:String) {
@@ -169,6 +192,9 @@ struct PrivateAlertRequest {
   }
   func stop() {
     invalidate()
+    stopFollow()
+    newNotice = false
+    requested = nil
     if let status { release(status.id) }
     status = nil
     warning = ""
@@ -191,11 +217,49 @@ struct PrivateAlertRequest {
     presented = false
     conceal()
   }
+  func hideDetails() { clear() }
+
+  /// The follow handle authorizes pending/not-pending only. It cannot be
+  /// used in place of a sealed receipt or a new identity check.
+  func stopFollow() {
+    if operation == .follow { task?.cancel() }
+    if let follow { release(follow.id) }
+    follow = nil
+  }
+
+  private func pollFollow(_ watch:Follow,at now:Int) {
+    guard ready,canFetch,let peer,let recipient else { conceal(); return }
+    guard watch.valid(at:now,uptime:uptime()) else { stopFollow(); return }
+    guard !busy,uptime() >= watch.next else { return }
+    follow?.next = uptime()+30
+    begin(.follow) { ticket in
+      guard self.canFetch,watch.valid(at:self.clock(),uptime:self.uptime()) else { throw CancellationError() }
+      let reply = try await self.client.request(PrivateAlertRequest(operation:"follow",
+        host:peer.host,identity:peer.identity,session:watch.id,recipient:recipient.modulus))
+      let finished = self.clock()
+      guard self.accepts(ticket),self.canFetch,self.follow?.id == watch.id,
+            watch.valid(at:finished,uptime:self.uptime()),
+            reply["session"] as? String == watch.id,
+            reply["expiresAt"] as? Int == watch.reporterExpiry,
+            AIPrivacyDisplay.flag(reply["fresh"]) == true,
+            let observed = reply["asOf"] as? Int,observed >= watch.observed,
+            (finished-150...finished+10).contains(observed),
+            let pending = AIPrivacyDisplay.flag(reply["pending"]) else { throw CancellationError() }
+      if pending {
+        self.stopFollow()
+        self.newNotice = true
+      } else {
+        self.follow?.observed = observed
+      }
+    }
+  }
 
   func tick(at now:Int) {
     guard current() else { leave(); return }
-    if !ready && (detail != nil || operation == .reveal) { conceal() }
+    if !ready && (detail != nil || operation == .reveal || follow != nil || newNotice) { conceal() }
     if let detail,now >= detail.expiry || now < detail.observed-10 || (peer != nil && !canFetch) { clear() }
+    if let follow { pollFollow(follow,at:now) }
+    if newNotice && !canFetch { newNotice = false }
     guard let status else { return }
     guard now < status.expiry,now >= status.observed-10,
           peer == nil ? now < localLimit : canFetch && ready && now-status.observed <= 150 else {
@@ -245,16 +309,19 @@ struct PrivateAlertRequest {
     guard peer == nil,status == nil else { return }
     refresh(.start,request:PrivateAlertRequest(operation:network ? "start-network" : "start"))
   }
-  func fetch() {
+  func fetch(followChanges:Bool = false) {
     guard !busy,ready,let peer,canFetch,let recipient else { return }
     stop()
-    refresh(.fetch,request:PrivateAlertRequest(operation:"fetch",host:peer.host,
+    // The verification prompt can take time. Never give that time back to
+    // the five-minute budget, even if the two computers' clocks differ.
+    if followChanges { requested = (clock()+300,uptime()+300) }
+    refresh(.fetch,request:PrivateAlertRequest(operation:followChanges ? "fetch-follow":"fetch",host:peer.host,
       identity:peer.identity,recipient:recipient.modulus))
   }
   private func refresh(_ action:Operation,request:PrivateAlertRequest) {
     begin(action) { ticket in
       let raw = try await self.client.request(request)
-      let now = epoch()
+      let now = self.clock()
       guard self.accepts(ticket),self.peer == nil || self.canFetch,
             let next = Status(raw,remote:self.peer != nil,now:now),
             action != .status || self.status?.id == next.id else {
@@ -283,28 +350,46 @@ struct PrivateAlertRequest {
   }
 
   func reveal() {
-    guard ready,!busy,detail == nil,let status,status.expiry > epoch() else { return }
+    guard ready,!busy,detail == nil,let status,status.expiry > clock() else { return }
+    let requestWindow = requested
     begin(.reveal) { [self] ticket in
       let raw:ObjectMap
       if let peer = self.peer {
         guard self.canFetch,let recipient = self.recipient,let sealed = status.sealed else { throw CancellationError() }
         var clear = try await self.client.open(sealed,recipient.modulus)
         defer { clear.resetBytes(in:clear.indices) }
-        guard self.accepts(ticket),self.canFetch,status.expiry > epoch() else { throw CancellationError() }
+        guard self.accepts(ticket),self.canFetch,status.expiry > self.clock() else { throw CancellationError() }
         raw = try await self.client.request(PrivateAlertRequest(operation:"open",host:peer.host,
           identity:peer.identity,session:status.id,recipient:recipient.modulus,bytes:clear))
       } else {
         try await self.client.verify()
-        guard self.accepts(ticket),status.expiry > epoch() else { throw CancellationError() }
+        guard self.accepts(ticket),status.expiry > self.clock() else { throw CancellationError() }
         raw = try await self.client.request(PrivateAlertRequest(operation:"review",session:status.id))
       }
-      let now = epoch()
+      let now = self.clock()
+      // An open can finish after dismissal, replacement or cancellation.
+      // Always close an unused secondary handle independently of the primary.
+      var unused = raw["followSession"] as? String
+      defer { if let unused,unused != status.id { self.release(unused) } }
       guard self.accepts(ticket),self.status?.id == status.id,self.peer == nil || self.canFetch,
             let report = Detail(raw,peer:self.peer,now:now,limit:self.peer == nil ? min(self.localLimit,status.expiry):status.expiry)
         else { throw CancellationError() }
       if self.peer != nil {
         self.status = nil
         self.release(status.id)
+        self.requested = nil
+        if let requestWindow {
+          if let id = unused,FleetID.valid(id),id != status.id,
+             let end = raw["followUntil"] as? Int,end > now,end <= now+300,
+             now < requestWindow.until,self.uptime() < requestWindow.deadline {
+            self.follow = Follow(id:id,began:now,until:min(end,requestWindow.until),reporterExpiry:end,
+                                 deadline:min(requestWindow.deadline,self.uptime()+Double(end-now)),
+                                 observed:report.observed,next:self.uptime()+30)
+            unused = nil
+          } else {
+            self.warning = "Follow-up checks are unavailable. This report was opened once."
+          }
+        }
       }
       self.detail = report
       let lifetime = report.expiry-now
@@ -354,7 +439,9 @@ struct PrivateAlertRequest {
       PrivateAlertSheet(model:model)
     }
     .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { date in
-      if model.status != nil || model.detail != nil || model.busy { model.tick(at:stamp(date)) }
+      if model.status != nil || model.detail != nil || model.busy || model.followUntil != nil || model.newNotice {
+        model.tick(at:stamp(date))
+      }
     }
     .onChange(of:model.pending) { _,pending in
       if pending,NSApp.isActive,let window = NSApp.keyWindow {
@@ -398,6 +485,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
   @ObservedObject var model:PrivateAlertModel
   @State private var copied = false
   @State private var checkNetwork = false
+  @State private var requestFollow = false
   @AppStorage(ViewerAccessibility.text) private var textScale = 100
   private var scope:String {
     model.peer == nil ? "Local · This computer":"Fleet · " + model.label
@@ -455,8 +543,14 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         Text("Have the reporter administrator approve this public key for private alerts. Start its single collector with the option below, replacing PIN with this fingerprint. Extra checks require explicit approval and launch options on the reporter.")
         Text(verbatim:"--private-alerts PIN").font(.callout.monospaced())
       }.modifier(Panel())
-      Button("Check private alerts") { model.fetch() }
-        .disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.privateFetch")
+      Toggle("Check for new notices for up to 5 minutes",isOn:$requestFollow)
+        .disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.requestFollow")
+      Text("After verification, check every 30 seconds while this sheet is active. The first new notice stops checks. Details always need a new identity check.")
+        .font(.callout).foregroundStyle(soft)
+      Button("Check private alerts") {
+        model.fetch(followChanges:requestFollow)
+        requestFollow = false
+      }.disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.privateFetch")
     }
     if !model.canFetch {
       Text("Connect a current, managed Fleet reporter as an administrator. A shared or historical report cannot open private details.").foregroundStyle(.orange)
@@ -484,8 +578,31 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         .font(.callout).foregroundStyle(soft)
     }
     if model.peer != nil {
+      if model.followRequested {
+        Text("After verification, check for new notices for up to 5 minutes without revealing details.")
+          .font(.callout).foregroundStyle(soft)
+      }
       Button("Check again") { model.fetch() }.disabled(model.busy || !model.canFetch)
     }
+  }
+
+  @ViewBuilder private var followUp:some View {
+    if let end = model.followUntil {
+      HStack {
+        TimelineView(.periodic(from:.now,by:1)) { clock in
+          let time = duration(max(0,end-stamp(clock.date)))
+          Label("Checking every 30 seconds · \(time) left",systemImage:"clock")
+            .foregroundStyle(accent).monospacedDigit()
+        }
+        Spacer()
+        Button("Stop checks") { model.stopFollow() }.accessibilityIdentifier("security.stopFollow")
+      }
+    } else if model.newNotice {
+      Label("New private activity. Check the reporter and verify again to review.",systemImage:"lock.shield")
+        .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+        .accessibilityIdentifier("security.newNotice")
+    }
+    if !model.warning.isEmpty { Text(verbatim:model.warning).foregroundStyle(.orange) }
   }
 
   @ViewBuilder private func details(_ report:PrivateAlertModel.Detail) -> some View {
@@ -512,13 +629,16 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Checking private alerts") }
       }
       Text(verbatim:scope).font(.callout.bold()).foregroundStyle(soft)
+      followUp
       Divider()
       ScrollView {
         VStack(alignment:.leading,spacing:12) {
           if let detail = model.detail {
             details(detail)
+          } else if model.followUntil != nil || model.newNotice {
+            Text("Only the presence of new notices can be checked. A new report will require fresh verification.")
+            Button("Check again") { model.fetch() }.disabled(model.busy || !model.canFetch)
           } else {
-            if !model.warning.isEmpty { Text(verbatim:model.warning).foregroundStyle(.orange) }
             if let status = model.status { self.status(status) }
             else if model.peer == nil { local }
             else { setup }
@@ -536,7 +656,10 @@ private struct PrivateAlertWindow:NSViewRepresentable {
           Button(model.peer == nil ? "Stop and clear":"Discard report") { model.stop() }
         }
         Spacer()
-        Button(model.detail != nil ? "Hide details":"Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
+        if model.detail != nil && (model.followUntil != nil || model.newNotice) {
+          Button("Hide details") { model.hideDetails() }
+        }
+        Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
       }
     }.padding(20).textSelection(.disabled).privacySensitive().background(ink)
       .background(PrivateAlertWindow(model:model))

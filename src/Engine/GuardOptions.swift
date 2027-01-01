@@ -45,8 +45,24 @@ struct GuardOptions:OptionSet {
 struct GuardConnections {
   let at:Int
   let active:Int, seen:Int, partial:Int
+  struct Basis:Equatable {
+    enum Source:Int { case dashboard = 1, headless = 2 }
+    let source:Source
+    let sampleAt:Int, linked:Int, checked:Int
 
-  init(at time:Int,evidence:AIPrivacyEvidence) {
+    func valid(at time:Int) -> Bool {
+      (1...4_102_444_800).contains(time) && (1...4_102_444_800).contains(sampleAt) &&
+        (time-90...time+5).contains(sampleAt) && (0...65_536).contains(linked) &&
+        (0...min(Int(AM_AI_TCP_LIMIT),linked)).contains(checked)
+    }
+    func note(at time:Int) -> String {
+      let label = source == .headless ? "Headless collector" : "Desktop collector"
+      return "\(label) sample age at last TCP check \(max(0,time-sampleAt)) s. OS checks returned for \(checked) of \(linked) eligible AI-linked processes."
+    }
+  }
+  let basis:Basis?
+
+  init(at time:Int,evidence:AIPrivacyEvidence,source:Basis.Source? = nil) {
     at = time
     var checked = 0, positive = 0, gap = 0
     if evidence.networkAt == time, evidence.observedAt.map({ (time-90...time+5).contains($0) }) == true {
@@ -67,13 +83,22 @@ struct GuardConnections {
     active = checked
     seen = positive
     partial = gap
+    if let source,let sampleAt = evidence.observedAt,
+       evidence.activity.count <= AIPrivacyEvidence.names.count,evidence.activity.values.allSatisfy({ $0.valid }) {
+      let count = evidence.activity.values.reduce(0) { $0 + ($1.processes ?? 0) }
+      let verified = evidence.activity.values.reduce(0) { $0 + ($1.tcpChecked ?? 0) }
+      let scoped = Basis(source:source,sampleAt:sampleAt,linked:count,checked:verified)
+      basis = scoped.valid(at:time) && (verified > 0) == (checked != 0) ? scoped : nil
+    } else { basis = nil }
   }
 
   static func snapshot(at now:Int,live:Bool) -> Self {
     var evidence = AIPrivacyEvidence()
-    if live,let sample = ResourceCapture.savedObservation(at:now)?.impact,
-       (now-90...now+5).contains(sample.load.t),sample.rows.count <= 65_536 {
+    if live,let (sample,origin) = ResourceCapture.savedObservation(at:now),
+       (now-90...now+5).contains(sample.load.t),sample.rows.count <= 65_536,
+       sample.rows.allSatisfy({ $0.id > 0 }),Set(sample.rows.map(\.id)).count == sample.rows.count {
       evidence.add(sample,at:now,network:true)
+      return Self(at:now,evidence:evidence,source:origin == "history" ? .headless : .dashboard)
     }
     return Self(at:now,evidence:evidence)
   }

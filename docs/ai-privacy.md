@@ -14,7 +14,7 @@ Choose **Observed activity** to start with behavior. For example, if you intende
 
 ## First-use checks
 
-Read the [development coverage and limitations](security-0.9.5.md#first-use-review) before relying on a watch. Current settings review includes selected file-rule categories and package version checks, including Claude Code's user-scope MCP settings. A rule can warrant review without evidence of a file being read. Human-only security incidents remain future work.
+Read the [development coverage and limitations](security-0.9.5.md#first-use-review) before relying on a watch. Current settings review includes selected file-rule categories and package version checks, including Claude Code's user-scope MCP settings. A rule can warrant review without evidence of a file being read. [Private alerts in Fleet Connect](private-alerts.md) provide a separate, human-verified view for local and CLI-only machines. Existing privacy grants and reports have no access to those events.
 
 ## Read a specific computer
 

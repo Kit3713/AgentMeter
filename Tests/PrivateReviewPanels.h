@@ -111,6 +111,8 @@ inline bool run() {
             return control && control->isEnabled() && control->isVisible();
         };
         auto *detail=dialog.findChild<QLabel *>("privateEvidence");
+        auto *option=dialog.findChild<QCheckBox *>("privateFollow");
+        if (bool(option)!=remote || (option && option->isChecked())) return fail(__LINE__);
         if (!detail || !detail->text().isEmpty() || detail->textInteractionFlags()!=Qt::NoTextInteraction ||
             detail->contextMenuPolicy()!=Qt::NoContextMenu || ready("Review") || ready("Copy")) return fail(__LINE__);
         const int prompts=state->prompts;
@@ -200,6 +202,141 @@ inline bool run() {
         }
     }
 #endif
+    // Each simulated clock belongs to a single operator window. Never run
+    // real checks, sleep through a five-minute session or reuse an approval.
+    for (const auto &mode:QStringList{"positive","manual","pause","cancel","host","expiry","unsupported",
+                                      "denied","late","missing","wrong","future","extended","stale","error","late-poll"}) {
+        struct Follow {
+            std::atomic<qint64> time{now()};
+            std::atomic_int fetches{0},polls{0},primaryStops{0},followStops{0},opens{0},wrong{0};
+            int prompts=0;
+        };
+        const auto trace=std::make_shared<Follow>();
+        const auto base=trace->time.load();
+        const auto key=QString(32,'c');
+        auto fake=backend;
+        fake.fakeNow=[trace]{return trace->time.load();};
+        fake.fakeAuth=[trace,mode](Authorize finish) {
+            ++trace->prompts;
+            finish(mode!="denied" || trace->prompts==1);
+        };
+        fake.invoke=[trace,id,key,base,mode](const Request &r)->QJsonObject {
+            const auto at=trace->time.load();
+            if (r.operation=="stop") {
+                if (!r.host.isEmpty() || !r.identity.isEmpty() || !r.recipient.isEmpty() || !r.bytes.isEmpty()) ++trace->wrong;
+                if (r.session==id) ++trace->primaryStops;
+                else if (r.session==key) ++trace->followStops;
+                else ++trace->wrong;
+                return {};
+            }
+            if (r.operation=="recipient") return {{"key","public-fixture"},{"pin",QString(64,'a')}};
+            if (r.host!="test-peer" || r.identity!=id || r.recipient!=QByteArray(384,'p')) ++trace->wrong;
+            if (r.operation=="fetch-follow" || r.operation=="fetch") {
+                const auto n=++trace->fetches;
+                if (!r.bytes.isEmpty() || !r.session.isEmpty() || (n==1)!=(r.operation=="fetch-follow")) ++trace->wrong;
+                if (mode=="unsupported" && n==1) return {{"error","FOLLOW-FIXTURE-RAW"}};
+                return {{"session",id},{"asOf",at},{"fresh",true},{"pending",false},
+                    {"sealed",QString::fromLatin1(QByteArray(384,'s').toBase64())},{"expiresAt",at+90}};
+            }
+            if (r.operation=="open") {
+                if (r.session!=id || r.bytes!="test-frame") ++trace->wrong;
+                ++trace->opens;
+                QJsonObject result{{"host","test-peer"},{"asOf",at},{"expiresAt",at+45},{"fresh",true},
+                    {"title","Synthetic first review"},{"summary","Temporary"},{"note","Synthetic"},{"rows",QJsonArray{}}};
+                if (mode!="missing" && trace->fetches==1) {
+                    result["followSession"]=key;
+                    result["followUntil"]=base+300;
+                }
+                return result;
+            }
+            if (r.operation!="follow" || r.session!=key || !r.bytes.isEmpty()) ++trace->wrong;
+            const auto n=++trace->polls;
+            if (mode=="error") return {{"error","FOLLOW-FIXTURE-RAW"}};
+            return {{"session",mode=="wrong"?id:key},{"asOf",mode=="future"?at+11:at},
+                {"pending",n==2},{"fresh",mode!="stale"},{"expiresAt",base+(mode=="extended"?301:300)},
+                {"summary","FOLLOW-FIXTURE-RAW"},{"note","FOLLOW-FIXTURE-RAW"}};
+        };
+        Dialog dialog(&surface,Target(machine),fake);
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        auto *option=dialog.findChild<QCheckBox *>("privateFollow");
+        auto *note=dialog.findChild<QLabel *>("privateFollowStatus");
+        auto *evidence=dialog.findChild<QLabel *>("privateEvidence");
+        auto *stop=dialog.findChild<QPushButton *>("privateStopFollow");
+        const auto click=[&](const QString &name){
+            auto *button=dialog.findChild<QAbstractButton *>("private"+name);
+            if (!button || !button->isVisible() || !button->isEnabled()) return false;
+            button->click();
+            return true;
+        };
+        const auto idle=[&]{return wait([&]{return !dialog.testBusy();});};
+        const auto pulse=[&](int seconds){
+            trace->time=base+seconds;
+            dialog.testPulse();
+            dialog.testPulse(); // Simulate closely spaced ticks while a check is outstanding.
+        };
+        if (!option || !note || !evidence || !stop || option->isChecked() || !click("Pair") || !idle() ||
+            !click("Follow") || !click("Fetch") || !idle() || trace->wrong || trace->polls ||
+            trace->prompts!=1 || stop->isVisible()) return fail(__LINE__);
+        if (mode=="unsupported") {
+            if (option->isChecked() || click("Review") || trace->opens || trace->polls || trace->fetches!=1 ||
+                !click("Fetch") || !idle() || trace->fetches!=2 || trace->prompts!=1 || trace->wrong)
+                return fail(__LINE__);
+            continue;
+        }
+        if (!click("Review")) return fail(__LINE__);
+        if (mode=="late") {
+            // Ensure the worker issued both handles, then dismiss before the
+            // UI can consume its queued response. Do not race authorization.
+            if (!queue()->waitForDone(2500) || trace->opens!=1) return fail(__LINE__);
+            dialog.hide();
+        }
+        if (!idle() || !wait([&]{return trace->primaryStops==1;})) return fail(__LINE__);
+        if (mode=="late" || mode=="missing" || mode=="denied") {
+            if (mode=="late" && !wait([&]{return trace->followStops==1;})) return fail(__LINE__);
+            pulse(30);
+            if (trace->polls || stop->isVisible() || option->isChecked() ||
+                (mode!="missing" && !evidence->text().isEmpty())) return fail(__LINE__);
+            continue;
+        }
+        if (!stop->isVisible() || trace->prompts!=2 || trace->opens!=1 || evidence->text().isEmpty()) return fail(__LINE__);
+        pulse(29);
+        if (trace->polls || dialog.testBusy() || evidence->text().isEmpty()) return fail(__LINE__);
+        if (mode=="cancel") {
+            if (!click("StopFollow")) return fail(__LINE__);
+        } else if (mode=="host") {
+            auto changed=machine;
+            changed["selectionKey"]="new pairing";
+            dialog.updateTarget(Target(changed));
+        } else if (mode=="expiry") pulse(300);
+        else if (mode=="pause") {
+            QEvent lost(QEvent::WindowDeactivate);
+            QCoreApplication::sendEvent(&dialog,&lost);
+            if (!evidence->text().isEmpty()) return fail(__LINE__);
+        } else {
+            pulse(30);
+            if (mode=="late-poll") dialog.hide();
+            if (!idle()) return fail(__LINE__);
+            if (mode=="positive" || mode=="manual") {
+                if (trace->polls!=1 || !stop->isVisible() || evidence->text().isEmpty()) return fail(__LINE__);
+                pulse(45);
+                if (!evidence->text().isEmpty() || trace->polls!=1) return fail(__LINE__);
+                if (mode=="manual") {
+                    if (!click("Fetch") || !idle() || trace->fetches!=2) return fail(__LINE__);
+                } else {
+                    pulse(60);
+                    if (!idle() || trace->polls!=2 || !note->text().contains("New private activity")) return fail(__LINE__);
+                }
+            }
+        }
+        if (!wait([&]{return trace->followStops==1;}) || stop->isVisible() || option->isChecked() ||
+            trace->prompts!=2 || trace->opens!=1 || trace->wrong) return fail(__LINE__);
+        const int count=trace->polls;
+        pulse(95);
+        if (!idle() || trace->polls!=count || !evidence->text().isEmpty()) return fail(__LINE__);
+        for (auto *label:dialog.findChildren<QLabel *>())
+            if (label->text().contains("FOLLOW-FIXTURE-RAW")) return fail(__LINE__);
+    }
     Authorize late;
     backend.fakeAuth=[&late](Authorize complete){late=std::move(complete);};
     Dialog pending(&surface,Target(machine),backend);

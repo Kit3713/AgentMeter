@@ -4,6 +4,10 @@ The [security roadmap](../TODO-0.9.4.md) tracks approvals, remaining engineering
 
 **Version 0.9.4 explains monitoring coverage. The source checkout includes an offline demonstration. Live behavior alerts are still in development.** AgentMeter does not block activity, run security scans, add privileges or send incident telemetry. Keep your existing OS protections enabled.
 
+## Private alerts in 0.9.5 development builds
+
+[The private review guide](private-alerts.md) explains the opt-in native configuration watches, limited sensitive-access sources and sampled TCP notices. Select a CLI-only machine in Fleet Connect to review its encrypted summary. The ordinary CLI can configure the collector but cannot display those notices. The separate offline rule replay below cannot establish that an actual program performed a device survey.
+
 ## What a user can check
 
 Select this computer or a managed computer and open [Security & Privacy](security-0.9.5.md) in development builds or **Diagnostics → Privacy & permissions** in 0.9.4. Check **Monitoring coverage** for the source and limits of each observation. A saved headless sample and a dashboard sample can have different ages. The machine running the dashboard cannot fill gaps in another machine's report.
@@ -49,8 +53,8 @@ Run `python3 -B Tests/observer_scenarios.py` from the source checkout with Swift
 
 | Platform | Current adapter evidence | Remaining live proof |
 |---|---|---|
-| [macOS](../Observers/macOS/README.md) | Unlinked Endpoint Security compile check and synthetic notification tests for four fixed example files | Entitlement, signed extension, consent, real notification delivery, identity-query visibility and separate network-flow evidence |
-| [Windows](../Observers/Windows/README.md) | Offline file-event fixtures with successful completion, byte counts and thread lifetime checks | Authorized event collection, reliable coverage of supported builds and additional signal sources |
-| [Linux](../Observers/Linux/README.md) | Offline completed-read records for four preclassified categories | Verified kernel source, supported kernel configurations, account scope and loss accounting |
+| [macOS](../Observers/macOS/README.md) | Opt-in vnode configuration notifications and an unlinked Endpoint Security compile check | Entitlement, signed extension, consent, real notification delivery, identity-query visibility and separate network-flow evidence |
+| [Windows](../Observers/Windows/README.md) | Directory and registry notifications, a cooperative helper check and a mocked future-only audit subscription | Authorized event collection, reliable coverage of supported builds and additional signal sources |
+| [Linux](../Observers/Linux/README.md) | Inotify configuration notices and independent reads of seven synthetic targets across four access categories | Verified kernel source, supported kernel configurations, account scope and loss accounting |
 
 A successful replay tests the decision made **given the evidence**. It does not show that any platform supplied that evidence. Before a live release, each supported sensor needs a harmless end-to-end test on that OS, normal-session negative controls, failure and loss tests, and cost measurements for CPU, memory, latency and disk writes. Release notes must list unavailable signals. No percentage of attacks detected can be inferred from these fixtures.

@@ -203,6 +203,10 @@ To [restore a cost or price backup](managed-finance-restore.md), an administrato
 - To stop sharing the installation ID in new reports and withdraw all local grants and enrollments, review `manage disable` and add `--apply`. Older reports can retain the ID. Re-enabling identity reuses the existing ID without restoring grants.
 - A revoked grant is separate from the owner's regular SSH login, SSH export and phone feed. Rotate or disable those separately if needed.
 
+## Review private alerts from a headless computer
+
+In 0.9.5 development builds the viewing surface is **Fleet Connect → select the reporter → Security & Privacy → Private alerts**. The CLI configures the single collector. It cannot open the event data. The operator separately approves one viewing key, a short lifetime and optional sources on the reporter. No existing grant gains access. Review [configuration, withdrawal and evidence limits](private-alerts.md) before starting a watch.
+
 ## Recover missing history
 
 Keep the desktop collector running on the target, or run `agentmeter fleet watch --history` there for headless collection. This also polls configured Fleet registrations. For one cycle use `agentmeter fleet watch --history --once --json`. The first cycle warms up the platform sampler. The watcher records at most one resource sample per minute and updates the local usage index. It does not enable a hub, a phone feed or any new grant.
