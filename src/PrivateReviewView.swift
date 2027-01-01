@@ -155,7 +155,9 @@ struct PrivateAlertRequest {
   @Published private(set) var warning = ""
   @Published var presented = false
   var busy:Bool { operation != nil }
-  var pending:Bool { status?.pending == true }
+  // A sealed packet is available for every manual check, even on a
+  // quiet server. Announce only a verified follow-up or a local notice.
+  var pending:Bool { peer == nil ? status?.pending == true : newNotice }
   var label:String { peer?.host ?? "This computer" }
   var canFetch:Bool { peer.map { FleetID.valid($0.identity) && reachable() } == true }
   var ready:Bool { presented && current() && focused(window) }
@@ -425,6 +427,7 @@ struct PrivateAlertRequest {
 
   private var title:String {
     if model.pending { return "Private alerts · Review" }
+    if model.peer != nil { return model.followUntil == nil ? "Private alerts" : "Private alerts · On" }
     return model.status == nil ? "Private alerts" : "Private alerts · On"
   }
   var body:some View {
@@ -559,12 +562,11 @@ private struct PrivateAlertWindow:NSViewRepresentable {
   }
 
   @ViewBuilder private func status(_ value:PrivateAlertModel.Status) -> some View {
-    Label(value.pending ? "Review available":"Private watch",systemImage:value.pending ? "exclamationmark.shield":"lock.shield")
-      .font(.headline).foregroundStyle(value.pending ? Color.orange:accent)
+    let notice = model.peer == nil && value.pending
+    Label(model.peer != nil ? "Sealed report ready" : notice ? "Review available" : "Private watch",
+          systemImage:notice ? "exclamationmark.shield":"lock.shield")
+      .font(.headline).foregroundStyle(notice ? Color.orange:accent)
     Text(verbatim:value.summary)
-    if let active = value.active,let total = value.total {
-      Text("\(active) of \(total) categories armed").monospacedDigit()
-    }
     Text(verbatim:value.note).font(.callout).foregroundStyle(soft)
     TimelineView(.periodic(from:.now,by:1)) { clock in
       let age = duration(max(0,stamp(clock.date)-value.observed))

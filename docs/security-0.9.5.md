@@ -8,7 +8,7 @@
 
 ## Review private notices
 
-Use [Private alerts](private-alerts.md) to watch supported configuration changes. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector. After verification the viewer can check for new notices for five minutes. A fresh verification is required to open another report. Optional file-access notices and sampled AI connections require extra consent. Each has independent coverage. No rule infers an upload by joining them.
+Use [Private alerts](private-alerts.md) to watch supported configuration changes. Open **Fleet → Machines** and choose the shield or **Security** beside a computer to open that computer’s Security & Privacy page. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector. After verification the viewer can check for new notices for five minutes. A fresh verification is required to open another report. Optional file-access notices and sampled AI connections require extra consent. Each has independent coverage. No rule infers an upload by joining them.
 
 ## Try a comparison
 
@@ -65,7 +65,7 @@ Local preflight on January 1, 2027 UTC, using disposable profiles. These are dev
 | [Windows](../Observers/Windows/README.md) | Windows 10.0.26300, x64. Three controlled 37-byte reads were corroborated. None of nine idle, seek-only or EOF controls produced a positive read. Nine file-change trials passed. | The child cooperated. These tests do not attribute arbitrary file reads or identify the writer of a settings change. |
 | [macOS](../Observers/macOS/README.md) | Three runs of a vnode notification check detected a write and replacement of a disposable file. Neighboring file writes were excluded. | A notification on an object has no reliable actor or file content. Endpoint Security live delivery remains untested. |
 
-The Linux and Windows hosts lacked a Swift compiler. Their native probes ran on those hosts and the synthetic Swift handoffs were tested separately on macOS. The hosted workflow runs the combined checks. A skip due to missing kernel support must never count as a successful observation.
+The original Linux and Windows test hosts lacked a Swift compiler. The [hosted Linux run](https://github.com/Kit3713/AgentMeter/actions/runs/53083568790/job/164378689161) verified eleven configuration areas and the separate seven-file access fixture. The [hosted Windows run](https://github.com/Kit3713/AgentMeter/actions/runs/53083568790/job/164378689109) verified disposable folder and volatile registry changes, handle cleanup and mocked audit events. A skip due to missing kernel support must never count as a successful observation.
 
 The separate [live configuration watchers](private-alerts.md) use native notification APIs. The integrated Mac test detected a disposable settings replacement, decrypted the headless report using an independent recipient and refused repeat use, stale or paused routes, an older reporter, changed identity and revocation. This used isolated profiles, simulated UI authentication and the real request parser with in-process transport. Actual user authentication and a live enrolled SSH exchange still require verification.
 

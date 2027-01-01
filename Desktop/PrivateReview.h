@@ -559,7 +559,7 @@ class Dialog final : public QDialog {
         QStringList facts{tr("Checked %1 · until %2").arg(Diagnostics::time(at),Diagnostics::time(expires))};
         const auto active=result["active"].toInteger(-1),total=result["total"].toInteger(-1);
         if (total>0 && total<=17 && active>=0 && active<=total)
-            facts<<tr("%1 of %2 notice categories covered").arg(active).arg(total);
+            facts<<tr("%1 of %2 checks armed or sampled").arg(active).arg(total);
         if (!result["note"].toString().isEmpty()) facts<<result["note"].toString();
         scope->setText(facts.join(" · "));
         controls();

@@ -2,7 +2,7 @@
 
 **0.9.5 development preview** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
 
-Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. No browser login, public port or second collector is needed.
+Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. From **Fleet → Machines**, use the shield or **Security** shortcut beside a computer to open its page directly. The overview shows no private event details. No browser login, public port or second collector is needed.
 
 ## Before you start
 

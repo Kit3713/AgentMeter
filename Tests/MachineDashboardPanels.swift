@@ -849,6 +849,15 @@ extension MachineDashboardPanels {
     selectedPower["summaryMachineID"] = powered.replacement
     precondition(MachineResourcePlots.source(managedPanel!,report:selectedPower,now:powered.now).isEmpty)
     powerModel.stop()
+    let securityFixture = MachineDashboardPanels()
+    let securityPage = securityFixture.dashboard(.machines,machine:nil)
+    let selectedReporter = securityPage.machines.rows[1].id
+    securityPage.showSecurity(on:selectedReporter)
+    precondition(securityPage.page == .security && securityPage.machines.active?.id == selectedReporter)
+    precondition(securityFixture.requests.isEmpty && securityPage.machines.consent == nil)
+    securityPage.navigate(.machines)
+    securityPage.showSecurity(on:nil)
+    precondition(securityPage.page == .security && securityPage.machines.local && securityFixture.requests.isEmpty)
     let waits = MachineDashboardPanels()
     let waiting = waits.dashboard(.machines,machine:nil)
     let observer = waiting.machines.rows[1]

@@ -51,7 +51,7 @@ The 60-second window is an engineering choice. It is inclusive and measured in r
 
 Run `python3 -B Tests/observer_scenarios.py` from the source checkout with Swift and Clang installed. Windows can use `python`. The [scenario runner](../Tests/ObserverScenarios.swift) compares five invented labels and separate process lifetimes, then exercises other sensitive behaviors, benign controls, revocation, gaps and bounded recording. It does not make device queries, read credentials, modify system settings or connect to a destination.
 
-| Platform | Current adapter evidence | Remaining live proof |
+| Platform | Development evidence | Remaining live proof |
 |---|---|---|
 | [macOS](../Observers/macOS/README.md) | Opt-in vnode configuration notifications and an unlinked Endpoint Security compile check | Entitlement, signed extension, consent, real notification delivery, identity-query visibility and separate network-flow evidence |
 | [Windows](../Observers/Windows/README.md) | Directory and registry notifications, a cooperative helper check and a mocked future-only audit subscription | Authorized event collection, reliable coverage of supported builds and additional signal sources |

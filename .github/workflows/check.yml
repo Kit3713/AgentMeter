@@ -197,6 +197,14 @@ jobs:
       - name: Check Windows file evidence using a disposable helper
         if: runner.os == 'Windows'
         run: python -I -B -S Observers/Windows/ScopedReadTest.py --with-engine
+      - name: Verify Windows provider schema and compile the fixed filters without reading events
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/GuardSchemaWindows.c -o "$env:RUNNER_TEMP/guard-schema-win.exe" -lwevtapi -ladvapi32 -luserenv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/guard-schema-win.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify Windows process lifetime and loopback listener classification
         if: runner.os == 'Windows'
         shell: pwsh

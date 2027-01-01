@@ -69,6 +69,7 @@ public:
     std::function<void(const QJsonObject &)> open;
     std::function<void(const QJsonObject &)> openWaiting;
     std::function<void(const QJsonObject &)> openTimers;
+    std::function<void(const QJsonObject &)> openSecurity;
     explicit MachineOverview(QWidget *parent=nullptr) : QWidget(parent) {
         setObjectName("machineOverview");
         rows->setContentsMargins(0,0,0,0);
@@ -146,6 +147,17 @@ public:
             auto *controls=new QVBoxLayout;
             controls->setAlignment(Qt::AlignVCenter);
             controls->addWidget(view);
+            if (openSecurity) {
+                // Keep notice states and authentication out of the overview.
+                auto *security=new QPushButton(tr("Security"));
+                security->setObjectName("openMachineSecurity");
+                security->setAccessibleName(tr("Security and privacy for %1").arg(name));
+                security->setToolTip(tr("Open Security & Privacy for %1. Review private alerts there.").arg(name));
+                security->setProperty("host",row.value("host").toString());
+                security->setCursor(Qt::PointingHandCursor);
+                connect(security,&QPushButton::clicked,this,[this,row] { if (openSecurity) openSecurity(row); });
+                controls->addWidget(security);
+            }
             if (openTimers && (here || (row.value("mode")=="managed" && row.value("enrolled").toBool()))) {
                 auto *button=new QPushButton(tr("Timers…"));
                 button->setObjectName("openMachineTimers");

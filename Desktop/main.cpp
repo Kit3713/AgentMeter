@@ -958,10 +958,14 @@ class Window : public QWidget {
         allMachines->display(inventory,local,machineIssue);
     }
 
-    void chooseMachine(const QJsonObject &requested,bool waiting=false,bool timers=false) {
+    enum class MachineDestination { Last, Waiting, Timers, Security };
+    void chooseMachine(const QJsonObject &requested,MachineDestination destination=MachineDestination::Last) {
         if (TestProfile::interactive()) return;
-        if (waiting && currentPage!=Page::Machines) return;
-        const bool settings=!waiting && !timers && (fleetSection() ? lastMachineSettings : machineSettings);
+        const bool waiting=destination==MachineDestination::Waiting;
+        const bool timers=destination==MachineDestination::Timers;
+        const bool privatePage=destination==MachineDestination::Security;
+        if ((waiting || privatePage) && currentPage!=Page::Machines) return;
+        const bool settings=destination==MachineDestination::Last && (fleetSection() ? lastMachineSettings : machineSettings);
         const bool changed=!Dashboard::sameMachine(machine,requested);
         if (requested.value("local").toBool()) {
             if (waiting && (machineRows.isEmpty() || !Dashboard::activeWait(machineRows.first()["waiting"].toObject()))) return;
@@ -985,7 +989,9 @@ class Window : public QWidget {
         machineMissing=false;
         waitingRequested=waiting && !machine.isEmpty();
         timersRequested=timers && !machine.isEmpty();
-        navigate(waiting || timers ? Page::Agents:fleetSection() ? lastMachinePage : currentPage,{},settings);
+        const auto next=privatePage ? Page::Security : waiting || timers ? Page::Agents :
+            fleetSection() ? lastMachinePage : currentPage;
+        navigate(next,{},settings);
         if (waiting && localPage()) {
             agentSearch->clear();
             view->setCurrentIndex(view->findData("waiting"));
@@ -2992,9 +2998,10 @@ public:
         allMachines->openTimers=[this](const QJsonObject &row) {
             if (currentPage!=Page::Machines) return;
             if (row.value("local").toBool()) openTimers();
-            else chooseMachine(row,false,true);
+            else chooseMachine(row,MachineDestination::Timers);
         };
-        allMachines->openWaiting=[this](const QJsonObject &row){ chooseMachine(row,true); };
+        allMachines->openWaiting=[this](const QJsonObject &row){ chooseMachine(row,MachineDestination::Waiting); };
+        allMachines->openSecurity=[this](const QJsonObject &row){ chooseMachine(row,MachineDestination::Security); };
         layout->addWidget(fleetBar);
         layout->addWidget(allMachines,1);
         fleetBar->hide();

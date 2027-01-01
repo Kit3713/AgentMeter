@@ -178,7 +178,7 @@ import Foundation
     early.advance(30)
     first.tick(at:early.now)
     wait { !first.busy }
-    precondition(first.newNotice && first.followUntil == nil && first.detail?.expiry == originalExpiry)
+    precondition(first.pending && first.newNotice && first.followUntil == nil && first.detail?.expiry == originalExpiry)
     early.advance(15)
     first.tick(at:early.now)
     precondition(first.detail == nil && first.newNotice && early.auth == 1 && early.polls == 1)
@@ -323,7 +323,7 @@ import Foundation
     managed.connected = true
     secure.fetch()
     wait { !secure.busy }
-    precondition(secure.pending && secure.detail == nil && managed.auth == 0)
+    precondition(!secure.pending && secure.status?.sealed != nil && secure.detail == nil && managed.auth == 0)
     secure.reveal()
     wait { !secure.busy }
     precondition(managed.auth == 1 && secure.detail != nil && secure.status == nil)

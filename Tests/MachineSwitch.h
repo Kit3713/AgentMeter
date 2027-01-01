@@ -378,6 +378,24 @@ bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource)
     if (currentPage!=Page::Agents || !localPage()) return fail(__LINE__);
     if (view->currentData()!="waiting") return fail(__LINE__);
     view->setCurrentIndex(0);
+    const auto openSecurity=[&](const QString &alias) {
+        QCoreApplication::processEvents();
+        for (auto *button:allMachines->findChildren<QPushButton *>("openMachineSecurity")) {
+            if (button->isVisible() && button->property("host")==alias && !button->accessibleName().isEmpty()) {
+                button->click();
+                return true;
+            }
+        }
+        return false;
+    };
+    navigate(Page::Machines);
+    if (!openSecurity("test-headless") || currentPage!=Page::Security || !remotePage() ||
+        !machineChecks || !machineChecks->isSecurity() || machineChecks->actions.host!="test-headless" ||
+        machineSettings || state->unexpected) return fail(__LINE__);
+    navigate(Page::Machines);
+    if (!openSecurity("@local") || currentPage!=Page::Security || !localPage() ||
+        !security->isVisible() || machineSettings || state->unexpected) return fail(__LINE__);
+    navigate(Page::Agents);
     resize(oldSize);
     machineQuery={};
     receiveMachines({{"dashboard",QJsonArray{local}}});

@@ -132,10 +132,14 @@ struct GuardObservation: Equatable {
 
   var pending:Bool { last.contains(where:{ $0 > 0 }) }
   var total:Int { options.mask.nonzeroBitCount }
-  var coverage:String { "\(active.nonzeroBitCount) of \(total) areas covered at least in part" }
+  var coverage:String { "\(active.nonzeroBitCount) of \(total) checks armed or sampled" }
 
   func review(host:String,expires:Int) -> ObjectMap {
-    let rows:[ObjectMap] = Self.areas.indices.filter { options.mask & (1 << $0) != 0 }.map { index in
+    // A short reveal should show the latest notices before quiet areas.
+    // Preserve the stable category order for ties and for the wire format.
+    let selected = Self.areas.indices.filter { options.mask & (1 << $0) != 0 }
+    let sorted = selected.sorted { last[$0] == last[$1] ? $0 < $1 : last[$0] > last[$1] }
+    let rows:[ObjectMap] = sorted.map { index in
       let bit = 1 << index
       let armed = active & bit != 0
       let gap = lost & bit != 0

@@ -10,6 +10,7 @@ Start with a task below, then jump to the [eight sections](#dashboard-and-comman
 - **What needs attention?** Look for verified Claude waits or create [watchdog timers](watchdog-timers.md) in the app, CLI or [Claude Code and Codex plugins](agent-plugins.md).
 - **Where did the work happen?** Choose a machine in the sidebar. [Day history](day-history.md) compares dates and weekdays on that computer or across Fleet. [Headless reporters](fleet-dashboard.md) can show host load and supported AI services even when the reporting user has no active agent.
 - **What did the build leave behind?** Compare [retained files](storage-folders.md) with writes by compilers and other children. Check [estimated power](power.md), covered energy and a [monthly energy budget](finance.md).
+- **How do I review a CLI-only server?** Use the shield or **Security** button beside that computer in **Fleet → Machines**, then choose [Private alerts](private-alerts.md). The Fleet overview never displays notice categories. Opening the page does not start a watch or grant access.
 - **What did an AI app do?** Open [Security & Privacy](security-0.9.5.md). Compare recorded requests and child processes with saved settings and OS permissions. Read [what the evidence can tell you](ai-privacy-research.md).
 - **Is this environment current?** Check [System & drivers](developer-system.md), compare installed versions in [Update Center](verified-updates.md) and review the matching package.
 

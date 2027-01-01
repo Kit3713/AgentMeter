@@ -120,7 +120,7 @@ Both screenshots show the real desktop clients with synthetic records. No privat
 | Estimate when a plan will run out | [Plans](docs/plan-forecasts.md) · [Accounts](docs/installation.md#multiple-accounts) · [Costs](docs/finance.md) |
 | Compare local models | [Ollama and other runtimes](docs/local-models.md) · [Model lab](docs/laboratory.md) · [Power](docs/power.md) |
 | Ask an agent to watch a threshold | [CLI reference](docs/agent-cli.md) · [Watchdogs](docs/watchdog-timers.md) |
-| Watch privacy changes in a development build | [Security & Privacy in 0.9.5](docs/security-0.9.5.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
+| Watch privacy changes in a development build | [Security & Privacy in 0.9.5](docs/security-0.9.5.md) · [Private alerts for a headless server](docs/private-alerts.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
 | Review AI activity or update a tool | [Privacy](docs/ai-privacy.md) · [Update Center](docs/verified-updates.md) |
 | Check a reading | [Counting](docs/counting.md) · [OS counters](docs/counters.md) · [GPU](docs/gpu.md) · [Audit and error bounds](docs/measurement-audit.md) |
 

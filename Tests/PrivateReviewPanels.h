@@ -190,7 +190,7 @@ inline bool run() {
                 local.hide();
             } else {
                 if (!wait([&]{return stop->isVisible();}) || files->isEnabled() || network->isEnabled() ||
-                    !scope->text().contains(QString("8 of %1 notice categories").arg(QList<int>{11,15,13,17}.at(options))))
+                    !scope->text().contains(QString("8 of %1 checks armed or sampled").arg(QList<int>{11,15,13,17}.at(options))))
                     return fail(__LINE__);
                 stop->click();
                 if (files->isChecked() || network->isChecked() || !files->isEnabled() || !network->isEnabled())

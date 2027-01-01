@@ -185,6 +185,16 @@ void am_access_watch_stop(AMAccessWatch *watch) {
     free(watch);
 }
 
+// The hosted syntax check uses this same filter with a fabricated root.
+static bool event_filter(wchar_t *query,size_t capacity,const wchar_t *profile,size_t index) {
+    if (!query || !capacity || !profile || !literal(profile) || index>=LEN(targets)) return false;
+    int n=swprintf(query,capacity,
+        L"*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4663 and Version=1]"
+        L" and EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='%ls%ls'"
+        L" and band(Data[@Name='AccessMask'],1)]]",profile,targets[index].suffix);
+    return n>0 && (size_t)n<capacity;
+}
+
 AMAccessWatch *am_access_watch_start(const char *home) {
     if (!home || !*home) return NULL;
     wchar_t profile[profileCapacity]={0}, query[queryCapacity];
@@ -196,11 +206,7 @@ AMAccessWatch *am_access_watch_start(const char *home) {
     watch->previous=watch->started=clock_ticks();
     if (!watch->context || !watch->started) goto unavailable;
     for (size_t i=0;i<LEN(targets);++i) {
-        int n=swprintf(query,LEN(query),
-            L"*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4663 and Version=1]"
-            L" and EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='%ls%ls'"
-            L" and band(Data[@Name='AccessMask'],1)]]",profile,targets[i].suffix);
-        if (n<=0 || (size_t)n>=LEN(query) || !subscribe(&watch->sources[i],query)) goto unavailable;
+        if (!event_filter(query,LEN(query),profile,i) || !subscribe(&watch->sources[i],query)) goto unavailable;
         clear_private(query,sizeof query);
     }
     goto done;

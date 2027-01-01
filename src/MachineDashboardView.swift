@@ -197,6 +197,13 @@ extension Store {
     else if id == nil { reload() }
     if machines.active?.pages.isEmpty == true { refreshMachines(force:true) }
   }
+  /// Navigation only. No notice count, enrollment or private request is
+  /// made by the overview. Revalidate the exact installation before leaving it.
+  func showSecurity(on id:DashboardMachine.ID?) {
+    guard page == .machines, id == nil || machines.rows.contains(where:{ $0.id == id }) else { return }
+    lastMachinePage = .security
+    chooseMachine(id)
+  }
   func showWaiting(on id:DashboardMachine.ID?,now:Int = epoch()) {
     guard page == .machines else { return }
     if let id {
@@ -468,6 +475,15 @@ struct DashboardFleetView:View {
           .controlSize(.small).tint(.orange).help("Show waiting sessions on " + title)
           .accessibilityLabel(title + " · " + waiting.summary)
       }
+      Button {
+        store.showSecurity(on:host?.id)
+      } label: {
+        Image(systemName:"lock.shield").frame(width:32,height:32).contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .help("Open Security & Privacy for " + title + ". Review private alerts there.")
+      .accessibilityLabel("Security and privacy for " + title)
+      .accessibilityIdentifier("fleet.openSecurity")
     }.modifier(Panel())
   }
   private func localSummary(_ data:ViewData, now:Int) -> String {
