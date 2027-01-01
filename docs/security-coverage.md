@@ -4,7 +4,7 @@
 
 The goal is to help an ordinary user investigate what software they chose to install can access and what it actually does. Apply the same rules to mistakes, hijacked agents, third-party tools, local runtimes and vendor applications. Intent and vendor identity cannot substitute for evidence.
 
-**Release boundary.** The stable 0.9.4 download reports snapshots and coverage. The [0.9.5 development branch](https://github.com/Kit3713/AgentMeter/tree/feature/swift-parity) adds a dedicated workspace, opt-in comparisons, first-review checks and [private change notices](private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this build.
+**Release boundary.** The stable 0.9.4 download reports snapshots and coverage. The [0.9.5 development branch](https://github.com/Kit3713/AgentMeter/tree/feature/swift-parity) adds a dedicated workspace, opt-in comparisons, first-review checks and [private change notices](https://github.com/Kit3713/AgentMeter/blob/feature/swift-parity/docs/private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this build.
 
 ## What a review can establish
 

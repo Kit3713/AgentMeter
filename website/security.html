@@ -4,7 +4,7 @@
       <p class="kicker">{{icon:lock}} AI agent security · AgentMeter v{{v}}</p>
       <h1 id="security-title">What can a <em>snapshot miss?</em></h1>
       <p>An assistant starts a helper. The helper connects to a server and quits. If both events happen between checks, the next snapshot can miss the whole exchange.</p>
-      <p><strong>Monitoring coverage</strong> shows where those gaps can occur. AgentMeter provides no live security detection, behavior alerts or blocking. Keep your operating system’s protections enabled.</p>
+      <p><strong>Monitoring coverage</strong> shows where those gaps can occur. The current v{{v}} release provides no live security detection, behavior alerts or blocking. <a href="#private-alerts">Preview private review in 0.9.5</a>. Keep your operating system’s protections enabled.</p>
       <div class="actions">
         <a class="button primary" href="#coverage">Find the coverage report {{icon:arrow}}</a>
         <a class="text-link" href="#replay">Try the offline demo {{icon:arrow}}</a>
@@ -25,7 +25,7 @@
   </header>
 
   <nav class="measure-nav" aria-label="Security topics">
-    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#roadmap">What’s next</a><a href="#report">Report an issue</a>
+    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#private-alerts">Private alerts</a><a href="#roadmap">What’s next</a><a href="#report">Report an issue</a>
   </nav>
   <section id="coverage" class="measure-full measure-rule">
     <p class="kicker">{{icon:pulse}} Available today</p>
@@ -105,17 +105,49 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
       <figcaption>Development build with synthetic data. The current download uses Diagnostics.</figcaption>
     </figure>
   </section>
+  <section class="measure-block" id="private-alerts" aria-labelledby="private-title">
+    <div class="measure-notes">
+      <p class="kicker">{{icon:lock}} 0.9.5 development preview</p>
+      <h2 id="private-title">Review a server’s alerts from your desktop</h2>
+      <p>A build just finished on your Linux server. Was your home environment file accessed? The optional watch keeps the latest notice in each category for up to 15 minutes, even after a program closes.</p>
+      <p>The server’s single CLI collector holds recent notices in memory. In <strong>Fleet Connect</strong>, choose the server and open <strong>Security &amp; Privacy → Private alerts</strong>. The reporter sends a sealed summary to one approved desktop.</p>
+      <p>Verify your identity there to see the details. The reporter checks access again. Ordinary commands, agent plugins and existing Fleet grants cannot open the report.</p>
+      <div class="guide-links">
+        <a href="{{repo}}/wiki/Private-alerts">Setup and limits</a>
+        <a href="{{repo}}/issues/21">Follow private review</a>
+      </div>
+    </div>
+    <figure class="energy-lab private-example">
+      <div class="lab-head"><strong>lab · Linux</strong><span>Simulated report</span></div>
+      <p class="private-state">{{icon:lock}} Sealed summary ready</p>
+      <p>Every authorized check looks the same here, even if the watch saw nothing.</p>
+      <details>
+        <summary>Open the fictional example</summary>
+        <dl>
+          <div><dt>Environment file</dt><dd>Access notice <span>02:14:03</span></dd></div>
+          <div><dt>AI child process</dt><dd>TCP connection beyond loopback <span>02:14:30</span></dd></div>
+        </dl>
+        <p><strong>What can you conclude?</strong> Linux reported access to the file. A later check found an AI-linked connection. These observations cannot identify the reader or establish that data left the machine.</p>
+      </details>
+      <figcaption>This demo uses invented readings and never requests credentials. The app hides verified details after at most 45 seconds.</figcaption>
+    </figure>
+  </section>
+  <div class="measure-band">
+    <section><h3>Linux</h3><p>A separate test process read seven harmless stand-in files. The optional watcher reported access in all four categories. Other software can trigger the same notices.</p></section>
+    <section><h3>Windows</h3><p>Directory and temporary registry tests passed. Optional file access checks rely on existing Windows auditing. Live audit delivery still needs verification.</p></section>
+    <section><h3>macOS</h3><p>Selected settings changes can trigger notices. This Mac can also review a Linux reporter. Apple’s Endpoint Security approval is still pending.</p></section>
+  </div>
   <section class="measure-full measure-rule" id="roadmap">
     <p class="kicker">{{icon:fleet}} Planned work</p>
     <h2>Follow a task across the programs it starts</h2>
     <p>Compare <a href="{{repo}}/blob/main/docs/security-coverage.md">what AgentMeter can verify for each risk</a>, from credential access to device profiling. A saved rule is evidence of configuration. An observed file read and proof of a transfer are separate questions.</p>
-    <p>Tests on Linux observed a test program reading its own file. On Windows, a cooperating helper let us check a read against independent counters. Both tests used disposable files. Seeing an arbitrary app read a sensitive file remains unverified. The Mac observer still needs Apple’s approval and local consent.</p>
+    <p>Identifying the process behind a file access is a separate step. We need evidence that links each operation to the same running program, even when a process exits and the operating system reuses its identifier.</p>
     <p>The goal is an opt-in observer that can follow a helper, recognize a sensitive read or permission change and explain why a sequence deserves human review. A new connection after a read would still leave the contents of encrypted traffic unknown.</p>
-    <p>We plan to keep sensitive evidence on the host and require separate human authentication and a revocable Fleet permission. Existing grants and agent plugins receive no incident stream. The design depends on a trusted operating system and cannot see inside a remote provider.</p>
+    <p>The current design depends on a trusted operating system and desktop. We still need stronger isolation from other software running under the same user. AgentMeter cannot see inside a remote provider.</p>
     <details><summary>How would an optional recorder work?</summary>
       <p>The offline prototype stores nothing by default. Tests can retain up to 64 observations per verified process tree in memory. They record categories without copying files, prompts or credentials. Storage limits, deletion and access controls need live testing before any rollout.</p>
     </details>
-    <p>Before enabling live alerts, we need to measure missed events, false alarms, CPU time, memory, latency and disk writes on each platform.</p>
+    <p>Before a stable release, we need to measure missed events, false alarms, CPU time, memory, latency and disk writes on each platform.</p>
     <div class="guide-links"><a href="https://github.com/users/Kit3713/projects/1">Security and privacy board</a><a href="{{docs}}/TODO-0.9.4.md">Engineering roadmap</a><a href="{{repo}}/projects">All projects</a></div>
   </section>
   <section class="measure-full measure-rule">

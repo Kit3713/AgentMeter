@@ -713,6 +713,18 @@ html:not(.enhanced) .schedules{display:none}
 .sample-coverage dl div:nth-child(2) dd{color:var(--amber)}
 .sample-coverage figcaption{text-align:left;line-height:1.6}
 .security .measure-band{margin-top:18px}
+.private-example{min-width:0;line-height:1.55;color:#bfccdb}
+.private-example .private-state{display:flex;gap:10px;align-items:center;font-weight:600;font-size:19px;color:var(--mint);margin:24px 0 8px}
+.private-example details{margin:20px 0 14px;border:1px solid #3c536a;border-radius:12px;background:#0b141d;padding:0 16px}
+.private-example summary{padding:14px 0;line-height:1.45;color:var(--text);font-weight:500}
+.private-example dl{margin:0}
+.private-example dl div{padding:12px 0;border-top:1px solid #293949}
+.private-example dt{color:var(--text);font-weight:500}
+.private-example dd{margin:2px 0 0;display:flex;flex-wrap:wrap;gap:2px 12px;justify-content:space-between;font-size:14px;color:var(--blue)}
+.private-example dl div:first-child dd{color:var(--amber)}
+.private-example dd span{color:var(--muted);font-variant-numeric:tabular-nums}
+.private-example details p{font-size:15px;padding:14px 0 16px;border-top:1px solid #293949}
+.private-example figcaption{line-height:1.6;text-align:left}
 .security-replay{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 11px}
 .security-replay .lab-head,.security-replay ol,#replay-result{grid-column:1/-1}
 .security-replay .lab-head{margin-bottom:13px}
