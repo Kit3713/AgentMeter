@@ -3,6 +3,20 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  windows-test-channel:
+    if: github.event_name == 'push' && github.repository == 'Kit3713/AgentMeter'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Windows event delivery using a disposable synthetic publisher
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          AGENTMETER_TEST_CHANNEL: '1'
+        run: ./Tests/guard_delivery_windows.ps1
   test:
     runs-on: macos-latest
     # This job compiles the app, standalone dashboard harness and SwiftPM

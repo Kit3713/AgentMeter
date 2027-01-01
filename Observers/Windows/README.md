@@ -64,6 +64,12 @@ The [hosted Windows schema check](../../Tests/GuardSchemaWindows.c) reads the in
 
 The following development probes stay outside the shipping targets. They neither request elevation nor run a machine-wide trace. They never open actual AI profiles, act on a monitored program, publish incidents or grant Fleet permissions.
 
+### Synthetic delivery on Windows
+
+A separate [hosted test](../../Tests/guard_delivery_windows.ps1) builds a resource-only DLL from the [test manifest](../../Tests/GuardPublisher.man) and registers a temporary publisher on a disposable Windows VM. Its dedicated Operational channel carries only invented records. The [receiver](../../Tests/GuardDeliveryWindows.c) uses the shipping selectors with only the publisher name replaced, the same future-only subscription mode, and the production render and event-reading functions. It requires six distinct masks and timestamps. Eighteen controls exercise an unrelated name, another object type and write-only rights. The publisher is removed at the end of the run.
+
+This tests native event delivery for the declared schema. The fixture never opens the Security channel or any of the named objects. It cannot establish Security log access, the actual provider's runtime field representation, effective audit policy, successful file reads or process identity. The test publisher requires the hosted runner's existing registration rights. It is excluded from the shipping app.
+
 ### Windows user-space tests for 0.9.5
 
 Run `python -I -B -S Observers/Windows/ScopedReadTest.py` on Windows. Add `--with-engine` in a checkout with Swift to test the scoped read through the shared rule. The runner takes no user paths or target PIDs. It creates and removes its own disposable files. `--controls` runs the portable decision and record-parsing checks without starting a helper.

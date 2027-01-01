@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Used only on a disposable Windows runner. All events have fabricated fields. -->
+<instrumentationManifest xmlns="http://schemas.microsoft.com/win/2004/08/events"
+    xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <instrumentation>
+    <events>
+      <provider name="AgentMeter-Test-PrivateReview" symbol="AMTESTPROVIDER"
+          guid="{F9068CEE-7812-488C-88C0-B4DA3EE4D011}"
+          resourceFileName="AMFIXTURERESOURCE" messageFileName="AMFIXTURERESOURCE">
+        <channels>
+          <channel name="AgentMeter-Test-PrivateReview/Operational" chid="test"
+              type="Operational" enabled="true" isolation="Application" value="16"/>
+        </channels>
+        <templates>
+          <template tid="AMTestData">
+            <data name="ObjectType" inType="win:UnicodeString"/>
+            <data name="ObjectName" inType="win:UnicodeString"/>
+            <data name="AccessMask" inType="win:HexInt32"/>
+          </template>
+        </templates>
+        <events>
+          <event value="4663" version="1" symbol="AMTESTREAD" template="AMTestData"
+              level="win:Informational" channel="test" message="$(string.Probe)"/>
+        </events>
+      </provider>
+    </events>
+  </instrumentation>
+  <localization>
+    <resources culture="en-US">
+      <stringTable>
+        <string id="Probe" value="Synthetic AgentMeter delivery check"/>
+      </stringTable>
+    </resources>
+  </localization>
+</instrumentationManifest>
