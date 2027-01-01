@@ -26,7 +26,7 @@ import Foundation
         let base:ObjectMap = ["session":id,"fresh":fresh,"asOf":now,"expiresAt":now+1800,
                               "pending":true,"summary":"Synthetic","note":"Coverage fixture"]
         switch request.operation {
-        case "start","status":
+        case "start","start-network","status":
           precondition(request.host.isEmpty && request.identity.isEmpty && request.bytes.isEmpty)
           return base
         case "recipient":
@@ -83,6 +83,13 @@ import Foundation
   }
 
   static func run() {
+    let extra = Fixture()
+    let check = extra.model()
+    check.start(network:true)
+    wait { !check.busy }
+    precondition(extra.operations == ["start-network"] && extra.auth == 0)
+    check.leave()
+
     let local = Fixture()
     let panel = local.model()
     panel.tick(at:local.now)

@@ -155,6 +155,8 @@ jobs:
         run: |
           cc -std=c11 -Werror -Wall -Wextra -O2 -DAM_LIVE_GUARD_TEST -ISharedCore/include SharedCore/LiveGuardLinux.c Tests/LiveGuardLinux.c -o "$RUNNER_TEMP/live-guard-linux"
           "$RUNNER_TEMP/live-guard-linux"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -DAM_LIVE_GUARD_TEST -ISharedCore/include SharedCore/GuardAccessLinux.c Tests/GuardAccessLinux.c -o "$RUNNER_TEMP/guard-access-linux"
+          "$RUNNER_TEMP/guard-access-linux"
       - name: Observe disposable Mac settings and test session-only key handling
         if: runner.os == 'macOS'
         run: |
@@ -170,6 +172,14 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -DAM_LIVE_GUARD_TEST -DAM_LIVE_GUARD_TEST_REGISTRY -ISharedCore/include Tests/LiveGuardWindows.c SharedCore/DeveloperTools.c -o "$env:RUNNER_TEMP/guard-win.exe" -lversion -ladvapi32 -lshell32 -lole32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/guard-win.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the Windows access adapter with mock events only
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -DAM_ACCESS_WATCH_TEST -ISharedCore/include Tests/GuardAccessWindows.c -o "$env:RUNNER_TEMP/guard-access-win.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/guard-access-win.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Replay first-run AI behavior and observer coverage fixtures
         run: python3 -B Tests/observer_scenarios.py

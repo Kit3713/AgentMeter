@@ -241,9 +241,9 @@ struct PrivateAlertRequest {
     generation == ticket && !Task.isCancelled && current() && (operation == .status || ready)
   }
 
-  func start() {
+  func start(network:Bool = false) {
     guard peer == nil,status == nil else { return }
-    refresh(.start,request:PrivateAlertRequest(operation:"start"))
+    refresh(.start,request:PrivateAlertRequest(operation:network ? "start-network" : "start"))
   }
   func fetch() {
     guard !busy,ready,let peer,canFetch,let recipient else { return }
@@ -397,6 +397,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
 @MainActor private struct PrivateAlertSheet:View {
   @ObservedObject var model:PrivateAlertModel
   @State private var copied = false
+  @State private var checkNetwork = false
   @AppStorage(ViewerAccessibility.text) private var textScale = 100
   private var scope:String {
     model.peer == nil ? "Local · This computer":"Fleet · " + model.label
@@ -409,10 +410,15 @@ private struct PrivateAlertWindow:NSViewRepresentable {
     VStack(alignment:.leading,spacing:12) {
       Text("Watch configuration changes").font(.title3.bold())
       Text("Watch metadata for AI settings, startup items, hosts, network and trust settings and AgentMeter policy for up to 30 minutes while this page is visible.")
-      Text("No file contents or writer identities are collected. A notice cannot show who made a change, prove an app read a file or establish data transfer. Missing targets and replacements can leave gaps.")
+      Text("File notices contain no file contents or writer identities. Missing targets and replacements can leave gaps.")
         .foregroundStyle(soft)
       Text("Notices stay in memory. Stop, leave this page or hide the dashboard to clear them.").font(.callout)
-      Button("Start private watch") { model.start() }
+      Toggle("Include AI connection checks",isOn:$checkNetwork).disabled(model.busy)
+      Text("Every 30 seconds, check for AI-linked listeners and child connections beyond loopback. Samples can miss brief activity. No addresses, ports or traffic contents are retained.")
+        .font(.callout).foregroundStyle(soft)
+      Text("Sensitive file access notices require a supported Linux or Windows reporter. This Mac can review them in Fleet Connect.")
+        .font(.callout).foregroundStyle(soft)
+      Button("Start private watch") { model.start(network:checkNetwork); checkNetwork = false }
         .buttonStyle(.borderedProminent)
         .disabled(model.busy).accessibilityIdentifier("security.privateStart")
     }
@@ -446,7 +452,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         }.accessibilityIdentifier("security.copyPublicKey")
         Text("Verify the pin on the reporter").font(.callout.bold())
         Text(verbatim:key.pin).font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
-        Text("Have the reporter administrator approve this public key for private alerts. Start its single collector with the option below, replacing PIN with this fingerprint.")
+        Text("Have the reporter administrator approve this public key for private alerts. Start its single collector with the option below, replacing PIN with this fingerprint. Extra checks require explicit approval and launch options on the reporter.")
         Text(verbatim:"--private-alerts PIN").font(.callout.monospaced())
       }.modifier(Panel())
       Button("Check private alerts") { model.fetch() }

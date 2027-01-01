@@ -50,12 +50,14 @@ struct GuardPublicKey: Equatable {
 struct GuardReviewPermit: Codable, Equatable {
   let actor:String, target:String, parent:String, revision:String, recipient:String
   let issued:Int, expires:Int
+  var additional:Int? = nil
+  var scope:GuardOptions { GuardOptions(rawValue:additional ?? 0) }
 
   static let unavailable = EngineFailure("Private review needs a running watch, a matching recipient and a current, separate administrator approval on this reporter.",2)
   static let requirement = "Use a connected AgentMeter 0.9.5 or newer reporter and an administrator enrollment with separate private review approval."
 
   func valid(for policy:FleetPolicy) -> Bool {
-    guard [actor,target,parent,revision].allSatisfy(FleetID.valid), actor != target, target == policy.machineID,
+    guard scope.valid,[actor,target,parent,revision].allSatisfy(FleetID.valid), actor != target, target == policy.machineID,
           (1...4_102_444_800).contains(issued), expires > issued, expires-issued <= 86_400,
           policy.enabled != false, let grant = policy.grants[actor],
           grant.role == .administrator, grant.revision == parent, grant.expires >= expires,
@@ -84,8 +86,12 @@ struct GuardReviewPermit: Codable, Equatable {
       policy.privateReview = nil
       return ["controller":actor,"effect":"Withdraw private review. The collector will discard the in-memory watch. Existing Fleet permissions stay unchanged."]
     }
-    try options.check(1,["--recipient","--hours","--pin"],change:true)
+    try options.check(1,Set(["--recipient","--hours","--pin"] + GuardOptions.flagNames),change:true)
     let flags = options.values
+    let scope = GuardOptions(Array(flags.keys))
+    guard scope.supportedLocally else {
+      throw EngineFailure("Sensitive file access notices require a supported Linux or Windows reporter.",2)
+    }
     guard let raw = flags["--recipient"], let hours = Int(flags["--hours"] ?? "1"),
           (1...24).contains(hours), let grant = policy.grants[actor],
           grant.role == .administrator, grant.allow.isSuperset(of:[.insights,.aiPrivacy]),
@@ -99,10 +105,12 @@ struct GuardReviewPermit: Codable, Equatable {
     // Validate the actual provider with non-sensitive data before saving.
     _ = try key.seal(Data("AgentMeter recipient check v1".utf8))
     let permit = Self(actor:actor,target:policy.machineID,parent:grant.revision,revision:FleetID.make(),
-                      recipient:raw,issued:now,expires:min(grant.expires,now+hours*3600))
+                      recipient:raw,issued:now,expires:min(grant.expires,now+hours*3600),
+                      additional:scope.isEmpty ? nil : scope.rawValue)
     policy.privateReview = permit
     return ["controller":actor,"pin":key.pin,"expires":permit.expires,
-            "replacesApproval":prior != nil,
-            "effect":"Allow one viewer to request encrypted configuration notices and coverage. This replaces any earlier viewer. Start the single watcher separately with --private-alerts and the verified fingerprint. No event details can be read by CLI."]
+            "replacesApproval":prior != nil,"scope":scope.description,
+            "launchOptions":GuardOptions.flagNames.filter { flags[$0] != nil },
+            "effect":"Allow one viewer to request encrypted notices and coverage. This replaces any earlier viewer. Start the single watcher separately with --private-alerts and the verified fingerprint. No event details can be read by CLI."]
   }
 }

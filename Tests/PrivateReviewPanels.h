@@ -48,6 +48,7 @@ inline bool run() {
         bool allow=false;
         int prompts=0, lifetime=10;
         std::atomic_int started{0},stopped{0},opened{0},issued{0},read{0},wrong{0};
+        std::atomic_int options{-1};
         std::atomic_bool stale{false},wrongHost{false};
     };
     const auto state=std::make_shared<Fixture>();
@@ -82,10 +83,18 @@ inline bool run() {
                 {"expiresAt",now()+state->lifetime},{"fresh",!state->stale}};
         }
         if (remote) ++state->read;
-        else if (r.operation=="start") ++state->started;
+        else if (r.operation.startsWith("start")) {
+            state->options=int(QStringList{"start","start-access","start-network","start-both"}.indexOf(r.operation));
+            if (state->options<0) ++state->wrong;
+            ++state->started;
+        }
         else if (r.operation!="status") ++state->wrong;
         QJsonObject result{{"session",id},{"pending",true},{"asOf",now()},{"expiresAt",now()+120},{"fresh",!state->stale}};
         if (remote) result["sealed"]=QString::fromLatin1(QByteArray(384,'s').toBase64());
+        else {
+            result["total"]=11+((state->options&1) ? 4 : 0)+((state->options&2) ? 2 : 0);
+            result["active"]=8;
+        }
         return result;
     };
     QWidget surface;
@@ -106,6 +115,8 @@ inline bool run() {
             detail->contextMenuPolicy()!=Qt::NoContextMenu || ready("Review") || ready("Copy")) return fail(__LINE__);
         const int prompts=state->prompts;
         if (remote) {
+            if (dialog.findChild<QCheckBox *>("privateFileAccess") || dialog.findChild<QCheckBox *>("privateNetwork"))
+                return fail(__LINE__);
             if (!ready("Pair") || ready("Start") || ready("Fetch")) return fail(__LINE__);
             button("Pair")->click();
             if (state->prompts!=prompts+1 || state->issued || ready("Copy")) return fail(__LINE__);
@@ -118,7 +129,7 @@ inline bool run() {
             button("Start")->click();
         }
         if (!wait([&]{return ready("Review");}) || !detail->text().isEmpty() ||
-            state->prompts!=prompts+(remote?2:0)) return fail(__LINE__);
+            state->prompts!=prompts+(remote?2:0) || state->options!=0) return fail(__LINE__);
         const int prior=state->opened;
         state->allow=false;
         button("Review")->click();
@@ -148,6 +159,47 @@ inline bool run() {
             state->stale=false;
         }
     }
+    if (!wait([&]{return state->stopped==2;})) return fail(__LINE__);
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    const auto previousPrompts=state->prompts;
+    for (bool earlyClose:{false,true}) {
+        for (int options:{1,2,3,0}) {
+            Dialog local(&surface,Target(QJsonObject{}),backend);
+            local.setAttribute(Qt::WA_DontShowOnScreen);
+            local.show();
+            auto *files=local.findChild<QCheckBox *>("privateFileAccess");
+            auto *network=local.findChild<QCheckBox *>("privateNetwork");
+            auto *start=local.findChild<QPushButton *>("privateStart");
+            auto *stop=local.findChild<QPushButton *>("privateStop");
+            auto *scope=local.findChild<QLabel *>("alertScope");
+            if (!files || !network || !start || !stop || !scope || files->isChecked() || network->isChecked() ||
+                files->accessibleDescription().isEmpty() || !network->accessibleDescription().contains("30 seconds"))
+                return fail(__LINE__);
+            files->click();
+            network->click();
+            if (!(options&1)) files->click();
+            if (!(options&2)) network->click();
+            const int prior=state->stopped;
+            start->click();
+            if (files->isEnabled() || network->isEnabled()) return fail(__LINE__);
+            if (earlyClose) {
+                // The watch can start in the worker after the operator left.
+                // Its late handle must be released exactly once.
+                local.hide();
+            } else {
+                if (!wait([&]{return stop->isVisible();}) || files->isEnabled() || network->isEnabled() ||
+                    !scope->text().contains(QString("8 of %1 notice categories").arg(QList<int>{11,15,13,17}.at(options))))
+                    return fail(__LINE__);
+                stop->click();
+                if (files->isChecked() || network->isChecked() || !files->isEnabled() || !network->isEnabled())
+                    return fail(__LINE__);
+            }
+            if (!wait([&]{return state->stopped==prior+1;}) || state->options!=options ||
+                state->prompts!=previousPrompts || state->issued!=1 || state->read!=1 || state->wrong)
+                return fail(__LINE__);
+        }
+    }
+#endif
     Authorize late;
     backend.fakeAuth=[&late](Authorize complete){late=std::move(complete);};
     Dialog pending(&surface,Target(machine),backend);

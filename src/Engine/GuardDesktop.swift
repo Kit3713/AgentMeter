@@ -119,9 +119,9 @@ enum GuardDesktop {
     let sample = try monitor.sample()
     return ["session":id,"pending":sample.pending,"summary":sample.coverage + " · " + sample.platform.source,
             "note":sample.lost != 0 ? "Some coverage was interrupted. Verify to see current scope." :
-              "Local notices stay in memory. Only a human review shows which area changed.",
+              "Local notices stay in memory. Verify your identity to see private notices.",
             "fresh":true,"asOf":sample.asOf,"expiresAt":monitor.expires,
-            "active":sample.active.nonzeroBitCount,"total":GuardObservation.areas.count]
+            "active":sample.active.nonzeroBitCount,"total":sample.total]
   }
 
   static func request(_ operation:String,host:String = "",identity:String = "",session:String = "",
@@ -133,8 +133,12 @@ enum GuardDesktop {
     case "stop" where here && hasID && bytes.isEmpty && recipient.isEmpty:
       lookup(session,remove:true)?.local?.stop()
       return ["stopped":true]
-    case "start" where here && session.isEmpty && bytes.isEmpty && recipient.isEmpty:
-      let monitor = try GuardMonitor(expires:epoch()+1800)
+    case "start","start-access","start-network","start-both":
+      guard here,session.isEmpty,bytes.isEmpty,recipient.isEmpty else { throw GuardMonitor.unavailable }
+      var options:GuardOptions = []
+      if operation == "start-network" || operation == "start-both" { options.insert(.network) }
+      if operation == "start-access" || operation == "start-both" { options.insert(.access) }
+      let monitor = try GuardMonitor(expires:epoch()+1800,options:options)
       let id = try remember(local:monitor)
       do { return try status(id,monitor) }
       catch { lookup(id,remove:true)?.local?.stop(); throw error }
@@ -153,7 +157,7 @@ enum GuardDesktop {
       // A report is available even when there were no notices. Revealing
       // whether this host changed would itself leak information.
       return ["session":id,"pending":true,"fresh":true,"summary":"Encrypted private report ready",
-              "note":"Verify to see coverage and any recent changes. A ready report does not imply an alert.",
+              "note":"Verify to see coverage and any recent notices. A ready report does not imply an alert.",
               "asOf":remote.packet.observed,"expiresAt":remote.expires,"sealed":remote.packet.sealed.base64EncodedString()]
     case "open" where !here && hasID && !bytes.isEmpty:
       guard let saved = lookup(session,remove:true)?.remote else { throw GuardRemote.unavailable }

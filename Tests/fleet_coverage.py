@@ -250,6 +250,7 @@ def review_options(schema, tools, actions, limits):
     route("discover", "seconds", "Discovery")
     route("wait manage", "below timeout", "quotas")
     route("manage", "window", "quotas")
+    route("manage", "recipient pin expected sensitive-access ai-connections", "Private alert review")
     assert "agentmeter manage wait HOST ACCOUNT_ID" in guides["manage"]
     route("wait quotas", "window", "quotas")
     route("local", "disconnect folder", "Local AI source")

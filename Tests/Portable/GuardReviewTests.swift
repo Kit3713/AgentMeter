@@ -33,7 +33,7 @@ final class GuardReviewTests:XCTestCase {
   func testFrameBindsEveryIdentifierTimeAndPlatform() throws {
     for platform in [GuardObservation.Platform.windows,.mac,.linux] {
       let sample = try XCTUnwrap(GuardObservation(platform:platform,began:4_102_444_790,asOf:4_102_444_800,
-                                    active:2047,lost:2047,last:Array(repeating:4_102_444_799,count:11)))
+                                    active:2047,lost:2047,last:Array(repeating:4_102_444_799,count:11)+Array(repeating:0,count:6)))
       let revision = FleetID.make(), id = FleetID.make()
       let bytes = try GuardFrame.encode(sample,actor:actor,target:target,permit:revision,id:id)
       XCTAssertEqual(bytes.count,193)
@@ -49,6 +49,61 @@ final class GuardReviewTests:XCTestCase {
         XCTAssertThrowsError(try GuardFrame.decode(wrong,envelope:envelope,platform:platform.name))
       }
     }
+  }
+
+  func testPrivateScopeAndProofDoNotInferTheReader() throws {
+    var evidence = AIPrivacyEvidence()
+    evidence.networkAt = now
+    evidence.observedAt = now-10
+    var use = AIPrivacyEvidence.Use()
+    use.processes = 2
+    use.children = 1
+    use.tcp = Int(AM_AI_LISTEN_OTHER) | Int(AM_AI_TCP_OTHER)
+    use.tcpChecked = 2
+    use.childTCP = Int(AM_AI_TCP_OTHER)
+    evidence.activity["ollama"] = use
+    let network = GuardConnections(at:now,evidence:evidence)
+    XCTAssertEqual(network.active,3)
+    XCTAssertEqual(network.seen,3)
+    XCTAssertEqual(GuardConnections(at:now+1,evidence:evidence).seen,0)
+    var basic = GuardObservation(at:now)
+    basic.record(network:network)
+    basic.record(access:AMLiveNotice(active:15,changed:15,lost:0))
+    XCTAssertFalse(basic.pending)
+    XCTAssertEqual(basic.total,11)
+    for platform in [GuardObservation.Platform.linux,.windows,.mac] {
+      for scope in [GuardOptions.access,.network,.all] {
+        var report = GuardObservation(at:now,platform:platform,options:scope)
+        report.record(network:network)
+        report.record(access:AMLiveNotice(active:15,changed:3,lost:4))
+        let id = FleetID.make(), revision = FleetID.make()
+        if platform == .mac && scope.contains(.access) {
+          XCTAssertThrowsError(try GuardFrame.encode(report,actor:actor,target:target,permit:revision,id:id))
+          continue
+        }
+        let data = try GuardFrame.encode(report,actor:actor,target:target,permit:revision,id:id)
+        XCTAssertEqual(data.count,225)
+        let packet = GuardEnvelope(actor:actor,target:target,pin:pin,permit:revision,id:id,
+                                   observed:now,expires:now+90,sealed:Data())
+        let copy = try GuardFrame.decode(data,envelope:packet,platform:platform.name)
+        XCTAssertEqual(copy,report)
+        var malformed = data
+        malformed[149] = 255
+        XCTAssertThrowsError(try GuardFrame.decode(malformed,envelope:packet,platform:platform.name))
+        let view = copy.review(host:"fixture",expires:now+45)
+        let rows = try XCTUnwrap(view["rows"] as? [ObjectMap])
+        XCTAssertEqual(rows.count,scope.mask.nonzeroBitCount)
+        XCTAssertEqual(rows.filter { $0["value"] as? String == "Access notice" }.count,scope.contains(.access) ? 2 : 0)
+        XCTAssertEqual(rows.filter { $0["value"] as? String == "Observed in snapshot" }.count,scope.contains(.network) ? 2 : 0)
+        XCTAssertFalse(String(describing:view).contains("ollama"))
+      }
+    }
+    use.tcp = Int(AM_AI_TCP_LOCAL)
+    use.childTCP = Int(AM_AI_TCP_LOCAL)
+    evidence.activity["ollama"] = use
+    XCTAssertEqual(GuardConnections(at:now,evidence:evidence).seen,0)
+    evidence.observedAt = now-100
+    XCTAssertEqual(GuardConnections(at:now,evidence:evidence).active,0)
   }
 
   func testNoScopeConfusionOrOrdinaryTransport() throws {
@@ -80,7 +135,8 @@ final class GuardReviewTests:XCTestCase {
       XCTAssertNil(EngineRouter.help[operation])
       XCTAssertThrowsError(try FleetControlCommand.run([operation],now:now))
     }
-    for params in [["--private-alerts"],["--private-alerts","bad"],["--private-alerts",pin,"--once"],
+    for params in [["--sensitive-access"],["--ai-connections"],["--private-alerts",pin,"--ai-connections"],
+                   ["--private-alerts",pin,"--sensitive-access","--sensitive-access"],["--private-alerts"],["--private-alerts","bad"],["--private-alerts",pin,"--once"],
                    ["--private-alerts",pin,"--private-alerts",pin],["--private-alerts",pin]] {
       XCTAssertThrowsError(try FleetHub.response(["watch"]+params,now:now))
     }
@@ -179,6 +235,37 @@ final class GuardReviewTests:XCTestCase {
     }
   }
 
+  #if os(Linux)
+  func testOptionalFileAccessReachesOnlyThePrivateReview() throws {
+    if getuid() == 0 { throw XCTSkip("Production monitors do not run as root") }
+    try temporary {
+      let file = home.appendingPathComponent(".env")
+      try Data("harmless".utf8).write(to:file)
+      let start = try GuardDesktop.request("start-access")
+      let id = try XCTUnwrap(start["session"] as? String)
+      defer { _ = try? GuardDesktop.request("stop",session:id) }
+      XCTAssertEqual(start["total"] as? Int,15)
+      XCTAssertEqual(start["pending"] as? Bool,false)
+      let reader = Process()
+      reader.executableURL = URL(fileURLWithPath:"/bin/cat")
+      reader.arguments = [file.path]
+      reader.standardOutput = FileHandle.nullDevice
+      try reader.run()
+      reader.waitUntilExit()
+      XCTAssertEqual(reader.terminationStatus,0)
+      let status = try GuardDesktop.request("status",session:id)
+      XCTAssertTrue(status["pending"] as? Bool == true)
+      XCTAssertNil(status["rows"])
+      let privateReport = try GuardDesktop.request("review",session:id)
+      let rows = try XCTUnwrap(privateReport["rows"] as? [ObjectMap])
+      XCTAssertEqual(rows[13]["state"] as? String,"review")
+      XCTAssertEqual(rows[13]["value"] as? String,"Access notice")
+      XCTAssertFalse(String(describing:rows).contains(file.lastPathComponent))
+      XCTAssertFalse(String(describing:rows).contains("harmless"))
+    }
+  }
+  #endif
+
   func testHeadlessPrivateReviewWithAnIndependentRecipient() throws {
     if getuid() == 0 { throw XCTSkip("Production monitors do not run as root") }
     let (key,privateKey) = try ephemeral()
@@ -220,6 +307,8 @@ final class GuardReviewTests:XCTestCase {
         let policy = try XCTUnwrap(FleetPolicy.load())
         XCTAssertFalse(try XCTUnwrap(policy.privateReview).current(in:policy,at:now+3600))
         XCTAssertThrowsError(try GuardReporter(pin:pin))
+        XCTAssertThrowsError(try GuardReporter(pin:key.pin,options:.network))
+        XCTAssertThrowsError(try GuardReporter(pin:key.pin,options:.access))
         let watch = try GuardReporter(pin:key.pin)
         XCTAssertFalse(fm.fileExists(atPath:GuardMailbox.outbox.path))
         return (machine,file,watch)
@@ -303,6 +392,34 @@ final class GuardReviewTests:XCTestCase {
         XCTAssertFalse(String(describing:audit).contains("config.toml"))
       }
       XCTAssertThrowsError(try second.review(host:peer.id,identity:machine,key:key,bytes:next,transport:send))
+      XCTAssertThrowsError(try GuardRemote(host:peer.id,identity:machine,key:key,transport:send))
+      // No implicit expansion of the running collector. A new launch
+      // needs an exact match of all optional scopes with this second permit.
+      worker.stop()
+      let nextWorker = try EngineContext.$active.withValue(context) { () -> GuardReporter in
+        let flags = ["approve-alerts",controller,"--recipient",key.encoded,"--ai-connections"]
+        let preview = try FleetControlCommand.run(flags,now:epoch())
+        let revision = try XCTUnwrap(preview["revision"] as? String)
+        XCTAssertEqual(preview["launchOptions"] as? [String],["--ai-connections"])
+        _ = try FleetControlCommand.run(flags+["--expected",revision,"--pin",key.pin,"--apply"],now:epoch())
+        XCTAssertThrowsError(try GuardReporter(pin:key.pin))
+        XCTAssertThrowsError(try GuardReporter(pin:key.pin,options:.all))
+        return try GuardReporter(pin:key.pin,options:.network)
+      }
+      defer { nextWorker.stop() }
+      let expanded = try GuardRemote(host:peer.id,identity:machine,key:key,transport:send)
+      let expandedClear = try decrypt(expanded.packet,privateKey)
+      XCTAssertEqual(expandedClear.count,225)
+      let extra = try expanded.review(host:peer.id,identity:machine,key:key,bytes:expandedClear,transport:send)
+      let evidence = try XCTUnwrap(extra["rows"] as? [ObjectMap])
+      XCTAssertEqual(evidence.count,13)
+      XCTAssertEqual(evidence.last?["state"] as? String,"unknown")
+      try EngineContext.$active.withValue(context) {
+        let replaced = try FleetControlCommand.run(["grant",controller,"--role","administrator",
+          "--allow","insights,ai-privacy","--hours","1","--apply"],now:epoch())
+        XCTAssertEqual(replaced["withdrawsPrivateReview"] as? Bool,true)
+        XCTAssertNil(try FleetPolicy.load()?.privateReview)
+      }
       XCTAssertThrowsError(try GuardRemote(host:peer.id,identity:machine,key:key,transport:send))
       _ = try FleetControlCommand.run(["revoke",peer.id,"--apply"],now:epoch())
       XCTAssertThrowsError(try GuardRemote(host:peer.id,identity:machine,key:key,transport:never))

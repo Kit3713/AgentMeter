@@ -57,7 +57,8 @@ enum FleetControlCommand {
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
     agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details] [--expected-id MACHINE]
-    agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY [--hours 1..24] [--pin FINGERPRINT --expected REVISION --apply]
+    agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY [--hours 1..24]
+      [--sensitive-access] [--ai-connections] [--pin FINGERPRINT --expected REVISION --apply]
     agentmeter manage withdraw-alerts CONTROLLER [--expected REVISION --apply]
     Private alerts require a separate administrator grant with insights and ai-privacy.
     Configure on the reporter. Only review from Security & Privacy in Fleet Connect.
@@ -150,6 +151,9 @@ enum FleetControlCommand {
         if action == "list" && token == "--dashboard" {
           guard !dashboard else { throw EngineFailure(help) }
           dashboard = true
+        } else if action == "approve-alerts", GuardOptions.flagNames.contains(token) {
+          guard values[token] == nil else { throw EngineFailure(help) }
+          values[token] = ""
         } else if action == "preview", token == "--heartbeat" {
           guard values[token] == nil else { throw EngineFailure(help) }
           values[token] = ""
@@ -257,7 +261,7 @@ enum FleetControlCommand {
       var approvals:ObjectMap = ["rows":rows,"approvedVersions":(policy?.approvedSlots ?? [:]).keys.sorted()]
       if let policy, let permit = policy.privateReview, let key = try? GuardPublicKey(encoded:permit.recipient) {
         approvals["privateReview"] = ["controller":permit.actor,"pin":key.pin,"expires":permit.expires,
-                                   "authorized":permit.current(in:policy,at:now)] as ObjectMap
+                                   "authorized":permit.current(in:policy,at:now),"scope":permit.scope.description] as ObjectMap
       }
       result = approvals
     case "grant","deny","enroll","revoke","forget","label","approve-update","withdraw-update","approve-alerts","withdraw-alerts","disable":

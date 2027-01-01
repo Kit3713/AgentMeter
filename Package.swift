@@ -38,6 +38,8 @@ var targets: [Target] = [
             .linkedLibrary("powrprof", .when(platforms: [.windows])),
             .linkedLibrary("version", .when(platforms: [.windows])),
             .linkedLibrary("dnsapi", .when(platforms: [.windows])),
+            .linkedLibrary("wevtapi", .when(platforms: [.windows])),
+            .linkedLibrary("userenv", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),
   .systemLibrary(name: "CSQLite", path: "Tests/CSQLite",

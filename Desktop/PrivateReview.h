@@ -206,6 +206,8 @@ class Dialog final : public QDialog {
     QLabel *fingerprint=Diagnostics::label({},"alertFingerprint");
     QLabel *evidence=Diagnostics::label({},"privateEvidence");
     QPushButton *arm=Diagnostics::action("privateStart",tr("Start 30-minute watch"),true);
+    QCheckBox *fileAccess=nullptr;
+    QCheckBox *network=nullptr;
     QPushButton *pair=Diagnostics::action("privatePair",tr("Set up operator key…"),true);
     QPushButton *copy=Diagnostics::action("privateCopy",tr("Copy public key"));
     QPushButton *fetch=Diagnostics::action("privateFetch",tr("Check reporter"));
@@ -238,6 +240,14 @@ class Dialog final : public QDialog {
             (test() || (QApplication::activeWindow()==this && QGuiApplication::applicationState()==Qt::ApplicationActive));
     }
     bool current() const {return !expires || now()<expires;}
+    static bool startsWatch(const QString &op) {
+        return op=="start" || op=="start-access" || op=="start-network" || op=="start-both";
+    }
+    QString startOperation() const {
+        const bool access=fileAccess && fileAccess->isChecked();
+        if (network && network->isChecked()) return access ? "start-both" : "start-network";
+        return access ? "start-access" : "start";
+    }
     void message(const QString &text,bool warningState=false) {
         notice->setText(text);
         notice->setStyleSheet("color:"+(warningState ? warning : detailColor()).name()+";");
@@ -246,6 +256,8 @@ class Dialog final : public QDialog {
         const bool show=!evidence->text().isEmpty();
         const bool registered=!publicKey.isEmpty();
         arm->setVisible(!target.remote && session.isEmpty());
+        for (auto *option:{fileAccess,network})
+            if (option) option->setEnabled(!busy && !retired && session.isEmpty());
         pair->setVisible(target.remote && !registered);
         copy->setVisible(registered && !show);
         fingerprint->setVisible(registered && !show);
@@ -291,6 +303,7 @@ class Dialog final : public QDialog {
     void end(const QString &reason={}) {
         cancel();
         retireSession();
+        for (auto *option:{fileAccess,network}) if (option) option->setChecked(false);
         if (target.remote) backend.forget();
         recipient.clear();
         publicKey.clear();
@@ -350,7 +363,7 @@ class Dialog final : public QDialog {
         const auto done=[guard=QPointer<Dialog>(this),ticket,worker,operation,invoke=backend.invoke,needsAuth] {
             const auto response=worker->result();
             worker->deleteLater();
-            const bool created=operation=="fetch" || operation=="start";
+            const bool created=operation=="fetch" || startsWatch(operation);
             if (!guard || guard->retired || ticket!=guard->generation || !guard->isVisible() ||
                 !guard->current() || !guard->target.available()) {
                 if (created) release(invoke,response["session"].toString());
@@ -377,7 +390,7 @@ class Dialog final : public QDialog {
     }
     void acceptReply(const QString &op,const QJsonObject &result) {
         const auto refuse=[&] {
-            if ((op=="start" || op=="fetch") && result["session"]!=session)
+            if ((startsWatch(op) || op=="fetch") && result["session"]!=session)
                 release(backend.invoke,result["session"].toString());
             end(tr("Private review unavailable. Check the selected computer, alert access and session, then retry."));
         };
@@ -439,10 +452,12 @@ class Dialog final : public QDialog {
         pending=result["pending"].toBool();
         expires=qMin(until,expires ? expires : time+1800);
         nextPoll=time+2;
-        message(pending ? tr("A private notice is waiting.") : tr("No pending notices in this sample."),pending);
+        if (target.remote) message(tr("Sealed report ready. Verify to check for notices."));
+        else message(pending ? tr("A private notice is waiting.") : tr("No pending notices in this sample."),pending);
         QStringList facts{tr("Checked %1 · until %2").arg(Diagnostics::time(at),Diagnostics::time(expires))};
         const auto active=result["active"].toInteger(-1),total=result["total"].toInteger(-1);
-        if (total==11 && active>=0 && active<=total) facts<<tr("%1 of %2 categories covered").arg(active).arg(total);
+        if (total>0 && total<=17 && active>=0 && active<=total)
+            facts<<tr("%1 of %2 notice categories covered").arg(active).arg(total);
         if (!result["note"].toString().isEmpty()) facts<<result["note"].toString();
         scope->setText(facts.join(" · "));
         controls();
@@ -495,7 +510,8 @@ class Dialog final : public QDialog {
 #endif
     void request(const QString &op) {
         if (!foreground() || busy || !current()) return;
-        if ((op=="start" || op=="recipient") && !session.isEmpty()) return;
+        if ((startsWatch(op) || op=="recipient") && !session.isEmpty()) return;
+        if (startsWatch(op) && (target.remote || op!=startOperation())) return;
         if ((op=="review" || op=="open") && (session.isEmpty() || !evidence->text().isEmpty())) return;
         if (op=="fetch") {
             if (!target.remote || recipient.isEmpty()) return;
@@ -603,11 +619,33 @@ public:
         layout->setSpacing(10);
         layout->setAlignment(Qt::AlignTop);
         layout->addWidget(Diagnostics::title(target.remote ? tr("Private alerts from %1").arg(target.host) :
-                                             tr("Watch changes on this computer"),19));
+                                             tr("Watch for notices on this computer"),19));
         layout->addWidget(Diagnostics::label(target.remote ?
-            tr("Set up a public operator key. Grant alert access on the reporter and start its single collector with --private-alerts PIN. Check manually for a sealed report. Opening one requires fresh verification.") :
+            tr("Set up a public operator key. Grant alert access on the reporter and start its single collector with --private-alerts PIN. Extra checks require explicit launch options on that reporter. Opening a sealed report requires fresh verification.") :
             tr("Watch AI settings, startup items, hosts, proxy, trust and AgentMeter policy for up to 30 minutes. Closing this window stops the watch. Verify your identity to see details.")));
-        layout->addWidget(Diagnostics::label(tr("Coverage is partial. Metadata changes do not identify a writer or reveal file contents.")));
+        layout->addWidget(Diagnostics::label(tr("Coverage is partial. Notices report no file contents or identities. Activity can come from software unrelated to AI.")));
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+        if (!target.remote) {
+            const auto option=[layout](const QString &name,const QString &label,const QString &hint) {
+                auto *box=new QCheckBox(label);
+                box->setObjectName(name);
+                box->setMinimumHeight(typeSize(36));
+                box->setChecked(false);
+                box->setAccessibleDescription(hint);
+                layout->addWidget(box);
+                layout->addWidget(Diagnostics::label(hint,name+"Hint"));
+                return box;
+            };
+#ifdef Q_OS_LINUX
+            const auto hint=tr("For this watch, also listen for Linux access events on a fixed set of SSH, cloud, environment and browser files.");
+#else
+            const auto hint=tr("Only new matching Windows security audit events can be reported. This requires existing auditing and read access. AgentMeter leaves audit settings unchanged.");
+#endif
+            fileAccess=option("privateFileAccess",tr("Include file access notices"),hint);
+            network=option("privateNetwork",tr("Include AI connection checks"),
+                tr("Check already linked AI processes at the start and every 30 seconds for non-loopback listeners and connections by child processes. No addresses, ports or connection contents are reported."));
+        }
+#endif
         if (target.remote) {
 #ifdef Q_OS_LINUX
             layout->addWidget(Diagnostics::label(tr("This Linux key lasts only for this review. Keep this window open while setting up the reporter.")));
@@ -632,7 +670,7 @@ public:
             bar->row->addWidget(button,0,Qt::AlignLeading);
         }
         card->addWidget(bar);
-        connect(arm,&QPushButton::clicked,this,[this]{request("start");});
+        connect(arm,&QPushButton::clicked,this,[this]{request(startOperation());});
         connect(pair,&QPushButton::clicked,this,[this]{request("recipient");});
         connect(fetch,&QPushButton::clicked,this,[this]{request("fetch");});
         connect(review,&QPushButton::clicked,this,[this]{request(target.remote ? "open":"review");});
@@ -648,7 +686,7 @@ public:
         buttons->addButton(stop,QDialogButtonBox::ActionRole);
         connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
         column->addWidget(buttons);
-        resize(QSize(typeSize(590),typeSize(475)).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
+        resize(QSize(typeSize(590),typeSize(fileAccess ? 630 : 475)).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
         qApp->installEventFilter(this);
         connect(qApp,&QGuiApplication::applicationStateChanged,this,[this](Qt::ApplicationState state) {
             if (state!=Qt::ApplicationActive) {

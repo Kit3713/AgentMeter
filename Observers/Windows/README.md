@@ -33,9 +33,32 @@ Only on disposable GitHub-hosted Windows runners, adding `-DAM_LIVE_GUARD_TEST_R
 
 On January 1, 2027 UTC the x64 adapter and both fixture variants compiled with Zig 0.15.2's Clang targeting x86_64-windows-gnu, treating warnings as errors. On Windows build 10.0.26300 the directory-only fixture passed nine synthetic targets, ignored an unrelated neighbor and nested file, detected a replacement and missing-root recovery, discarded a pending notice after simulated revocation and finished 32 open/close cycles with unchanged process handle count. No real profile or registry keys were tested. This result verifies the file adapter separately from Fleet and the UI. Registry delivery needs the hosted Windows test result.
 
+## Optional Windows audit notices
+
+[GuardAccessWindows.c](../../SharedCore/GuardAccessWindows.c) requires separate consent from its caller. It uses an existing Windows Security audit source under the non-elevated, non-impersonated caller. It does not request access rights, change auditing, inspect credentials, read documents, enumerate files or scan log history. If the account cannot already subscribe, the source is unavailable. A successful subscription remains **partial** because it cannot establish which objects the OS audits.
+
+Each [future-only subscription](https://learn.microsoft.com/en-us/windows/win32/api/winevt/ne-winevt-evt_subscribe_flags) matches one exact full path in the current user's verified profile. There are no caller-selected paths. The six fixed targets represent the two default OpenSSH identity names, the AWS credentials location, the home-level environment file and the Chrome and Edge default profile Network cookie stores. Other profiles, locations, path aliases, casing differences and unconfigured audit scopes can be missed.
+
+The service-side filter asks for version 1 of [Windows event 4663](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4663), the Windows Security Auditing provider, a File object, the fixed name and access mask bit 1. This is evidence that Windows reported use of the ReadData or ListDirectory right. It cannot establish that a file existed at a later time, that a read returned bytes, that any secret was exposed, that data left the machine, or that an AI tool acted.
+
+Windows holds the filter while subscribed. The adapter clears its temporary profile and filter buffers, [renders only four numbers](https://learn.microsoft.com/en-us/windows/win32/wes/rendering-events) and immediately closes each event. It retains opaque subscription and signal handles, a render context and time bounds. Its only output is category masks. A changed bit can represent several matching notices. Active means subscribed. Lost stays set for all four categories to express unverified audit coverage.
+
+Malformed evidence, unsupported profiles, rejected queries or partial setup never trigger a broader retry. A denied caller, invalid timestamps, interruption, reported delivery loss, a poll gap over 60 seconds or more than eight records for any one target in a poll discard that batch and disarm the watch. A new watch requires a fresh start. Stopping closes all subscriptions. Silence cannot rule out access.
+
+### Reproduce the audit model without Security log access
+
+The mock build excludes all Windows profile and log functions. It checks the generated selectors, category mapping, previous and future timestamps, unknown rights, access denial, failed setup, missing records, overload, revocation and cleanup. It accepts no input.
+
+~~~sh
+clang -std=c11 -Wall -Wextra -Werror -DAM_ACCESS_WATCH_TEST -ISharedCore/include Tests/GuardAccessWindows.c -o guard-access
+./guard-access
+~~~
+
+On January 1, 2027 UTC the mock test passed on macOS and cross-compiled for x64 Windows. The production adapter linked against `wevtapi`, `advapi32` and `userenv` using Zig 0.15.2's Clang. No actual Security log or user profile was queried in those tests. Acceptance of the XPath filters, provider field types and native delivery on a consented, already-audited disposable Windows system remain unverified.
+
 ## File access research
 
-**Regular app file access remains unobserved.** These development probes stay outside the shipping targets. They neither request elevation nor run a machine-wide trace. They never open actual AI profiles, act on a monitored program, publish incidents or grant Fleet permissions.
+The following development probes stay outside the shipping targets. They neither request elevation nor run a machine-wide trace. They never open actual AI profiles, act on a monitored program, publish incidents or grant Fleet permissions.
 
 ### Windows user-space tests for 0.9.5
 

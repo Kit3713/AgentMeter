@@ -514,8 +514,12 @@ enum FleetHub {
   Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
   Hub links import direct hosts only. Never publish the private phone path.
   agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST]
-  agentmeter fleet watch [--history] [--once | --private-alerts FINGERPRINT]
+  agentmeter fleet watch [--history] [--once]
+  agentmeter fleet watch [--history] --private-alerts FINGERPRINT [--sensitive-access] [--ai-connections]
   --private-alerts requires a separate manage approve-alerts authorization on this machine.
+  Optional scopes must exactly match the approval. --sensitive-access checks selected
+  file access notices on Linux or pre-audited Windows systems. --ai-connections uses
+  30-second TCP snapshots of eligible AI processes and needs --history on a headless host.
   Verify the public fingerprint. Review encrypted notices in the Fleet Connect desktop only.
   The private watch ends on revocation or expiry. Restart with a new approval to rearm.
   Add a trusted SSH alias or hostname. Automatic polling defaults to 60 seconds and backs off on failure.
@@ -530,6 +534,10 @@ enum FleetHub {
       guard !options.contains("--once"),index+1 < options.count,GuardPublicKey.validPin(options[index+1])
         else { throw EngineFailure(guide) }
       options.removeSubrange(index...index+1)
+      let scope = GuardOptions(options)
+      guard Set(options).count == options.count,scope.supportedLocally,
+            !scope.contains(.network) || options.contains("--history") else { throw EngineFailure(guide) }
+      options.removeAll(where:GuardOptions.flagNames.contains)
     }
     guard Set(options).count == options.count,
           options.allSatisfy({ $0 == "--history" || $0 == "--once" }) else { throw EngineFailure(guide) }

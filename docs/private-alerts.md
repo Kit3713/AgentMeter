@@ -2,7 +2,7 @@
 
 **0.9.5 development preview** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
 
-Use **Security & Privacy → Private alerts** on the desktop to investigate recent changes. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. No browser login, public port or second collector is needed.
+Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. No browser login, public port or second collector is needed.
 
 ## Before you start
 
@@ -49,6 +49,26 @@ agentmeter manage withdraw-alerts CONTROLLER
 agentmeter manage withdraw-alerts CONTROLLER --expected REVISION --apply
 ```
 
+## Optional checks
+
+Both options start off. On a desktop, select the options before starting the local watch. On a server, include the same options on the approval preview, the approval with `--apply` and the launch of `fleet watch`. The preview lists the chosen options. A controller cannot expand them. The approval and launch must agree exactly. If private review fails to start alongside `--history`, the ordinary history collector continues with a generic warning. A new approval requires a new launch.
+
+| Option | Evidence available | Limits |
+| --- | --- | --- |
+| `--sensitive-access` on Linux | Access notifications from inotify for selected existing, user-owned SSH, cloud, home environment and browser files. Only fixed inode marks are requested. | Any application can cause a notification. Nothing identifies the reader or bytes read. No recursive discovery. Absent alternatives, renames, memory-mapped work and unsupported filesystems can leave gaps. |
+| `--sensitive-access` on Windows | Requests only future, matching Windows 4663 version 1 File audit records for six fixed locations. It checks whether the OS reported use of the ReadData or ListDirectory right. | Requires existing auditing and permission to subscribe. AgentMeter changes neither. Even a successful subscription remains partial. Mock evidence is verified. Live Windows audit delivery is still unverified. |
+| `--ai-connections` on all three platforms | Every 30 seconds, starting with the first check, use a recent local AI process sample and recheck process identity with the OS. Flag a non-loopback or wildcard listener, or an established non-loopback connection by an AI-linked child. | Requires `--history` on the headless collector. At most 128 eligible process lifetimes from a sample up to 90 seconds old. Short activity can be missed. A TCP connection has no direction, contents, public reachability or data-transfer proof here. |
+
+An example for a Linux reporter follows. Use the exact verified fingerprint and revision from the preview.
+
+```sh
+agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --sensitive-access --ai-connections
+agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --sensitive-access --ai-connections --pin FINGERPRINT --expected REVISION --apply
+agentmeter fleet watch --history --private-alerts FINGERPRINT --sensitive-access --ai-connections
+```
+
+A Mac can review either type of approved remote evidence. A Mac reporter cannot collect these file-access notices. The current implementation does not use Endpoint Security. A file notice and TCP observation shown together cannot establish a connection between the two events.
+
 ## Desktop verification
 
 | Viewer | Human check | How to prepare |
@@ -69,11 +89,11 @@ The policy permits a fresh administrator challenge only in an active session. A 
 
 The shared Swift engine polls a bounded set of native notification sources roughly once per second. It keeps the most recent **observation time** per area for at most 15 minutes and flags known gaps for the watch. Repeated events can merge. The displayed number of areas counts distinct categories that have at least one retained notice. It cannot measure how many writes occurred. A missing target, dropped notification, network filesystem, unobserved redirection or short-lived change can yield incomplete coverage.
 
-The fixed set covers Codex, Claude Code and Claude user configuration, Gemini CLI, Grok, Ollama, the Fleet policy, the system hosts file, user startup items, network settings and local trust settings. One armed location can cover only part of an area. Exact sources, test controls and caveats are in the [Linux](../Observers/Linux/README.md), [Windows](../Observers/Windows/README.md) and [macOS](../Observers/macOS/README.md) adapter notes. The detector applies to any writer at the watched location. It does not label a vendor as malicious.
+The eleven base areas cover Codex, Claude Code and Claude user configuration, Gemini CLI, Grok, Ollama, the Fleet policy, the system hosts file, user startup items, network settings and local trust settings. The additional file-access and TCP checks add four and two categories respectively, for up to 17. Areas counted as covered have at least one current source. One armed location can cover only part of an area. Exact sources, test controls and caveats are in the [Linux](../Observers/Linux/README.md), [Windows](../Observers/Windows/README.md) and [macOS](../Observers/macOS/README.md) adapter notes. File-change notices can reflect any writer at a watched location. It does not label a vendor as malicious.
 
 ## Data and access boundaries
 
-- An approved viewer supplies a public RSA-3072 modulus with exponent 65537. The CLI launch pins SHA-256 of the 384 public bytes. The reporter seals a fixed-size, versioned frame with the platform provider using OAEP, SHA-256 and MGF1-SHA-256. It accepts no viewer-supplied paths, private keys, watch commands or rules.
+- An approved viewer supplies a public RSA-3072 modulus with exponent 65537. The CLI launch pins SHA-256 of the 384 public bytes. The reporter seals a versioned frame (193 bytes for basic coverage or 225 bytes with optional checks) into a fixed 384-byte ciphertext with the platform provider using OAEP, SHA-256 and MGF1-SHA-256. It accepts no viewer-supplied paths, private keys, watch commands or rules.
 - Sealed reports bind the controller, installation, approval revision, request, OS, time and coverage. They contain fixed category times and masks. No account, command, rule body, address, process name, filename or file content is part of the frame. The desktop holds the decryption key. No ordinary CLI, MCP, report, phone, support copy or archive method returns these details.
 - The reporter holds recent notices in memory. A private request briefly stages a local request and an encrypted reply for the existing restricted SSH process. Message authentication uses the reporter's local Fleet key. The normal path removes the temporary files at the end of the exchange. A crash may leave a request or ciphertext until cleanup. Approval metadata, public key, local Fleet key and audit outcomes persist separately. Audit records identify requests and results, never alert categories.
 - A viewer can open a packet once within 90 seconds, subject to an earlier permission or freshness cutoff. The reporter remembers up to eight pending packet digests and ciphertexts. On opening, the desktop rechecks identity and authorization and asks the same running collector to confirm that exact ciphertext. A restart, withdrawal or new parent grant invalidates pending packets. A withdrawn approval cannot erase information someone already saw or prevent an independent holder of a previously delivered ciphertext and private key from decrypting their copy.

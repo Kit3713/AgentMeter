@@ -44,6 +44,23 @@ int32_t am_live_guard_poll(AMLiveGuard *guard, AMLiveNotice *notice);
 /* Accepts NULL. Close all resources. No concurrent calls for one handle. */
 void am_live_guard_stop(AMLiveGuard *guard);
 
+/* Additional user-consented, limited file-access notices. Never inspect
+ * file contents. Reads and audit rights are not proof of data transfer or
+ * a particular actor. These four bits are in a separate namespace.
+ * A category may have several fixed targets. Mark it lost if incomplete.
+ * Return no source, rather than broadening scope or requesting privileges. */
+enum {
+    AM_ACCESS_SSH          = 1 << 0,
+    AM_ACCESS_CLOUD        = 1 << 1,
+    AM_ACCESS_ENVIRONMENT  = 1 << 2,
+    AM_ACCESS_BROWSER      = 1 << 3,
+    AM_ACCESS_ALL          = 15
+};
+typedef struct AMAccessWatch AMAccessWatch;
+AMAccessWatch *am_access_watch_start(const char *home);
+int32_t am_access_watch_poll(AMAccessWatch *watch, AMLiveNotice *notice);
+void am_access_watch_stop(AMAccessWatch *watch);
+
 /* Private desktop integration. Not an EngineRouter/CLI tool. The caller
  * owns the interactive OS identity check and keeps handles process-local. */
 int32_t am_guard_desktop_v1(const uint8_t *input, size_t inputSize, uint8_t *output, size_t capacity);

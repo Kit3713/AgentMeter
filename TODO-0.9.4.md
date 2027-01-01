@@ -6,7 +6,7 @@
 
 **Goal.** Help people investigate unexpected behavior by AI software they chose to install. Apply the same rules regardless of brand, origin or presumed intent. Observation only. No blocking or default telemetry. An incomplete observation never establishes that a computer is safe.
 
-**Private alerts in development.** [Fleet Connect is the review path](docs/private-alerts.md) for CLI-only computers. The reporter has setup and withdrawal commands, with no command to display evidence. In-memory change watches now have native adapters on all three systems. Remaining work includes interactive user verification on each desktop, independent actor evidence, tamper-resistant collection, and live Fleet acceptance with a separately approved test recipient.
+**Private alerts in development.** [Fleet Connect is the review path](docs/private-alerts.md) for CLI-only computers. The reporter has setup and withdrawal commands, with no command to display evidence. In-memory change watches now have native adapters on all three systems. The opt-in Linux access adapter saw independent synthetic readers. The Windows audit adapter requires live validation against an already authorized test channel. AI connection checks remain snapshots. Remaining work includes interactive user verification on each desktop, independent actor evidence, tamper-resistant collection, and live Fleet acceptance with a separately approved test recipient.
 
 ## Start here when an approval arrives
 

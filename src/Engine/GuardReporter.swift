@@ -12,9 +12,10 @@ final class GuardReporter {
   private var packets = [String:GuardEnvelope]()
   private var served:String?
 
-  init(pin:String) throws {
+  init(pin:String,options:GuardOptions = []) throws {
     let setup = try IndexLease.withLock(FleetPolicy.file) { () -> (GuardReviewPermit,GuardPublicKey,[UInt8]) in
-      guard let policy = try FleetPolicy.load(), let permit = policy.privateReview else {
+      guard let policy = try FleetPolicy.load(), let permit = policy.privateReview,
+            options.supportedLocally, permit.scope == options else {
         throw GuardReviewPermit.unavailable
       }
       let viewer = try permit.authorized(in:policy,at:epoch(),pin:pin)
@@ -26,7 +27,7 @@ final class GuardReporter {
     }
     (permit,recipient,key) = setup
     context = EngineContext.active
-    monitor = try GuardMonitor(expires:permit.expires) { [weak self] sample in
+    monitor = try GuardMonitor(expires:permit.expires,options:options) { [weak self] sample in
       guard let self else { return false }
       return EngineContext.$active.withValue(self.context) { self.process(sample) }
     }
@@ -82,6 +83,7 @@ final class GuardReporter {
   // profile or a process launched without the explicit watch arguments.
   private static let ownerLock = NSLock()
   private static var owner:GuardReporter?
+  private static var attempted = false
   static func startIfRequested(_ args:[String]) throws {
     guard let index = args.firstIndex(of:"--private-alerts") else { return }
     guard args.first == "watch", index+1 < args.count, !StorageDevices.isolated,
@@ -90,6 +92,15 @@ final class GuardReporter {
     }
     ownerLock.lock()
     defer { ownerLock.unlock() }
-    if owner == nil { owner = try GuardReporter(pin:args[index+1]) }
+    guard !attempted else { return }
+    attempted = true
+    do {
+      owner = try GuardReporter(pin:args[index+1],options:GuardOptions(args))
+    } catch {
+      // An expired optional review grant on service restart must not stop
+      // normal collection or re-arm itself under a later policy.
+      guard args.contains("--history") else { throw GuardReviewPermit.unavailable }
+      FileHandle.standardError.write(Data("Private watch unavailable. History collection continues. Check approval, options and local permissions before restarting.\n".utf8))
+    }
   }
 }

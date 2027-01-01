@@ -45,6 +45,41 @@ January 1, 2027 UTC, Linux 6.12 x86-64, Btrfs, GCC 14.4.1, ordinary user. Produc
 
 Each idle time is elapsed clock time divided by 512 consecutive polls after one warmup poll. The measurements cover this adapter and fixture only. They exclude application rendering, controller scheduling, Fleet transport, actual workloads and downstream processing.
 
+## Optional sensitive-location notices
+
+The [file-access adapter](../../SharedCore/GuardAccessLinux.c) is a separate opt-in source. It observes only the following fixed names relative to the approved local home directory. It never enumerates user files, looks up alternate profiles or follows symlinks.
+
+| Category | Exact candidate names |
+| --- | --- |
+| SSH | `.ssh/id_ed25519`, `.ssh/id_rsa` |
+| Cloud | `.aws/credentials`, `.config/gcloud/application_default_credentials.json` |
+| Environment | `.env` at the home root only |
+| Browser | `.config/google-chrome/Default/Cookies`, `.config/chromium/Default/Cookies` |
+
+Linux [O_PATH](https://man7.org/linux/man-pages/man2/open.2.html) descriptors pin object identities without opening a stream for content. Only user-owned, single-link regular files with owner read permission are eligible. The kernel also [checks access when arming each mark](https://man7.org/linux/man-pages/man2/inotify_add_watch.2.html). File contents and parent directory listings are never read. The adapter requires a non-root user with matching real and effective IDs. The application receives only the three category masks, in a separate namespace from configuration notices.
+
+An [IN_ACCESS](https://man7.org/linux/man-pages/man7/inotify.7.html) notice means the kernel reported an access event for a watched inode. It cannot establish which process acted, how many bytes were read, whether an operation succeeded, whether the file contained sensitive data or whether information left the machine. Normal browser traffic, user actions, backups and indexing can cause these notices. Observation remains partial even when all four categories are active. Memory-mapped activity, remote filesystem updates, custom locations, system keyrings, other accounts and operations outside the observation window can be missed.
+
+- **Active** means at least one file in that category was armed and verified. Initial absence of every candidate leaves the category inactive. The adapter never broadens to a directory watch to compensate.
+- **Changed** is the shared field for an access notice. It does not indicate that a file was edited. Open-only and write-only operations do not count. Multiple events for one category collapse into one bit.
+- **Lost** marks denied, unsafe, ambiguous or interrupted coverage. A category can show both active and lost if one file remains available and a sibling fails. Replacement, deletion, attribute or permission changes and changed identity retire the affected mark. An initially absent candidate appearing mid-window also reports a gap. A fresh handle is required to bind new inodes. Revalidation suppresses stale notices but cannot exclude every rapid change between checks.
+
+One handle uses one nonblocking kernel queue, one pinned home, at most seven pinned files and at most two temporary descriptors during traversal. A 4 KiB buffer admits at most 256 unnamed events per poll. The adapter tests for a backlog after a full batch. Overflow, excess backlog or unexpected records discard the batch and retire the queue. There is no disk log. During an overlapping refresh, two handles can briefly coexist.
+
+### Test with fabricated objects only
+
+Run the [integration test](../../Tests/GuardAccessLinux.c) as an ordinary user. It creates its own disposable home. A separate child process reads only the one-byte placeholders created for this test. No external path, account, real profile or elevated privilege is needed.
+
+```sh
+work=$(mktemp -d)
+cc -std=c11 -Wall -Wextra -Wconversion -Wshadow -Werror -pedantic -O2 \
+  -DAM_LIVE_GUARD_TEST -I SharedCore/include \
+  SharedCore/GuardAccessLinux.c Tests/GuardAccessLinux.c -o "$work/guard-access-linux"
+"$work/guard-access-linux"
+```
+
+January 1, 2027 UTC, Linux 6.12 x86-64, Btrfs, GCC 14.4.1, ordinary account. Three optimized runs and one undefined-behavior trap run passed the seven synthetic targets. Controls included unrelated names, opening without reading, writing, absent and newly created targets, denied permission, symlink and hard-link refusal, FIFO refusal, file and home replacement, alternate-file coverage, the application queue cap and shutdown. The three optimized means over 512 idle polls each were 114.2, 114.8 and 114.0 µs of process CPU per call. This is a local microbenchmark. It excludes client work, periodic handle renewal and Fleet transport. No delivery rate or real agent detection rate follows from the fixture.
+
 ## Standalone kernel capability probes
 
 The two tests in this directory and the offline reducer below are development checks outside the release targets. They never install a watcher, change permissions, inspect credentials or publish incidents through the dashboard, CLI or Fleet.

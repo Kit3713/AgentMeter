@@ -37,10 +37,16 @@ def check(binary: Path) -> None:
         if invoke("index", "status").get("testProfile") is not True:
             raise RuntimeError("This build does not acknowledge an isolated test profile")
         guide = invoke("fleet", "--help")
-        assert "watch [--history] [--once]" in guide.get("fleet", guide.get("help", ""))
+        help_text = guide.get("fleet", guide.get("help", ""))
+        assert "watch [--history] [--once]" in help_text
+        assert "--private-alerts FINGERPRINT" in help_text
+        assert "--sensitive-access" in help_text and "--ai-connections" in help_text
         # Watchers may normally poll SSH. A disposable profile must decline
         # even a one-cycle request before opening a sampler, socket or lease.
         invoke("fleet", "watch", "--history", "--once", fail=True)
+        invoke("fleet", "watch", "--private-alerts", "a"*64, fail=True)
+        invoke("manage", "private-review", fail=True)
+        invoke("manage", "open", fail=True)
         data = home / "data"
         assert not (data / "FleetWatcher.lock").exists()
         assert invoke("manage", "identity")["machineID"] is None
@@ -126,7 +132,38 @@ def check(binary: Path) -> None:
             device = invoke("manage", "list", "--host", "alias")["rows"][0]
             assert device.get("detailAccess") == ("needs-sync" if mode == "manual-details" else None)
         assert invoke("manage", "revoke", "alias", "--apply")["applied"]
-        print("PASS", binary.name, "isolated Fleet policy, detail consent, recovery, revocation and deduplication")
+        # Only a disposable public key is used. This never starts a watcher
+        # or contacts a machine. Check setup, expiry and separate withdrawal.
+        import base64
+        import hashlib
+        from GuardSeal import PUBLIC
+        pin = hashlib.sha256(PUBLIC).hexdigest()
+        public = "am1_" + base64.urlsafe_b64encode(PUBLIC).decode("ascii")
+        viewer = "3" * 32
+        administrator = ("manage", "grant", viewer, "--role", "administrator",
+                         "--allow", "insights,ai-privacy", "--hours", "1", "--apply")
+        permit = ("manage", "approve-alerts", viewer, "--recipient", public, "--ai-connections")
+        invoke(*permit, fail=True)
+        grant = invoke(*administrator)
+        assert "privateReview" not in invoke("manage", "grants")
+        draft = invoke(*permit)
+        assert draft["pin"] == pin and draft["expires"] <= grant["expires"] and not draft["applied"]
+        assert public not in json.dumps(draft)
+        invoke(*permit, "--apply", fail=True)
+        invoke(*permit, "--pin", "0"*64, "--expected", draft["revision"], "--apply", fail=True)
+        assert invoke(*permit, "--pin", pin, "--expected", draft["revision"], "--apply")["applied"]
+        approved = invoke("manage", "grants")
+        assert approved["privateReview"]["authorized"] is True and public not in json.dumps(approved)
+        assert "alertEnvelope" not in json.dumps(invoke("manage", "panel"))
+        undo = ("manage", "withdraw-alerts", viewer)
+        invoke(*undo, "--expected", draft["revision"], "--apply", fail=True)
+        rev = invoke(*undo)["revision"]
+        assert invoke(*undo, "--expected", rev, "--apply")["applied"]
+        restored = invoke("manage", "grants")
+        assert "privateReview" not in restored and restored["rows"] == approved["rows"]
+        assert public not in json.dumps(invoke("manage", "audit"))
+        assert not (data / "FleetWatcher.lock").exists()
+        print("PASS", binary.name, "isolated Fleet policy, private approval, recovery, revocation and deduplication")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 ## Review private notices
 
-Use [Private alerts](private-alerts.md) to watch supported configuration changes. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector.
+Use [Private alerts](private-alerts.md) to watch supported configuration changes. Select a CLI-only computer in Fleet Connect to open its encrypted report after human verification. A regular privacy review has no access to those notices. The private watch requires separate approval on the reporter and runs inside its single collector. Optional file-access notices and sampled AI connections require extra consent. Each has independent coverage. No rule infers an upload by joining them.
 
 ## Try a comparison
 
@@ -59,7 +59,7 @@ Local preflight on January 1, 2027 UTC, using disposable profiles. These are dev
 
 | Check | Evidence | Limit |
 | --- | --- | --- |
-| Shared engine | 1,065 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
+| Shared engine | 1,066 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
 | Desktops | 36 native dashboard checks and 13 Qt checks passed on a Mac. The Qt desktop and panels also passed at 125% and 150% offscreen scaling. | Physical Windows DPI, native Linux desktop interaction and assistive technology still need verification. |
 | [Linux](../Observers/Linux/README.md) | Linux 6.12, x86-64, btrfs. Four unprivileged controlled one-byte self-reads passed. A separate inotify check observed creation and atomic replacement of a disposable configuration. | Unprivileged fanotify masks other process IDs. inotify cannot identify the writer. |
 | [Windows](../Observers/Windows/README.md) | Windows 10.0.26300, x64. Three controlled 37-byte reads were corroborated. None of nine idle, seek-only or EOF controls produced a positive read. Nine file-change trials passed. | The child cooperated. These tests do not attribute arbitrary file reads or identify the writer of a settings change. |

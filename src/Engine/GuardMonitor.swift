@@ -9,7 +9,9 @@ struct GuardObservation: Equatable {
   static let areas = ["Codex settings", "Claude Code settings", "Claude user configuration",
                       "Gemini settings", "Grok settings", "Ollama configuration",
                       "AgentMeter Fleet policy", "System hosts file", "User startup settings",
-                      "Network configuration", "Trust settings"]
+                      "Network configuration", "Trust settings",
+                      "SSH key files", "Cloud credential files", "Home environment file", "Browser cookie files",
+                      "AI listener beyond loopback", "AI child connection beyond loopback"]
   static let retention = 15 * 60
   static let all = Int(AM_GUARD_ALL)
   enum Platform: UInt8 {
@@ -53,23 +55,34 @@ struct GuardObservation: Equatable {
     }
   }
   let platform:Platform
+  let options:GuardOptions
   let began:Int
+  private(set) var connectionCheck = 0
   private(set) var asOf:Int
   private(set) var active = 0
   private(set) var lost = 0
   private(set) var last = Array(repeating:0,count:areas.count)
 
-  init(at time:Int, platform:Platform = .local) {
+  init(at time:Int, platform:Platform = .local, options:GuardOptions = []) {
+    self.options = options
     self.platform = platform
     began = time
     asOf = time
   }
 
-  init?(platform:Platform,began:Int,asOf:Int,active:Int,lost:Int,last:[Int]) {
-    guard (1...4_102_444_800).contains(asOf), (1...asOf).contains(began),
-          (0...Self.all).contains(active), (0...Self.all).contains(lost),
-          last.count == Self.areas.count,
-          last.allSatisfy({ $0 == 0 || (max(began,asOf-Self.retention+1)...asOf).contains($0) }) else { return nil }
+  init?(platform:Platform,began:Int,asOf:Int,active:Int,lost:Int,last:[Int],
+        options:GuardOptions = [],connectionCheck:Int = 0) {
+    guard options.valid, !(platform == .mac && options.contains(.access)),
+          (1...4_102_444_800).contains(asOf), (1...asOf).contains(began),
+          active & ~options.mask == 0, lost & ~options.mask == 0,
+          options.contains(.network) ? (began...asOf).contains(connectionCheck) : connectionCheck == 0,
+          last.count == Self.areas.count, last.indices.allSatisfy({ i in
+            last[i] == 0 || (options.mask & (1 << i) != 0 &&
+              (max(began,asOf-Self.retention+1)...asOf).contains(last[i]) &&
+              (i < GuardOptions.networkOffset || last[i] <= connectionCheck))
+          }) else { return nil }
+    self.options = options
+    self.connectionCheck = connectionCheck
     self.platform = platform
     self.began = began
     self.asOf = asOf
@@ -80,38 +93,75 @@ struct GuardObservation: Equatable {
 
   mutating func record(_ batch:AMLiveNotice,at time:Int) {
     let armed = Int(batch.active) & Self.all
-    lost |= (active & ~armed) | (Int(batch.lost) & Self.all)
+    lost |= (active & Self.all & ~armed) | (Int(batch.lost) & Self.all)
     if time - asOf > 5 { lost |= active | armed }
-    active = armed
+    active = (active & ~Self.all) | armed
     asOf = time
     for index in last.indices {
-      if Int(batch.changed) & (1 << index) != 0 { last[index] = time }
+      if Int(batch.changed) & Self.all & (1 << index) != 0 { last[index] = time }
       if last[index] <= time - Self.retention { last[index] = 0 }
     }
   }
 
+  mutating func record(access:AMLiveNotice) {
+    guard options.contains(.access) else { return }
+    supplementary(offset:GuardOptions.accessOffset,mask:GuardOptions.accessMask,
+                  armed:Int(access.active),noticed:Int(access.changed),partial:Int(access.lost))
+  }
+
+  mutating func record(network:GuardConnections) {
+    guard options.contains(.network),network.at == asOf else { return }
+    connectionCheck = network.at
+    supplementary(offset:GuardOptions.networkOffset,mask:GuardOptions.networkMask,
+                  armed:network.active,noticed:network.seen,partial:network.partial)
+  }
+
+  private mutating func supplementary(offset:Int,mask:Int,armed:Int,noticed:Int,partial:Int) {
+    let next = (armed << offset) & mask
+    lost |= ((active & ~next) | (partial << offset)) & mask
+    active = (active & ~mask) | next
+    for i in last.indices where ((noticed << offset) & mask & (1 << i)) != 0 { last[i] = asOf }
+  }
+
   var pending:Bool { last.contains(where:{ $0 > 0 }) }
-  var coverage:String { "\(active.nonzeroBitCount) of \(Self.areas.count) areas armed" }
+  var total:Int { options.mask.nonzeroBitCount }
+  var coverage:String { "\(active.nonzeroBitCount) of \(total) areas covered at least in part" }
 
   func review(host:String,expires:Int) -> ObjectMap {
-    let rows:[ObjectMap] = Self.areas.indices.map { index in
+    let rows:[ObjectMap] = Self.areas.indices.filter { options.mask & (1 << $0) != 0 }.map { index in
       let bit = 1 << index
       let armed = active & bit != 0
       let gap = lost & bit != 0
       let noticed = last[index] > 0
+      let network = index >= GuardOptions.networkOffset
+      let access = !network && index >= GuardOptions.accessOffset
+      var value = "Change notice"
       var note = platform.scope(index) + "."
-      if !armed { note += " Unavailable now. Check local support, permissions and whether the item exists." }
+      if network {
+        value = "Observed in snapshot"
+        note = index == 15 ? "A linked process listened on a non-loopback or wildcard interface. Reachability is unknown." :
+          "An AI-linked child had a non-loopback TCP connection. Its direction and contents are unknown."
+        if !noticed { note = index == 15 ? "Check for a linked listener beyond loopback." : "Check for a linked child connection beyond loopback." }
+        note += " Sampled every 30 seconds. Last check \(max(0,asOf-connectionCheck)) seconds before this report."
+        if !armed { note += " No eligible process could be verified on the most recent check." }
+      } else if access {
+        value = "Access notice"
+        note = platform == .linux ? "Linux IN_ACCESS on selected files." :
+          "Windows 4663 ReadData or ListDirectory right used. Existing audit rules determine coverage."
+        note += " Partial coverage. Any application can cause this. No attribution or byte count."
+      }
+      if !armed && !network { note += " Unavailable now. Check support, permissions and whether the item exists." }
       if gap { note += " Coverage was interrupted or incomplete during this watch." }
       var row:ObjectMap = ["title":Self.areas[index],"note":note,
-        "value":noticed ? "Change notice" : !armed ? "Unavailable" : gap ? "Partial coverage" : "No recent notice",
+        "value":noticed ? value : !armed ? "Unavailable" : gap ? "Partial coverage" : "No recent notice",
         "state":noticed ? "review" : !armed || gap ? "unknown" : "info"]
       if noticed { row["at"] = last[index] }
       return row
     }
     let count = last.filter { $0 > 0 }.count
-    return ["title":"Private change review","host":host,"fresh":true,"asOf":asOf,"expiresAt":expires,
+    return ["title":"Private activity review","host":host,"fresh":true,"asOf":asOf,"expiresAt":expires,
             "summary":"\(count) areas with recent notices · \(coverage) · \(platform.source)",
-            "note":"Last notice per area over up to 15 minutes of this watch. Times mark observation. A notice can reflect routine work, replacement or metadata changes. It does not identify an AI, a writer, a read or a transfer. Gaps can hide changes.",
+            "note":"Latest observation per area over up to 15 minutes. File and settings notices can reflect routine activity by any program. TCP samples are separate. No causal link, content or transfer is established.",
             "rows":rows]
   }
 }
@@ -125,6 +175,9 @@ final class GuardMonitor: @unchecked Sendable {
   private let root:String, storage:String, mask:UInt32
   let expires:Int
   private let deadline:TimeInterval
+  private let context:EngineContext?
+  private let live:Bool
+  private var access:GuardAccess?
   private var handle:OpaquePointer?
   private var timer:DispatchSourceTimer?
   private var state:GuardObservation
@@ -132,20 +185,31 @@ final class GuardMonitor: @unchecked Sendable {
   private var closed = false
   private var sink:((GuardObservation) -> Bool)?
 
-  init(expires:Int, onTick:((GuardObservation) -> Bool)? = nil) throws {
+  init(expires:Int, options:GuardOptions = [], onTick:((GuardObservation) -> Bool)? = nil) throws {
     let now = epoch()
-    guard expires > now, expires <= now + 86_400 else { throw Self.unavailable }
+    guard options.supportedLocally, expires > now, expires <= now + 86_400 else { throw Self.unavailable }
     self.expires = expires
     deadline = ProcessInfo.processInfo.systemUptime + Double(expires-now)
     root = home.path
     storage = support.path
     let test = StorageDevices.isolated || home.standardizedFileURL != EngineContext.defaultHome.standardizedFileURL
+    context = EngineContext.active
+    live = !test
     mask = UInt32(test ? AM_GUARD_AI | AM_GUARD_POLICY : AM_GUARD_ALL)
     sink = onTick
-    state = GuardObservation(at:now)
+    state = GuardObservation(at:now,options:options)
     retry = now + 30
     handle = am_live_guard_start(root,storage,mask)
-    guard handle != nil, poll(at:now) else { throw Self.unavailable }
+    guard handle != nil else { throw Self.unavailable }
+    #if os(Linux)
+    // Linux binds each inode to this exact user profile. This also permits
+    // an isolated synthetic profile with no operating system roots.
+    if options.contains(.access) { access = GuardAccess(home:root) }
+    #elseif os(Windows)
+    // Never open a real Event Log subscription from a test profile.
+    if options.contains(.access), live { access = GuardAccess(home:root) }
+    #endif
+    guard poll(at:now) else { closeLocked(); throw Self.unavailable }
     let source = DispatchSource.makeTimerSource(queue:DispatchQueue(label:"app.agentmeter.guard",qos:.utility))
     timer = source
     source.schedule(deadline:.now() + 1,repeating:1,leeway:.milliseconds(100))
@@ -159,6 +223,11 @@ final class GuardMonitor: @unchecked Sendable {
     var notice = AMLiveNotice()
     guard am_live_guard_poll(handle,&notice) == 1 else { return false }
     state.record(notice,at:time)
+    if let access { state.record(access:access.poll()) }
+    if state.options.contains(.network) && (state.connectionCheck == 0 || time - state.connectionCheck >= 30) {
+      let check = EngineContext.$active.withValue(context) { GuardConnections.snapshot(at:time,live:live) }
+      state.record(network:check)
+    }
     // Some parent directories are created after enrollment. Re-arm a
     // missing scope with overlapping watches and retain all known gaps.
     if time >= retry && notice.active != mask {
@@ -198,6 +267,7 @@ final class GuardMonitor: @unchecked Sendable {
     timer?.cancel()
     timer = nil
     sink = nil
+    access = nil
     am_live_guard_stop(handle)
     handle = nil
     state = GuardObservation(at:0)
