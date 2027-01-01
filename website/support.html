@@ -129,9 +129,11 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 </section>
 
 <h2 id="ai-checks">Review what an AI app did</h2>
-<p>Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
+<p>Open <strong>Security &amp; Privacy</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
 <p>Expand <a href="/security/#coverage">Monitoring coverage</a> to see the source and age of each snapshot. A connection can close before the next check. A blank or old reading leaves a gap. The <a href="/security/#replay">offline demo</a> shows how a missing interval can change the interpretation.</p>
 <p>If the <a href="/guides/ai-privacy/">AI privacy report</a> has only shared activity, check the selected computer’s version and the owner’s grant. A private check requires both <code>insights</code> and <code>ai-privacy</code>. Earlier permissions stay unchanged. An older reporter, a different service account or an unsupported app can limit coverage.</p>
+<h3>Review a CLI server’s private alerts</h3>
+<p>Select the computer in Fleet Connect, then open <a href="/security/#private-alerts">Security &amp; Privacy → Private alerts</a>. This requires a current direct connection and a separate recipient approval. Compare the IDs and fingerprint before giving access. Keep the desktop open if you use a session key. An app restart requires new pairing for a session key. <a href="{{repo}}/wiki/Private-alerts">Read setup and withdrawal steps</a>.</p>
 <h2 id="package-managers">Install through a package manager</h2>
 <p>The <a href="/#packages">one-line commands</a> install the desktop app and CLI together. On macOS and Linux use Homebrew. On Windows x64 use Scoop or download <a href="{{file:win}}">Windows Setup</a>. The server packages remain available separately.</p>
 <p>Check <code>type -a agentmeter</code> on macOS and Linux or <code>Get-Command agentmeter -All</code> in PowerShell. If the command already resolves, check the path before adding another copy. Use the package manager that installed the app for upgrades.</p>

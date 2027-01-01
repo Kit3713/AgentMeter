@@ -1,6 +1,6 @@
 # Review AI app privacy
 
-**[0.9.5 development](security-0.9.5.md)** · [Monitoring coverage](behavior-monitoring.md) explains the source and age of each observation and which sensors are unavailable. The experimental behavior tests use synthetic records. They do not enable continuous surveillance.
+**[Security & Privacy in 0.9.5](security-0.9.5.md)** · [Monitoring coverage](behavior-monitoring.md) explains the source and age of each observation and which sensors are unavailable. The experimental behavior tests use synthetic records. They do not enable continuous surveillance.
 
 Open **Security & Privacy**. In 0.9.4 use **Diagnostics → Overview → Privacy & permissions**. Select an app, then **Show review** to jump to a setting or observation that deserves a closer look. A review marker is a suggestion to check scope. It does not mean an app disclosed your data.
 

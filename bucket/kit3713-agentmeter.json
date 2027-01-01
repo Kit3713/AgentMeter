@@ -1,12 +1,12 @@
 {
-    "version": "0.9.4",
+    "version": "0.9.5",
     "description": "Report AI agent activity, usage and resource costs from the command line.",
     "homepage": "https://github.com/Kit3713/AgentMeter",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Windows-x64-CLI.zip",
-            "hash": "79fa89c37d3a47e62f65f82b95ef64c11e9794924674015da879e0065651c3fa"
+            "url": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Windows-x64-CLI.zip",
+            "hash": "d9edfc8854c967fe7c93c794e38586a5072190885c8cc820254ca9c00eeb7731"
         }
     },
     "extract_dir": "AgentMeter-CLI",

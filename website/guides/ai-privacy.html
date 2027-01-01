@@ -2,7 +2,7 @@
   <p class="kicker">AI privacy guide</p>
   <h1>Did my AI agent send anything off this computer?</h1>
   <p>Start with the task. A provider can report a search, a local usage record can identify remote execution, and a child program can have an open connection. None of these readings identifies the exact text or files that left your computer.</p>
-  <p>In <a href="/#download">AgentMeter</a>, choose the computer that ran the task. Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Select the app, then open <strong>Observed activity</strong>.</p>
+  <p>In <a href="/#download">AgentMeter</a>, choose the computer that ran the task. Open <strong>Security &amp; Privacy</strong>. Select the app, then open <strong>Observed activity</strong>.</p>
   <p>Open <a href="/security/">Monitoring coverage</a> to check the age of the process and connection snapshots. A helper can start and finish between readings.</p>
   <h2 id="requests">Which requests were recorded?</h2>
   <p>The sample above shows 24 tool calls, five web searches and seven page fetches. Don’t add the three counts. A search may already be a tool call. Only 11 of 16 indexed responses included a search counter, so the five searches describe just that coverage.</p>
@@ -21,6 +21,6 @@ agentmeter doctor --privacy --json</code></pre>
   <h2 id="access">Where should I review access?</h2>
   <details><summary>Saved settings and connected services</summary><p>Use <strong>Show review</strong> for explicit settings such as automatic approvals, extra writable folders, hooks and text in telemetry. Check the live project and organization policy. Review account integrations, indexing, feedback attachments and retention in the original app.</p></details>
   <details><summary>macOS, Windows and Linux</summary><p>On a Mac, review Privacy &amp; Security for the app and the editor or terminal that launched it. Windows offers different controls for packaged apps and desktop software. On Linux, check package overrides or the service account, devices and mounts. A capability declaration alone does not confirm a grant.</p></details>
-  <details><summary>Another computer or headless server</summary><p>A <a href="/guides/fleet/">shared report</a> can show previously shared activity. Detailed app review requires an enrolled 0.9.2 or newer reporter and both Insights and AI privacy access. The controller cannot grant itself access. See <a href="/privacy/#ai-review">review scope and retention</a>.</p></details>
+  <details><summary>Another computer or headless server</summary><p>A <a href="/guides/fleet/">shared report</a> can show previously shared activity. Detailed app review requires an enrolled 0.9.2 or newer reporter and both Insights and AI privacy access. The controller cannot grant itself access. For recent changes on a headless server, <a href="/security/#private-alerts">Private alerts</a> requires a separate approval and verification on your desktop. See <a href="/privacy/#ai-review">review scope and retention</a>.</p></details>
   <p>See the <a href="{{docs}}/docs/ai-privacy.md">field guide</a>, <a href="{{docs}}/docs/ai-privacy-research.md">research and official references</a> or <a href="/support/#ai-checks">troubleshooting steps</a>.</p>
 </article>

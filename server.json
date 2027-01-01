@@ -3,7 +3,7 @@
   "name": "io.github.Kit3713/agentmeter",
   "title": "AgentMeter",
   "description": "Check AI plan limits, CPU, memory, disk writes and power, and manage local watchdog alerts.",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "websiteUrl": "https://kit3713.github.io/AgentMeter/",
   "repository": {
     "url": "https://github.com/Kit3713/AgentMeter",
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4.mcpb",
-      "fileSha256": "287da2c255c7e93d27ee5e68b39408ceb8996151c24083ff298629d2eb75ee68",
+      "identifier": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5.mcpb",
+      "fileSha256": "a42ef6ad82fbdc074f0dba438e82bd787145f7abb994d2bda1e5613040893591",
       "transport": {
         "type": "stdio"
       }

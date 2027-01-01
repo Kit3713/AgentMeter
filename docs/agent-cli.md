@@ -1,6 +1,6 @@
 # AgentMeter commands for coding agents
 
-In **0.9.5 development builds**, use [privacy snapshots](security-0.9.5.md) with `agentmeter privacy --machine studio --watch --samples 3 --json`. Omit the machine selector for local use. The agent plugin has no security incident tool.
+In **AgentMeter 0.9.5**, use [privacy snapshots](security-0.9.5.md) with `agentmeter privacy --machine studio --watch --samples 3 --json`. Omit the machine selector for local use. The agent plugin has no security incident tool.
 
 [AgentMeter](../README.md) · [Guides](../README.md#guides) · [How we measure](measurement-audit.md)
 

@@ -386,19 +386,23 @@ test('security distinguishes snapshots from offline rules and links to each plat
   assert.ok(home.includes('href="/security/"') && privacy.includes('href="/security/#replay"'))
   assert.ok(help.includes('href="/security/#coverage"') && index.includes('/security/'))
   assert.ok(security.includes('Simulated Linux server'))
-  assert.ok(security.includes('0.9.5 in development') && security.includes(repo+'/issues/33'))
+  assert.ok(security.includes('Security &amp; Privacy · v'+version) && security.includes(repo+'/issues/33'))
   assert.ok(security.includes(repo+'/blob/main/docs/security-coverage.md'))
   assert.ok(security.includes('src="/security-preview.png"'))
   assert.ok(security.includes('id="private-alerts"') && security.includes('Simulated report'))
   assert.ok(security.includes(repo+'/wiki/Private-alerts'))
   assert.ok(security.includes('Live audit delivery still needs verification'))
+  assert.ok(security.includes(repo+'/wiki/Private-alerts-evidence'))
+  assert.ok(privacy.includes('id="private-alerts"') && privacy.includes('within 90 seconds'))
+  assert.ok(help.includes('private alerts') && home.includes('/security/#private-alerts'))
+  assert.doesNotMatch(security+help+home+privacy,/0[.]9[.]5 in development|0[.]9[.]5 development preview|Diagnostics → Overview → Privacy/)
   assert.ok(security.includes('installation IDs and public key fingerprint'))
   assert.ok(security.includes(repo+'/actions/runs/53089890822/job/164398755781'))
   assert.ok(security.includes('six matching test events and excluded 18 others'))
   assert.equal((await get('/security-preview.png')).status,200)
   for(const title of ['Process tree','TCP connections','Saved configuration','OS events','Agent hooks','Destination flows'])
     assert.ok(security.includes('<dt>'+title+'</dt>'))
-  for(const text of ['no live security detection','Synthetic replay','Insufficient evidence','id="replay-gap"',
+  for(const text of ['AgentMeter does not block activity','Synthetic replay','Insufficient evidence','id="replay-gap"',
       'agentmeter doctor --machine studio --privacy --inspect --json','ai-privacy','insights','15 minutes',
       'remain unmeasured',docs+'/docs/behavior-monitoring.md',docs+'/Tests/ObserverScenarios.swift',
       repo+'/security/advisories/new',repo+'/projects'])assert.ok(security.includes(text),text)
