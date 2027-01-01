@@ -3,6 +3,7 @@
 ## 0.9.5 · In development
 
 - Open [Security & Privacy](docs/security-0.9.5.md) directly with ⌘8 or Ctrl+8. Compare snapshots in memory on one machine at a time, including permitted headless reports.
+- Flag selected saved rules naming sensitive files, broad unattended execution and sensitive logging combinations. Review non-loopback TCP observations for local runtimes.
 - Review recognized unpinned MCP launches in supported settings. Use `agentmeter privacy --watch` to compare saved readings from a terminal.
 - Add disposable OS observation checks on Linux, Windows and macOS. Live incident detection and blocking remain outside this development build.
 

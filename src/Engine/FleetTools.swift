@@ -460,6 +460,7 @@ enum FleetTools {
                               retainedStorage:query.supportsRetainedStorage ? true : nil,
                               energyBudget:query.supportsEnergyBudget ? true : nil,
                               aiPrivacy:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil,
+                              reviewCategories:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil,
                               toolUpdates:updates ? true:nil,
                               inspectAgy:updates && inspectAgy && binding.report?.platform == "macOS" ? true:nil)
     let journal = try FleetJournal()

@@ -33,9 +33,21 @@ The [comparison engine](../src/Engine/PrivacyMonitor.swift) pairs observations f
 
 Process counters describe observed process populations. TCP comparisons require a complete eligible snapshot for that tool. A connection can be inbound or outbound. Non-loopback does not prove an internet connection, an upload or a particular destination. OS permissions and package declarations describe possible access. They cannot establish that an operation happened.
 
+### First-use review
+
+[Fixed rules](../src/Engine/PrivacyRuleTargets.swift) run on the first requested review and every later eligible review. They do not wait for the watcher to collect two samples. Starting a watch does not reset review status. Review is user-initiated. Installing the app does not silently scan a home directory.
+
+For supported Claude Code and Gemini file rules, the reader looks at explicit allow entries. It can also classify Claude sandbox write exceptions and supported active Codex filesystem rules and writable roots. A small set of literal path components maps to SSH or cloud configuration, cookies, keychains, environment files, startup locations, trust settings, hosts, AI client settings or AgentMeter. A matching name can refer to unrelated or synthetic content. Selectors are not resolved or executed. A shell command, ask or deny entry cannot by itself generate this flag. Absence of a match never establishes safety. The check cannot see effective ACLs, all glob variants, undeclared access or actual file reads.
+
+Two additional combinations prompt review when explicit fields coexist. One combines fewer approval prompts with broad sandbox scope. The other combines text logging with enabled telemetry or an exporter. Neither proves a runtime action. For local AI, a fresh non-loopback TCP observation suggests checking LAN clients, downloads and inference settings. It cannot establish an upload.
+
+Only fixed categories and existing typed settings can reach a viewer with both grants. A new reporter requires an explicit category request before adding these fields. Legacy viewers get the earlier payload. A stale response carries historical evidence only. No new scope is granted. See the [threat coverage table](security-coverage.md).
+
 ### Package review
 
-The configuration reader checks selected bare `npx` and `uvx` launch forms in Codex and Grok TOML and Gemini JSON. It prioritizes recognizable floating references, then unknown selectors, then exact versions. It never executes the command. It omits names, arguments and package details from the resulting category. Disabled configurations, arbitrary wrappers, remote services, Claude project/user definitions and unsupported files do not establish a pin. The optional field requires the existing privacy grant. Earlier reports without the field stay readable.
+The configuration reader checks selected bare `npx` and `uvx` launch forms in Codex and Grok TOML, Gemini JSON and Claude Code user-level JSON. It prioritizes recognizable floating references, then unknown selectors, then exact versions. It never executes the command. It omits names, arguments and package details from the resulting category. Disabled configurations, arbitrary wrappers, remote services, Claude project definitions and unsupported files do not establish a pin. The optional field requires the existing privacy grant. Earlier reports without the field stay readable.
+
+Claude's [user configuration](https://code.claude.com/docs/en/mcp#user-scope) uses a separate home-level file. For an explicit local review or an authorized negotiated request, the reader can read up to 256 KiB from `~/.claude.json`. It processes only the top-level MCP definitions, with a 128-server limit. It does not follow configuration references or open project files. The input file can contain unrelated personal data. No account fields, per-project definitions, launch arguments, server names, environment values or credentials enter the resulting summary. A missing, oversized, invalid or unreadable file cannot establish package safety. The independent Claude settings report remains usable.
 
 ## What is proven
 
@@ -43,7 +55,7 @@ Local preflight on January 1, 2027 UTC, using disposable profiles. These are dev
 
 | Check | Evidence | Limit |
 | --- | --- | --- |
-| Shared engine | 1,054 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
+| Shared engine | 1,060 Swift tests passed. A two-sample CLI check detected a change in approval behavior and a change from an exact to a floating fixture version. Both names were withheld. | A controlled example cannot provide a real-world detection rate. |
 | Desktops | 35 native dashboard checks and five Qt suites passed on a Mac. The Qt desktop and panels also passed at 125% and 150% offscreen scaling. | Physical Windows DPI, native Linux desktop interaction and assistive technology still need verification. |
 | [Linux](../Observers/Linux/README.md) | Linux 6.12, x86-64, btrfs. Four unprivileged controlled one-byte self-reads passed. A separate inotify check observed creation and atomic replacement of a disposable configuration. | Unprivileged fanotify masks other process IDs. inotify cannot identify the writer. |
 | [Windows](../Observers/Windows/README.md) | Windows 10.0.26300, x64. Three controlled 37-byte reads were corroborated. None of nine idle, seek-only or EOF controls produced a positive read. Nine file-change trials passed. | The child cooperated. These tests do not attribute arbitrary file reads or identify the writer of a settings change. |

@@ -40,8 +40,9 @@ enum CodexPrivacy {
     guard fields["status"] == "configured" else {
       return fields.count == 1 && ["missing","empty","unavailable"].contains(fields["status"] ?? "")
     }
-    guard fields.count > 1, fields.count <= vocabulary.count+1, MCPPackageReference.valid("codex",fields) else { return false }
-    for (key,value) in fields where key != "status" {
+    guard fields.count > 1, fields.count <= vocabulary.count+2, MCPPackageReference.valid("codex",fields),
+          PrivacyRuleTargets.valid("codex",fields) else { return false }
+    for (key,value) in fields where key != "status" && key != PrivacyRuleTargets.key {
       guard vocabulary[key]?.contains(value) == true else { return false }
     }
     let mode = fields["mode"]
@@ -88,6 +89,7 @@ struct CodexPolicyFile {
   private var pos = 0
   private(set) var values = [Path:Value]()
   private var launches = [String:MCPPackageReference.Launch]()
+  private(set) var rootCategories = Set<PrivacyRuleTargets.Kind>()
   var packageReview:String? {
     MCPPackageReference.summarize(launches.values.compactMap { $0.reference })
   }
@@ -204,6 +206,9 @@ struct CodexPolicyFile {
           element = path + ["\0\(pos)"]
         }
         let item = try value(element,depth:depth+1)
+        if path == ["sandbox_workspace_write","writable_roots"],let selector = item.text {
+          rootCategories.formUnion(PrivacyRuleTargets.matches(selector,write:true))
+        }
         if launch != nil, prefix.count < 2 {
           if let arg = item.text, arg.utf8.count <= 256 { prefix.append(arg) }
           else { prefix.append("") }
@@ -412,6 +417,9 @@ extension CodexPrivacy {
       result["legacyProfile"] = "present"
     }
     try filePolicy(saved,into:&result)
+    if result["mode"] == "workspace-write",result["extraDirectories"] == "configured" {
+      PrivacyRuleTargets.merge(parser.rootCategories,into:&result)
+    }
     if result.isEmpty { return ["status":"empty"] }
     result["status"] = "configured"
     guard allowed(result) else { throw CodexPolicyFile.Invalid.format }
@@ -465,7 +473,10 @@ extension CodexPrivacy {
         }
       case "workspace_roots" where key.count == 4:
         guard entry.switchName != "unknown" else { throw CodexPolicyFile.Invalid.format }
-        if entry == .boolean(true) { result["extraDirectories"] = "configured" }
+        if entry == .boolean(true) {
+          result["extraDirectories"] = "configured"
+          PrivacyRuleTargets.merge(PrivacyRuleTargets.matches(key[3],write:true),into:&result)
+        }
       case "network" where key.count >= 4:
         if key[3] == "enabled" && key.count == 4 { result["sandboxNetwork"] = entry.switchName }
         if key[3] == "domains" && key.count == 5, ["allow","deny"].contains(entry.text ?? "") {
@@ -481,6 +492,10 @@ extension CodexPrivacy {
           if key[3] == ":root" { result["root"] = permission; continue }
         }
         if permission == "write" { result["pathWrites"] = "present" }
+        if permission != "deny" {
+          let selector = key.dropFirst(3).joined(separator:"/")
+          PrivacyRuleTargets.merge(PrivacyRuleTargets.matches(selector,write:permission == "write"),into:&result)
+        }
         pathRules.insert(permission)
       default: break
       }

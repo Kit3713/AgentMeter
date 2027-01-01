@@ -32,6 +32,9 @@ struct FleetRequest: Codable, Equatable {
   // Requested only on an explicit per-app privacy check. Older hosts
   // ignore this field and supply their existing developer report.
   var aiPrivacy:Bool?
+  // Only a viewer that understands the 0.9.5 closed vocabularies may
+  // request them. The independent privacy grant remains mandatory.
+  var reviewCategories:Bool?
   // Request updater metadata only for an administrator's direct inventory.
   var toolUpdates:Bool?
   // A request for one fixed, signed version probe. No executable names,
@@ -44,6 +47,7 @@ struct FleetRequest: Codable, Equatable {
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
+    if let reviewCategories, !reviewCategories || kind != .inspect || aiPrivacy != true { return false }
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
     if let toolReview {

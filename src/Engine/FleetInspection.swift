@@ -31,8 +31,9 @@ struct FleetInspection:Codable {
   // clients. There is no sensor configuration, detection or identity here.
   var observerSample:AIObserverCoverage.Sample?
   // Older viewers ignore optional envelope fields but strictly validate
-  // every setting in the v1 payload. Only three coarse enums can travel.
+  // every setting in the v1 payload. Only fixed per-client enums can travel.
   var mcpPackages:[String:String]?
+  var ruleTargets:[String:String]?
   static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
@@ -142,6 +143,12 @@ struct FleetInspection:Codable {
     }
     if let aiPrivacy { guard aiPrivacy,query.name == .doctor,FleetTools.supportsPrivacy(version),
                              (1...4_102_444_800).contains(sampledAt),expiresAt <= sampledAt+900 else { return false } }
+    if let ruleTargets {
+      guard aiPrivacy == true, unavailable == nil, !ruleTargets.isEmpty,
+            ruleTargets.count <= PrivacyRuleTargets.clients.count,
+            ruleTargets.allSatisfy({ PrivacyRuleTargets.clients.contains($0.key) &&
+              PrivacyRuleTargets.decode($0.value) != nil }) else { return false }
+    }
     if let mcpPackages {
       guard aiPrivacy == true, unavailable == nil, !mcpPackages.isEmpty,
             mcpPackages.count <= MCPPackageReference.clients.count,
@@ -168,6 +175,7 @@ struct FleetInspection:Codable {
       (retainedStorage == nil || retainedStorage == request.retainedStorage) &&
       (energyBudget == nil || energyBudget == request.energyBudget) &&
       (aiPrivacy == nil || aiPrivacy == request.aiPrivacy) &&
+      ((mcpPackages == nil && ruleTargets == nil) || request.reviewCategories == true) &&
       (toolUpdates == nil || toolUpdates == request.toolUpdates) &&
       at == sampledAt && valid(at:now)
   }
@@ -195,6 +203,7 @@ struct FleetInspection:Codable {
     var retries:[String:Int]?
     var observer:AIObserverCoverage.Sample?
     var packages = [String:String]()
+    var targets = [String:String]()
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
       var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
@@ -217,11 +226,19 @@ struct FleetInspection:Codable {
       if include {
         // Personal configuration files stay on the reporting computer.
         // Limit even an authorized, typed receipt to a short review.
-        var snapshot = AIPrivacyEvidence.capture(now:now,details:true)
+        var snapshot = AIPrivacyEvidence.capture(now:now,details:true,includeUserMCP:request.reviewCategories == true)
         guard snapshot.valid(platform:platformName,now:now) else { throw FleetTools.corrupt }
         for id in MCPPackageReference.clients {
           packages[id] = snapshot.settings[id]?.removeValue(forKey:MCPPackageReference.key)
         }
+        for id in PrivacyRuleTargets.clients {
+          targets[id] = snapshot.settings[id]?.removeValue(forKey:PrivacyRuleTargets.key)
+        }
+        if request.reviewCategories != true {
+          targets.removeAll()
+          packages.removeAll()
+        }
+        guard snapshot.valid(platform:platformName,now:now) else { throw FleetTools.corrupt }
         payload["aiPrivacy"] = snapshot.json
       }
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
@@ -245,7 +262,8 @@ struct FleetInspection:Codable {
                 additionalTools:issue == nil ? additional:nil,
                 toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil,
                 toolRetryAt:issue == nil ? retries:nil,observerSample:issue == nil ? observer:nil,
-                mcpPackages:issue == nil && !packages.isEmpty ? packages:nil)
+                mcpPackages:issue == nil && !packages.isEmpty ? packages:nil,
+                ruleTargets:issue == nil && !targets.isEmpty ? targets:nil)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {
@@ -257,7 +275,15 @@ struct FleetInspection:Codable {
     if aiPrivacy == true {
       guard expiresAt <= sampledAt+900,
             var verified = AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt),
-            verified.settings.values.allSatisfy({ $0[MCPPackageReference.key] == nil }) else { throw FleetTools.corrupt }
+            verified.settings.values.allSatisfy({ $0[MCPPackageReference.key] == nil &&
+              $0[PrivacyRuleTargets.key] == nil }) else { throw FleetTools.corrupt }
+      if let ruleTargets {
+        for (id,value) in ruleTargets {
+          guard verified.settings[id] != nil else { throw FleetTools.corrupt }
+          verified.settings[id]?[PrivacyRuleTargets.key] = value
+        }
+        guard verified.valid(platform:platform,now:sampledAt) else { throw FleetTools.corrupt }
+      }
       if let mcpPackages {
         for (id,code) in mcpPackages {
           guard verified.settings[id] != nil else { throw FleetTools.corrupt }

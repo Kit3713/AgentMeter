@@ -40,8 +40,96 @@ final class MCPPackagePrivacyTests:XCTestCase {
     XCTAssertEqual(try project("command='npx'\nargs=['demo@2.0.1']\n[mcp_servers.other]\ncommand='uvx'\nargs=['other']"),"floating")
     XCTAssertFalse(CodexPrivacy.allowed(["status":"configured","mcp":"disabled",key:"floating"]))
     XCTAssertFalse(CodexPrivacy.allowed(["status":"configured","mcp":"configured",key:"private"]))
-    XCTAssertFalse(AIClientPreferences.allowed("claude",["status":"configured","integrations":"auto",key:"floating"]))
+    XCTAssertFalse(AIClientPreferences.allowed("claude",["status":"missing",key:"private-name"]))
+    XCTAssertFalse(AIClientPreferences.allowed("claude",["status":"missing",key:"floating","mode":"bypass"]))
     XCTAssertFalse(AIClientPreferences.allowed("gemini",["status":"configured",key:"floating"]))
+  }
+
+  func testClaudeUserScopeIsIndependentAndNeverIncludesProjectOrAccountData() throws {
+    try StorageDevices.$offline.withValue(true) {
+      try FleetFixtures.isolated {
+        let profile = #"""
+        {
+          "oauthAccount":{"emailAddress":"private-user@example.invalid"},
+          "customApiKeyResponses":{"approved":["private-value"]},
+          "projects":{"/private-project":{"mcpServers":{"nested":{"command":"npx","args":["private-nested@latest"]}}}},
+          "mcpServers":{
+            "private-launch":{"type":"stdio","command":"npx","args":["-y","@private-scope/demo@latest","private-token"],
+                              "env":{"PRIVATE":"private-secret"}},
+            "other":{"type":"http","url":"https://private-host.invalid","headers":{"secret":"private-header"}}
+          }
+        }
+        """#
+        try write(".claude.json",profile)
+        let fields = try XCTUnwrap(AIClientPreferences.capture(home:home)["claude"])
+        XCTAssertEqual(fields,["status":"missing",key:"floating"])
+        let report = try EngineRouter.query(["doctor","--privacy","--json"],now:now)
+        let privacy = try XCTUnwrap(report["privacy"] as? Row)
+        let apps = try XCTUnwrap(privacy["apps"] as? [Row])
+        let claude = try XCTUnwrap(apps.first { $0["id"] as? String == "claude" })
+        XCTAssertEqual(claude["state"] as? String,"review")
+        let sections = try XCTUnwrap(claude["sections"] as? [Row])
+        let settings = try XCTUnwrap(sections.first?["rows"] as? [Row])
+        XCTAssertTrue(settings.contains { $0["value"] as? String == "Unpinned reference" && $0["state"] as? String == "review" })
+        let text = String(decoding:try JSONSerialization.data(withJSONObject:[fields,report]),as:UTF8.self)
+        for hidden in ["private-user","private-value","private-project","private-nested","private-launch",
+                       "private-scope","private-token","private-secret","private-host","private-header",home.path] {
+          XCTAssertFalse(text.contains(hidden),hidden)
+        }
+        try write(".claude/settings.json",#"{"enableAllProjectMcpServers":false}"#)
+        try write(".claude.json",profile.replacingOccurrences(of:"demo@latest",with:"demo@1.2.3"))
+        // The project entry remains unpinned, but it is outside user scope.
+        XCTAssertEqual(AIClientPreferences.capture(home:home)["claude"],
+                       ["status":"configured","integrations":"ask",key:"exact"])
+      }
+    }
+  }
+
+  func testClaudeMCPUnavailableScopesAndUnsafeFilesPreserveOtherChecks() throws {
+    try FleetFixtures.isolated {
+      let reference = #"{"mcpServers":{"demo":{"command":"uvx","args":["example@latest"]}}}"#
+      let url = home.appendingPathComponent(".claude.json")
+      try write(".claude/settings.json",#"{"permissions":{"defaultMode":"bypassPermissions"}}"#)
+      func check(_ label:String) {
+        XCTAssertEqual(AIClientPreferences.capture(home:home)["claude"],
+                       ["status":"configured","mode":"bypass"],label)
+      }
+      check("Missing")
+      for (label,content) in [
+        ("Project only",#"{"projects":{"sample":{"mcpServers":{"a":{"command":"npx","args":["tool"]}}}}}"#),
+        ("Other root",#"{"preferences":{"mcpServers":{"a":{"command":"npx","args":["tool"]}}}}"#),
+        ("Disabled",#"{"mcpServers":{"a":{"command":"uvx","args":["tool"],"disabled":true}}}"#),
+        ("Remote type",#"{"mcpServers":{"a":{"type":"http","command":"npx","args":["tool"]}}}"#),
+        ("Remote URL",#"{"mcpServers":{"a":{"url":"https://example.invalid","command":"npx","args":["tool"]}}}"#),
+        ("Unknown command",#"{"mcpServers":{"a":{"command":"sh","args":["-c","npx tool"]}}}"#),
+        ("Duplicate keys",#"{"mcpServers":{},"mcp\u0053ervers":{"a":{"command":"npx","args":["tool"]}}}"#),
+        ("Malformed",String(reference.dropLast())),
+        ("Oversize",reference + String(repeating:" ",count:256*1024)),
+        ("Too many",#"{"mcpServers":{"# + (0...128).map { #""s\#($0)":{"command":"npx","args":["tool"]}"# }.joined(separator:",") + "}}")
+      ] {
+        try write(".claude.json",content)
+        check(label)
+      }
+      try fm.removeItem(at:url)
+      try fm.createDirectory(at:url,withIntermediateDirectories:true)
+      check("Non-regular file")
+      try fm.removeItem(at:url)
+      #if !os(Windows)
+      let target = home.appendingPathComponent("isolated-fixture")
+      try write("isolated-fixture",reference)
+      try fm.createSymbolicLink(at:url,withDestinationURL:target)
+      check("Symlink")
+      try fm.removeItem(at:url)
+      try fm.linkItem(at:target,to:url)
+      check("Hard link")
+      try fm.removeItem(at:url)
+      if geteuid() != 0 {
+        try write(".claude.json",reference)
+        try fm.setAttributes([.posixPermissions:0],ofItemAtPath:url.path)
+        check("Permission denied")
+      }
+      #endif
+    }
   }
 
   func testLocalReviewAndRedactionAcrossPlatforms() throws {
@@ -84,7 +172,8 @@ final class MCPPackagePrivacyTests:XCTestCase {
         try FleetDetailFixture.matchReporterPlatform(target,now:now)
         let live = try FleetControlCommand.Options(["inspect","studio","doctor","--source","live"])
         try EngineContext.$active.withValue(reporter) {
-          try write(".codex/config.toml","[mcp_servers.private_id]\ncommand='npx'\nargs=['private-tool@latest']")
+          try write(".codex/config.toml","sandbox_mode='workspace-write'\n[sandbox_workspace_write]\nwritable_roots=['private-path/.ssh']\n[mcp_servers.private_id]\ncommand='npx'\nargs=['private-tool@latest']")
+          try write(".claude.json",#"{"mcpServers":{"private-id":{"command":"uvx","args":["private-name@latest"]}}}"#)
           _ = try FleetControlCommand.run(["grant",actor,"--role","observer","--allow","insights",
                                            "--hours","1","--apply"],now:now)
         }
@@ -96,13 +185,31 @@ final class MCPPackagePrivacyTests:XCTestCase {
         let response = try FleetTools.inspect(live,now:now+2,includePrivacy:true,transport:send)
         let facts = try XCTUnwrap(AIPrivacyEvidence.checked(response["aiPrivacy"],platform:FleetInspection.platformName,now:now+2))
         XCTAssertEqual(facts.settings["codex"]?[key],"floating")
+        XCTAssertEqual(facts.settings["claude"],["status":"missing",key:"floating"])
         let binding = try FleetTools.Binding("studio",expected:target)
         var receipt = try FleetToolCache.read(binding,query:FleetToolQuery(name:.doctor),now:now+3)
-        XCTAssertEqual(receipt.mcpPackages,["codex":"floating"])
+        XCTAssertEqual(receipt.mcpPackages,["codex":"floating","claude":"floating"])
+        XCTAssertEqual(receipt.ruleTargets,["codex":"credentials"])
+        XCTAssertEqual(facts.settings["codex"]?[PrivacyRuleTargets.key],"credentials")
+        var legacyRequest = FleetRequest(kind:.inspect,id:FleetID.make(),actor:actor,target:target,
+          at:now+2,tool:FleetToolQuery(name:.doctor),inspectionFormat:.expanded,aiPrivacy:true)
+        XCTAssertTrue(legacyRequest.valid)
+        XCTAssertFalse(receipt.matches(legacyRequest,at:now+2,now:now+2))
+        legacyRequest.reviewCategories = true
+        XCTAssertTrue(receipt.matches(legacyRequest,at:now+2,now:now+2))
+        legacyRequest.aiPrivacy = nil
+        XCTAssertFalse(legacyRequest.valid)
+        var malformed = receipt
+        malformed.ruleTargets = ["codex":"unexpected"]
+        XCTAssertThrowsError(try malformed.result(binding:binding,source:"cached",now:now+3,includePrivacy:true))
         let raw = String(decoding:receipt.data,as:UTF8.self)
+        XCTAssertFalse(raw.contains(PrivacyRuleTargets.key))
+        XCTAssertFalse(raw.contains("private-path"))
         XCTAssertFalse(raw.contains(key))
         XCTAssertFalse(raw.contains("private-tool"))
         XCTAssertFalse(raw.contains("private_id"))
+        XCTAssertFalse(raw.contains("private-name"))
+        XCTAssertFalse(raw.contains("private-id"))
         let baseline = try receipt.result(binding:binding,source:"cached",now:now+3)
         XCTAssertNil(baseline["aiPrivacy"])
         XCTAssertNil(baseline[key])
@@ -110,11 +217,13 @@ final class MCPPackagePrivacyTests:XCTestCase {
         XCTAssertEqual((stale["fleet"] as? Row)?["stale"] as? Bool,true)
         XCTAssertThrowsError(try receipt.result(binding:binding,source:"cached",now:now+902,includePrivacy:true))
         receipt.mcpPackages = nil
+        receipt.ruleTargets = nil
         let old = try receipt.result(binding:binding,source:"cached",now:now+4,includePrivacy:true)
         let legacy = try XCTUnwrap(AIPrivacyEvidence.checked(old["aiPrivacy"],platform:FleetInspection.platformName,now:now+2))
         XCTAssertNil(legacy.settings["codex"]?[key])
         XCTAssertEqual(legacy.settings["codex"]?["mcp"],"configured")
-        for bad in [["codex":"private-name"],["claude":"floating"],["gemini":"floating"]] {
+        XCTAssertEqual(legacy.settings["claude"],["status":"missing"])
+        for bad in [["codex":"private-name"],["claude":"private-name"],["gemini":"floating"]] {
           receipt.mcpPackages = bad
           XCTAssertThrowsError(try receipt.result(binding:binding,source:"cached",now:now+4,includePrivacy:true))
         }

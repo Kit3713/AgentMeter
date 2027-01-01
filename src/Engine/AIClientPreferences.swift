@@ -16,15 +16,20 @@ enum AIClientPreferences {
   /// Shared with the Codex policy parser. Missing is distinct from a file we
   /// could not verify. Neither says whether the client is installed.
   static func read(_ id:String,home:URL) throws -> Data? {
-    let directory:String, name:String
     switch id {
-    case "claude": directory = ".claude"; name = "settings.json"
-    case "gemini": directory = ".gemini"; name = "settings.json"
-    case "codex": directory = ".codex"; name = "config.toml"
-    case "grok": directory = ".grok"; name = "config.toml"
-    case "ollama": directory = ".ollama"; name = "server.json"
+    case "claude": return try readFile(home,".claude","settings.json")
+    case "gemini": return try readFile(home,".gemini","settings.json")
+    case "codex": return try readFile(home,".codex","config.toml")
+    case "grok": return try readFile(home,".grok","config.toml")
+    case "ollama": return try readFile(home,".ollama","server.json")
     default: throw Invalid.settings
     }
+  }
+
+  // Keep the home-level Claude MCP file private to the projection below.
+  // Every call site supplies a fixed filename and at most one fixed subfolder.
+  private static func readFile(_ home:URL,_ directory:String?,_ name:String) throws -> Data? {
+    let subfolders = directory.map { [$0] } ?? []
     guard home.isFileURL, home.host?.isEmpty != false, home.user == nil, home.password == nil,
           home.port == nil, home.query == nil, home.fragment == nil,
           home.path.utf8.count <= 4000, !home.path.utf8.contains(0) else { throw Invalid.settings }
@@ -41,10 +46,10 @@ enum AIClientPreferences {
     // finishes. Opening the final object never follows a junction or link.
     var handles = [HANDLE]()
     defer { for handle in handles.reversed() { CloseHandle(handle) } }
-    for (i,part) in (parts+[directory,name]).enumerated() {
+    for (i,part) in (parts+subfolders+[name]).enumerated() {
       if i != 0 { path += "\\" }
       path += part
-      let file = i == parts.count+1
+      let file = i == parts.count + subfolders.count
       var reason:DWORD = 0
       let opened = path.withCString(encodedAs:UTF16.self) { pointer -> HANDLE? in
         let handle = CreateFileW(pointer,file ? DWORD(GENERIC_READ) : 0,
@@ -89,7 +94,7 @@ enum AIClientPreferences {
     var parent = open("/",flags | O_DIRECTORY)
     guard parent >= 0 else { throw Invalid.settings }
     defer { _ = close(parent) }
-    for (i,part) in (parts+[directory]).enumerated() {
+    for (i,part) in (parts+subfolders).enumerated() {
       let child = openat(parent,part,flags | O_DIRECTORY)
       guard child >= 0 else {
         if i == parts.count && errno == ENOENT { return nil }
@@ -140,7 +145,7 @@ enum MCPPackageReference:String {
   case exact, floating, unknown
 
   static let key = "mcpPackages"
-  static let clients = ["codex","gemini","grok"]
+  static let clients = ["codex","gemini","grok","claude"]
 
   enum Runner {
     case npm, uv
@@ -209,6 +214,8 @@ enum MCPPackageReference:String {
   static func valid(_ id:String,_ fields:[String:String]) -> Bool {
     guard let code = fields[key] else { return true }
     guard clients.contains(id), Self(rawValue:code) != nil else { return false }
+    // Claude's project approval switch and its global server file are independent.
+    if id == "claude" { return true }
     return id == "codex" ? fields["mcp"] == "configured" : fields["integrations"] != nil
   }
 
@@ -285,6 +292,40 @@ extension AIClientPreferences {
     let hooks:[Handler]
   }
 
+  // Restrict both JSON readers to local stdio definitions. Ignore the rest
+  // of each object, including environment values and remote connection data.
+  private struct LocalServer:Decodable {
+    enum Keys:String,CodingKey { case type,command,args,url,httpUrl,enabled,disabled }
+    var launch = MCPPackageReference.Launch()
+    init(from decoder:Decoder) throws {
+      let keys = try decoder.container(keyedBy:Keys.self)
+      guard !keys.contains(.url), !keys.contains(.httpUrl),
+            !keys.contains(.type) || (try? keys.decode(String.self,forKey:.type)) == "stdio",
+            !keys.contains(.enabled) || (try? keys.decode(Bool.self,forKey:.enabled)) == true,
+            !keys.contains(.disabled) || (try? keys.decode(Bool.self,forKey:.disabled)) == false,
+            let runner = MCPPackageReference.Runner(try? keys.decode(String.self,forKey:.command)) else { return }
+      launch.runner = runner
+      guard var args = try? keys.nestedUnkeyedContainer(forKey:.args),
+            let first = try? args.decode(String.self) else { return }
+      let second = ["-y","--yes","--from"].contains(first) ? try? args.decode(String.self):nil
+      launch.prefix = .init(first,second)
+    }
+  }
+
+  // https://code.claude.com/docs/en/mcp#user-scope
+  // Only the root mcpServers object participates. No per-project entries,
+  // alternate profiles, plugin discovery, environment expansion or user policy.
+  private struct ClaudeMCP:Decodable {
+    let mcpServers:[String:LocalServer]?
+  }
+  private static func claudePackages(home:URL) throws -> String? {
+    guard let data = try readFile(home,nil,".claude.json") else { return nil }
+    try checkStructure(data)
+    guard let servers = try JSONDecoder().decode(ClaudeMCP.self,from:data).mcpServers else { return nil }
+    guard servers.count <= 128 else { throw Invalid.settings }
+    return MCPPackageReference.summarize(servers.values.compactMap { $0.launch.reference })
+  }
+
   // https://code.claude.com/docs/en/settings-reference
   private struct Claude:Decodable {
     struct Permissions:Decodable {
@@ -348,19 +389,13 @@ extension AIClientPreferences {
       var toolSandboxing,disableYoloMode,disableAlwaysAllow:Bool?
     }
     struct Server:Decodable {
-      enum Keys:String,CodingKey { case trust,command,args,url,httpUrl }
+      enum Keys:String,CodingKey { case trust }
       let trust:Bool?
-      var launch = MCPPackageReference.Launch()
+      let launch:MCPPackageReference.Launch
       init(from decoder:Decoder) throws {
         let keys = try decoder.container(keyedBy:Keys.self)
         trust = try keys.decodeIfPresent(Bool.self,forKey:.trust)
-        guard !keys.contains(.url), !keys.contains(.httpUrl),
-              let runner = MCPPackageReference.Runner(try? keys.decode(String.self,forKey:.command)) else { return }
-        launch.runner = runner
-        guard var args = try? keys.nestedUnkeyedContainer(forKey:.args),
-              let first = try? args.decode(String.self) else { return }
-        let second = ["-y","--yes","--from"].contains(first) ? try? args.decode(String.self):nil
-        launch.prefix = .init(first,second)
+        launch = try LocalServer(from:decoder).launch
       }
     }
     struct HooksConfig:Decodable { var enabled:Bool? }
@@ -404,6 +439,10 @@ extension AIClientPreferences {
         guard !token.isEmpty, token.count == raw.count || raw.last == ")" else { throw Invalid.settings }
         let category = categories[String(token)] ??
           (token.hasPrefix(id == "claude" ? "mcp__":"mcp_") ? "integrationRules":"otherRules")
+        if code == "allow",category == "read" || category == "edit",token.count < raw.count {
+          let selector = String(raw.dropFirst(token.count+1).dropLast())
+          PrivacyRuleTargets.merge(PrivacyRuleTargets.matches(selector,write:category == "edit"),into:&result)
+        }
         if seen.insert(category).inserted {
           result[category] = result[category].map { $0 + "+" + code } ?? code
         }
@@ -471,7 +510,11 @@ extension AIClientPreferences {
     fields["sandboxRequired"] = toggle(s?.failIfUnavailable)
     if try !list(s?.excludedCommands).isEmpty { fields["sandboxExclusions"] = "listed" }
     if try !list(s?.network?.allowedDomains).isEmpty { fields["sandboxNetwork"] = "listed" }
-    if try !list(s?.filesystem?.allowWrite).isEmpty { fields["sandboxPaths"] = "listed" }
+    let allowedWrites = try list(s?.filesystem?.allowWrite)
+    if !allowedWrites.isEmpty { fields["sandboxPaths"] = "listed" }
+    for path in allowedWrites {
+      PrivacyRuleTargets.merge(PrivacyRuleTargets.matches(path,write:true),into:&fields)
+    }
     fields["integrations"] = input.enableAllProjectMcpServers.map { $0 ? "auto":"ask" }
     fields["hooks"] = try hooks(input.hooks,claude:true)
     fields["hookSwitch"] = toggle(input.disableAllHooks.map { !$0 })
@@ -591,7 +634,7 @@ extension AIClientPreferences {
     return fields
   }
 
-  static func capture(home:URL) -> [String:[String:String]] {
+  static func capture(home:URL,includeUserMCP:Bool = true) -> [String:[String:String]] {
     var result = [String:Fields]()
     for id in ["claude","gemini","grok"] {
       do {
@@ -609,6 +652,11 @@ extension AIClientPreferences {
         guard allowed(id,fields) else { throw Invalid.settings }
         result[id] = fields
       } catch { result[id] = ["status":"unavailable"] }
+    }
+    // Missing or unreadable MCP evidence cannot invalidate the independent
+    // settings assessment. An absent package signal says nothing about safety.
+    if includeUserMCP,let reference = try? claudePackages(home:home) {
+      result["claude"]?[MCPPackageReference.key] = reference
     }
     return result
   }
@@ -783,12 +831,18 @@ extension AIClientPreferences {
   }
 
   static func allowed(_ id:String,_ fields:[String:String]) -> Bool {
-    guard let schema = schemas[id], let status = fields["status"], fields.count <= 32 else { return false }
+    guard let schema = schemas[id], let status = fields["status"],
+          fields.keys.filter({ $0 != PrivacyRuleTargets.key && $0 != MCPPackageReference.key }).count <= 32,
+          PrivacyRuleTargets.valid(id,fields) else { return false }
     if status != "configured" {
-      return fields.count == 1 && (status == "empty" || status == "unavailable" || (status == "missing" && id != "grok"))
+      let packageOnly = id == "claude" && fields.count == 2 && fields[MCPPackageReference.key] != nil &&
+        MCPPackageReference.valid(id,fields)
+      return (fields.count == 1 || packageOnly) &&
+        (status == "empty" || status == "unavailable" || (status == "missing" && id != "grok"))
     }
     return fields.count > 1 && MCPPackageReference.valid(id,fields) && fields.allSatisfy { key,value in
-      key == "status" || key == MCPPackageReference.key || schema.first(where:{ $0.key == key })?.choices[value] != nil
+      key == "status" || key == MCPPackageReference.key || key == PrivacyRuleTargets.key ||
+        schema.first(where:{ $0.key == key })?.choices[value] != nil
     }
   }
 
@@ -796,8 +850,13 @@ extension AIClientPreferences {
     guard let schema = schemas[id], allowed(id,fields) else { return [] }
     if fields["status"] != "configured" {
       let values = ["missing":"No default settings file","empty":"No supported preferences","unavailable":"Could not verify settings"]
-      return [["title":"Saved user settings","value":values[fields["status"] ?? ""] ?? "Unknown",
-               "note":"Installation and current access cannot be established from this check.","state":"unknown"]]
+      var rows:[ObjectMap] = [["title":"Saved user settings","value":values[fields["status"] ?? ""] ?? "Unknown",
+                               "note":"Installation and current access cannot be established from this check.","state":"unknown"]]
+      if id == "claude", let code = fields[MCPPackageReference.key],let reference = MCPPackageReference(rawValue:code) {
+        rows[0]["title"] = "Claude Code settings.json"
+        rows.append(reference.row)
+      }
+      return rows
     }
     var rows = schema.compactMap { field -> ObjectMap? in
       guard let code = fields[field.key], let item = field.choices[code] else { return nil }

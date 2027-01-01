@@ -188,10 +188,10 @@ struct AIPrivacyEvidence:Codable,Equatable {
     return evidence
   }
 
-  static func capture(now:Int,details:Bool) -> Self {
+  static func capture(now:Int,details:Bool,includeUserMCP:Bool = true) -> Self {
     var evidence = Self()
     if details {
-      evidence.settings = AIClientPreferences.capture(home:home)
+      evidence.settings = AIClientPreferences.capture(home:home,includeUserMCP:includeUserMCP)
       evidence.settings["codex"] = CodexPrivacy.capture(home:home)
       evidence.settings["ollama"] = OllamaPrivacy.capture(home:home)
       #if os(macOS)

@@ -12,6 +12,10 @@ Choose **Observed activity** to start with behavior. For example, if you intende
 | Configuration | Explicit preferences found in a supported base file plus review guidance | Check the project, active profile, account policy and the settings of the actual service. A runtime option can override the file. |
 | OS permissions | Supported package declarations and local instructions | Check actual grants in the system settings for the desktop app, terminal, editor or service account. |
 
+## First-use checks
+
+Read the [development coverage and limitations](security-0.9.5.md#first-use-review) before relying on a watch. Current settings review includes selected file-rule categories and package version checks, including Claude Code's user-scope MCP settings. A rule can warrant review without evidence of a file being read. Human-only security incidents remain future work.
+
 ## Read a specific computer
 
 ```sh

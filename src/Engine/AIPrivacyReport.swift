@@ -56,6 +56,7 @@ struct AIPrivacyReport {
       case "ollama": rows = OllamaPrivacy.rows(fields)
       default: rows = AIClientPreferences.rows(id,fields)
       }
+      rows.insert(contentsOf:PrivacyRuleTargets.review(id,fields:fields),at:0)
     }
     let cli = Evidence.commandLine.contains(id)
     if rows.isEmpty {
@@ -210,7 +211,14 @@ struct AIPrivacyReport {
       rows.append(Self.row("Child tools",labels.joined(separator:", "),
         "Observed under this app. A running tool alone cannot confirm a file access, upload or command outcome."))
     }
-    if let use { rows += networkRows(use) }
+    if let use {
+      if currentProcesses,Evidence.models.contains(id),let flags = use.tcp,
+         flags & Int(AM_AI_TCP_OTHER) != 0 {
+        rows.append(Self.row("Local runtime network","Non-loopback TCP observed",
+          "If you expected local-only execution, check downloads, LAN clients and remote inference settings. This can include inbound connections. No upload or cloud inference is established.","review"))
+      }
+      rows += networkRows(use)
+    }
     if let use, use.readBps != nil || use.writeBps != nil {
       let transfers = platform == "Windows"
       let inward = use.readBps.map { bytes($0)+"/s "+(transfers ? "in":"read") }
@@ -287,7 +295,8 @@ extension AIPrivacyReport {
     let use = evidence.activity[id]
     let observed = (use?.processes ?? 0) > 0 || use?.service == true
     let active = currentProcesses && observed
-    let configured = ["configured","empty"].contains(evidence.settings[id]?["status"] ?? "")
+    let configured = ["configured","empty"].contains(evidence.settings[id]?["status"] ?? "") ||
+      evidence.settings[id]?[MCPPackageReference.key] != nil
     let bundle = relatedInstallation(id) || evidence.apps.keys.contains { (Evidence.aliases[$0] ?? $0) == id }
     guard tools[id] != nil || use != nil || configured || bundle else { return nil }
     let sections = detailed ? [settings(id),activity(id),permissions(id)] : []
