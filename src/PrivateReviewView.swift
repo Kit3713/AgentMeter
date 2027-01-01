@@ -53,6 +53,9 @@ struct PrivateAlertRequest {
     let pin:String
     let note:String
     let persistent:Bool
+    let controller:String
+    let reporter:String
+    let preview:String
   }
   struct Status {
     let id:String
@@ -295,7 +298,7 @@ struct PrivateAlertRequest {
           self.warning = "Review unavailable. Verify your identity and try again."
         } else {
           self.stop()
-          self.warning = action == .recipient ? "Recipient unavailable. Check Mac authentication and signing support." :
+          self.warning = action == .recipient ? "Recipient unavailable. Check Mac authentication and the current administrator connection to an AgentMeter 0.9.5 or newer reporter." :
             self.peer == nil ? "Local observation is unavailable. Check access and try again." :
             "Private report unavailable. Check the connection, dedicated approval, recipient and reporter version."
         }
@@ -337,17 +340,22 @@ struct PrivateAlertRequest {
   }
 
   func prepare(persistent:Bool) {
-    guard !busy,ready,peer != nil else { return }
+    guard !busy,ready,let peer,canFetch else { return }
     stop()
     recipient = nil
     begin(.recipient) { ticket in
       let key = try await self.client.enroll(persistent)
       guard self.accepts(ticket),key.count == 384 else { throw CancellationError() }
-      let raw = try await self.client.request(PrivateAlertRequest(operation:"recipient",recipient:key))
-      guard self.accepts(ticket),let local = try? GuardPublicKey(key),
+      let raw = try await self.client.request(PrivateAlertRequest(operation:"recipient",host:peer.host,
+        identity:peer.identity,recipient:key))
+      guard self.accepts(ticket),self.canFetch,let local = try? GuardPublicKey(key),
+            let controller = raw["controller"] as? String,raw["reporter"] as? String == peer.identity,
+            let preview = try? local.preview(controller:controller,reporter:peer.identity),
+            raw["preview"] as? String == preview,
             raw["key"] as? String == local.encoded,raw["pin"] as? String == local.pin else { throw CancellationError() }
       self.recipient = PublicKey(modulus:key,key:local.encoded,pin:local.pin,
-        note:raw["note"] as? String ?? "",persistent:persistent)
+        note:raw["note"] as? String ?? "",persistent:persistent,
+        controller:controller,reporter:peer.identity,preview:preview)
     }
   }
 
@@ -487,6 +495,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
 @MainActor private struct PrivateAlertSheet:View {
   @ObservedObject var model:PrivateAlertModel
   @State private var copied = false
+  @State private var copiedPreview = false
   @State private var checkNetwork = false
   @State private var requestFollow = false
   @AppStorage(ViewerAccessibility.text) private var textScale = 100
@@ -520,10 +529,10 @@ private struct PrivateAlertWindow:NSViewRepresentable {
     Text("Use an AgentMeter 0.9.5 or newer reporter with administrator enrollment, Insights and AI privacy access. Private alerts need separate approval on the reporter. You will verify your identity on this Mac.")
     HStack {
       if PrivateReviewApple.persistentSupported {
-        Button("Use Keychain recipient") { copied = false; model.prepare(persistent:true) }
+        Button("Use Keychain recipient") { copied = false; copiedPreview = false; model.prepare(persistent:true) }
       }
-      Button("Use session recipient") { copied = false; model.prepare(persistent:false) }
-    }.disabled(model.busy)
+      Button("Use session recipient") { copied = false; copiedPreview = false; model.prepare(persistent:false) }
+    }.disabled(model.busy || !model.canFetch)
     Text(verbatim:PrivateReviewApple.sessionNotice).font(.callout).foregroundStyle(soft)
     if !PrivateReviewApple.persistentSupported {
       Text("This build does not support persistent recipient enrollment.").font(.callout).foregroundStyle(soft)
@@ -532,16 +541,31 @@ private struct PrivateAlertWindow:NSViewRepresentable {
       VStack(alignment:.leading,spacing:9) {
         Label(key.persistent ? "Keychain recipient":"Session recipient",systemImage:"key")
           .font(.headline)
-        Text(verbatim:key.note)
-        DisclosureGroup("Public key") {
-          Text(verbatim:key.key).font(.caption.monospaced()).fixedSize(horizontal:false,vertical:true)
-        }
-        Button(copied ? "Copied public key":"Copy public key") {
+        Text("1. Preview on \(model.label)").font(.callout.bold())
+        Text("The preview command includes both installation IDs and the public key. Run it on the reporter to see a one-hour proposal. It grants no access.")
+          .font(.callout).foregroundStyle(soft)
+        Button(copiedPreview ? "Copied preview command":"Copy preview command") {
+          guard model.canFetch,model.ready else { return }
           let board = NSPasteboard.general
           board.clearContents()
-          copied = board.setString(key.key,forType:.string)
-        }.accessibilityIdentifier("security.copyPublicKey")
-        Text("Verify the pin on the reporter").font(.callout.bold())
+          copied = false
+          copiedPreview = board.setString(key.preview,forType:.string)
+        }.disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.copyPrivatePreview")
+        DisclosureGroup("Public key") {
+          Text(verbatim:key.key).font(.caption.monospaced()).fixedSize(horizontal:false,vertical:true)
+          Button(copied ? "Copied public key":"Copy public key") {
+            guard model.canFetch,model.ready else { return }
+            let board = NSPasteboard.general
+            board.clearContents()
+            copiedPreview = false
+            copied = board.setString(key.key,forType:.string)
+          }.disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.copyPublicKey")
+        }
+        Text("2. Compare and approve").font(.callout.bold())
+        Text(verbatim:key.note)
+        Text(verbatim:"Controller  " + key.controller + "\nReporter    " + key.reporter)
+          .font(.caption.monospaced()).fixedSize(horizontal:false,vertical:true)
+        Text("Fingerprint").font(.caption.bold())
         Text(verbatim:key.pin).font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
         Text("Have the reporter administrator approve this public key for private alerts. Start its single collector with the option below, replacing PIN with this fingerprint. Extra checks require explicit approval and launch options on the reporter.")
         Text(verbatim:"--private-alerts PIN").font(.callout.monospaced())

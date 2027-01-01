@@ -425,6 +425,28 @@ final class GuardReviewTests:XCTestCase {
       let enrollment = ["enroll",peer.id,"--id",machine,"--channel","restricted","--role","administrator","--apply"]
       _ = try FleetControlCommand.run(enrollment,now:now)
 
+      // The desktop creates a copyable, preview-only command using this
+      // direct enrollment. It never forwards the alias or an approval.
+      let bound = try GuardDesktop.request("recipient",host:peer.id,identity:machine,recipient:key.modulus)
+      XCTAssertEqual(bound["controller"] as? String,controller)
+      XCTAssertEqual(bound["reporter"] as? String,machine)
+      let proposal = try XCTUnwrap(bound["preview"] as? String)
+      let parts = proposal.components(separatedBy:" ")
+      XCTAssertEqual(parts,["agentmeter","manage","approve-alerts",controller,"--expected-id",machine,
+                            "--recipient",key.encoded,"--hours","1"])
+      XCTAssertThrowsError(try GuardDesktop.request("recipient",host:peer.id,identity:controller,recipient:key.modulus))
+      XCTAssertThrowsError(try key.preview(controller:machine,reporter:machine))
+      XCTAssertThrowsError(try key.preview(controller:controller+" ",reporter:machine))
+      XCTAssertThrowsError(try FleetControlCommand.run(Array(parts.dropFirst(2)),now:now))
+      try EngineContext.$active.withValue(context) {
+        let before = try FleetPolicy.load()
+        let plan = try FleetControlCommand.run(Array(parts.dropFirst(2)),now:now)
+        XCTAssertEqual(plan["applied"] as? Bool,false)
+        XCTAssertEqual(plan["target"] as? String,machine)
+        XCTAssertEqual(plan["controller"] as? String,controller)
+        XCTAssertEqual(try FleetPolicy.load(),before)
+      }
+
       // Exercise both production encoders, the restricted key parser, the
       // target policy lease, the real watcher and the independent recipient.
       let send:FleetExchange.Transport = { channel,request in

@@ -28,6 +28,8 @@ import Foundation
     var followFields:ObjectMap = [:]
     var polls:Int { operations.filter { $0 == "follow" }.count }
     var wrongPin = false
+    var wrongReporter = false
+    var changedPreview = false
     let key = Data(repeating:159,count:384)
     let peer = PrivateAlertModel.Peer(host:"fixture",identity:String(repeating:"b",count:32))
     func model(remote:Bool = false) -> PrivateAlertModel {
@@ -41,9 +43,13 @@ import Foundation
           precondition(request.host.isEmpty && request.identity.isEmpty && request.bytes.isEmpty)
           return base
         case "recipient":
-          precondition(request.recipient == key && request.host.isEmpty && request.bytes.isEmpty)
+          precondition(request.recipient == key && request.host == peer.host &&
+                       request.identity == peer.identity && request.bytes.isEmpty)
           let publicKey = try GuardPublicKey(key)
-          return ["key":publicKey.encoded,"pin":wrongPin ? String(repeating:"e",count:64):publicKey.pin]
+          let preview = try publicKey.preview(controller:id,reporter:peer.identity)
+          return ["key":publicKey.encoded,"pin":wrongPin ? String(repeating:"e",count:64):publicKey.pin,
+                  "controller":id,"reporter":wrongReporter ? secondary:peer.identity,
+                  "preview":changedPreview ? preview + " --apply":preview]
         case "fetch","fetch-follow":
           precondition(request.host == peer.host && request.identity == peer.identity &&
                        request.recipient == key && request.bytes.isEmpty && request.session.isEmpty)
@@ -317,6 +323,8 @@ import Foundation
     secure.prepare(persistent:false)
     wait { !secure.busy }
     precondition(secure.recipient?.modulus == managed.key && managed.operations == ["recipient"])
+    precondition(secure.recipient?.controller == managed.id &&
+      secure.recipient?.reporter == managed.peer.identity && secure.recipient?.preview.contains("--apply") == false)
     managed.connected = false
     secure.fetch()
     precondition(!secure.busy && managed.operations == ["recipient"])
@@ -355,6 +363,16 @@ import Foundation
     let invalid = Fixture()
     invalid.wrongPin = true
     let mismatched = invalid.model(remote:true)
+    mismatched.prepare(persistent:false)
+    wait { !mismatched.busy }
+    precondition(mismatched.recipient == nil && !mismatched.warning.isEmpty)
+    invalid.wrongPin = false
+    invalid.wrongReporter = true
+    mismatched.prepare(persistent:false)
+    wait { !mismatched.busy }
+    precondition(mismatched.recipient == nil && !mismatched.warning.isEmpty)
+    invalid.wrongReporter = false
+    invalid.changedPreview = true
     mismatched.prepare(persistent:false)
     wait { !mismatched.busy }
     precondition(mismatched.recipient == nil && !mismatched.warning.isEmpty)

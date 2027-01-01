@@ -43,8 +43,8 @@ static bool subscribe(Source *source,const wchar_t *query) {
     wchar_t expected[queryCapacity];
     assert(swprintf(expected,LEN(expected),
         L"*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4663 and Version=1]"
-        L" and EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='W:\\Users\\Fixture%ls'"
-        L" and band(Data[@Name='AccessMask'],1)]]",names[attempts])>0);
+        L" and EventData[Data[@Name='ObjectType']='File'] and EventData[Data[@Name='ObjectName']='W:\\Users\\Fixture%ls']"
+        L" and EventData[band(Data[@Name='AccessMask'],1)]]",names[attempts])>0);
     assert(!wcscmp(expected,query));
     int index=attempts++;
     source->signal=&signals;

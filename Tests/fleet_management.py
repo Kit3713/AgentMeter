@@ -146,6 +146,10 @@ def check(binary: Path) -> None:
         invoke(*permit, fail=True)
         grant = invoke(*administrator)
         assert "privateReview" not in invoke("manage", "grants")
+        invoke(*permit, "--expected-id", viewer, fail=True)
+        status = invoke("manage", "identity")
+        bound = invoke(*permit, "--expected-id", status["machineID"])
+        assert not bound["applied"] and bound["target"] == status["machineID"]
         draft = invoke(*permit)
         assert draft["pin"] == pin and draft["expires"] <= grant["expires"] and not draft["applied"]
         assert public not in json.dumps(draft)

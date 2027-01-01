@@ -4,6 +4,15 @@
 
 namespace PrivateReviewPanels {
 using namespace Dashboard::PrivateReview;
+inline QByteArray publicFixture() { return QByteArray(384,char(0x9f)); }
+inline QJsonObject registration(const QString &reporter) {
+    const auto actor=QString(32,'b');
+    const auto value=publicFixture();
+    const auto key=QStringLiteral("am1_")+QString::fromLatin1(value.toBase64(QByteArray::Base64UrlEncoding));
+    const auto pin=QString::fromLatin1(QCryptographicHash::hash(value,QCryptographicHash::Sha256).toHex());
+    return {{"key",key},{"pin",pin},{"controller",actor},{"reporter",reporter},
+            {"preview",QStringLiteral("agentmeter manage approve-alerts %1 --expected-id %2 --recipient %3 --hours 1").arg(actor,reporter,key)}};
+}
 inline bool run() {
     const auto fail=[](int line){qWarning()<<"Private review fixture failed at line"<<line;return false;};
     const auto wait=[](auto done) {
@@ -35,6 +44,14 @@ inline bool run() {
     cancelled.valid=false;
     if (cancelled.take()) return fail(__LINE__);
     const auto id=QString(32,'a');
+    const auto setupFixture=registration(id);
+    if (!validSetup(setupFixture,publicFixture(),id) || validSetup(setupFixture,publicFixture(),QString(32,'c')))
+        return fail(__LINE__);
+    for (const auto *field:{"preview","pin","controller","reporter","key"}) {
+        auto invalid=setupFixture;
+        invalid[field]=invalid[field].toString()+" --apply";
+        if (validSetup(invalid,publicFixture(),id)) return fail(__LINE__);
+    }
     const QJsonObject machine{{"host","test-peer"},{"selectionKey","test"},{"connection","ssh"},
         {"machineID",id},{"readRoute",true},{"fresh",true},{"mode","managed"},
         {"freshUntil",now()+50},{"enrolled",true},{"role","administrator"}};
@@ -57,10 +74,10 @@ inline bool run() {
     backend.forget=[]{};
     backend.pair=[](quintptr,const GuardRecipient::Approval &claim) {
         if (!claim() || claim()) return GuardRecipient::Result{};
-        return GuardRecipient::Result{QByteArray(384,'p'),{}};
+        return GuardRecipient::Result{publicFixture(),{}};
     };
     backend.open=[](quintptr,const QByteArray &recipient,const QByteArray &packet,const GuardRecipient::Approval &claim) {
-        if (recipient!=QByteArray(384,'p') || packet!=QByteArray(384,'s') || !claim() || claim())
+        if (recipient!=publicFixture() || packet!=QByteArray(384,'s') || !claim() || claim())
             return GuardRecipient::Result{};
         return GuardRecipient::Result{"test-frame",{}};
     };
@@ -68,10 +85,11 @@ inline bool run() {
         if (r.operation=="stop") {++state->stopped;return {};}
         if (r.operation=="recipient") {
             ++state->issued;
-            return {{"key","public-fixture"},{"pin",QString(64,'a')}};
+            if (r.host!="test-peer" || r.identity!=id || r.recipient!=publicFixture()) ++state->wrong;
+            return registration(id);
         }
         if (r.operation=="fetch" || r.operation=="open") {
-            if (r.host!="test-peer" || r.identity!=id || r.recipient!=QByteArray(384,'p')) ++state->wrong;
+            if (r.host!="test-peer" || r.identity!=id || r.recipient!=publicFixture()) ++state->wrong;
         } else if (!r.host.isEmpty() || !r.identity.isEmpty()) ++state->wrong;
         const bool remote=r.operation=="fetch" || r.operation=="open";
         if (r.operation=="review" || r.operation=="open") {
@@ -124,7 +142,8 @@ inline bool run() {
             if (state->prompts!=prompts+1 || state->issued || ready("Copy")) return fail(__LINE__);
             state->allow=true;
             button("Pair")->click();
-            if (!wait([&]{return ready("Copy") && ready("Fetch");}) || state->read || state->issued!=1) return fail(__LINE__);
+            if (!wait([&]{return ready("Copy") && ready("CopyPreview") && ready("Fetch");}) ||
+                state->read || state->issued!=1) return fail(__LINE__);
             button("Fetch")->click();
         } else {
             if (!ready("Start") || ready("Pair")) return fail(__LINE__);
@@ -229,8 +248,8 @@ inline bool run() {
                 else ++trace->wrong;
                 return {};
             }
-            if (r.operation=="recipient") return {{"key","public-fixture"},{"pin",QString(64,'a')}};
-            if (r.host!="test-peer" || r.identity!=id || r.recipient!=QByteArray(384,'p')) ++trace->wrong;
+            if (r.host!="test-peer" || r.identity!=id || r.recipient!=publicFixture()) ++trace->wrong;
+            if (r.operation=="recipient") return registration(id);
             if (r.operation=="fetch-follow" || r.operation=="fetch") {
                 const auto n=++trace->fetches;
                 if (!r.bytes.isEmpty() || !r.session.isEmpty() || (n==1)!=(r.operation=="fetch-follow")) ++trace->wrong;

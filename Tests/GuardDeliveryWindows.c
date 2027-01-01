@@ -26,7 +26,7 @@ static bool test_source(Source *src,size_t index) {
     int n=swprintf(local,LEN(local),L"%.*lsAgentMeter-Test-PrivateReview%ls",
                     (int)(at-query),query,at+LEN(original)-1);
     if (n<=0 || (size_t)n>=LEN(local)) return false;
-    src->signal=CreateEventW(NULL,TRUE,FALSE,NULL);
+    src->signal=CreateEventW(NULL,TRUE,TRUE,NULL);
     if (!src->signal) return false;
     src->subscription=EvtSubscribe(NULL,src->signal,channel,local,NULL,NULL,NULL,
                                    EvtSubscribeToFutureEvents|EvtSubscribeStrict);
@@ -68,10 +68,6 @@ static void diagnose(void *context) {
         {"type",L"*[EventData[Data[@Name='ObjectType']='File']]"},
         {"first-name",L"*[EventData[Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519']]"},
         {"rights",L"*[EventData[band(Data[@Name='AccessMask'],1)]]"},
-        {"rights-position",L"*[EventData[band(Data[3],1)]]"},
-        {"rights-hex",L"*[EventData[band(Data[@Name='AccessMask'],0x1)]]"},
-        {"rights-condition",L"*[EventData[Data[@Name='AccessMask' and band(.,1)]]]"},
-        {"rights-equality",L"*[EventData[Data[@Name='AccessMask']=17]]"},
         {"first-file",L"*[EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519']]"},
         {"split",L"*[System[Provider[@Name='AgentMeter-Test-PrivateReview'] and EventID=4663 and Version=1] and EventData[Data[@Name='ObjectType']='File'] and EventData[Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519'] and EventData[band(Data[@Name='AccessMask'],1)]]"}
     };
@@ -112,7 +108,11 @@ int main(void) {
     Source receivers[LEN(targets)]={0};
     void *context=render_context();
     REQUIRE(context);
-    for (size_t i=0;i<LEN(targets);++i) REQUIRE(test_source(&receivers[i],i));
+    for (size_t i=0;i<LEN(targets);++i) {
+        Evidence old={0};
+        REQUIRE(test_source(&receivers[i],i));
+        REQUIRE(ready(&receivers[i])==1 && next_record(&receivers[i],context,&old)==0);
+    }
     puts("Test publisher enabled. Six future-only filters subscribed on the synthetic channel.");
     uint64_t start=clock_ticks();
     for (size_t i=0;i<LEN(targets);++i) {

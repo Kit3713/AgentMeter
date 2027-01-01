@@ -16,7 +16,7 @@ struct GuardRemote {
     try FleetExchange.send(channel,request,timeout:8)
   }
 
-  private static func current(_ name:String,identity:String,now:Int) throws -> FleetExchange.Destination {
+  fileprivate static func current(_ name:String,identity:String,now:Int) throws -> FleetExchange.Destination {
     guard MachineReport.validName(name), FleetID.valid(identity) else { throw unavailable }
     let place = try FleetExchange.Destination(name,now:now,mutation:false)
     guard !place.suspended, place.role == .administrator, let device = place.device,
@@ -199,9 +199,19 @@ enum GuardDesktop {
             let local = lookup(session,remove:false)?.local else { throw GuardMonitor.unavailable }
       if operation == "status" { return try status(session,local) }
       return try local.sample().review(host:"This computer",expires:min(epoch()+45,local.expires))
-    case "recipient" where here && session.isEmpty && bytes.isEmpty:
+    case "recipient" where session.isEmpty && bytes.isEmpty:
       let key = try GuardPublicKey(recipient)
-      return ["key":key.encoded,"pin":key.pin,"note":"Copy only this public key. Compare its complete fingerprint on the reporter before approval."]
+      var output:ObjectMap = ["key":key.encoded,"pin":key.pin,
+                              "note":"Compare the full fingerprint and both installation IDs on the reporter before approval."]
+      if !here {
+        // Use the local direct enrollment. Preparing a preview never contacts
+        // the server, changes permission or starts a private watch.
+        let place = try GuardRemote.current(host,identity:identity,now:epoch())
+        output["controller"] = place.actor
+        output["reporter"] = place.target
+        output["preview"] = try key.preview(controller:place.actor,reporter:place.target)
+      }
+      return output
     case "fetch","fetch-follow":
       guard !here,session.isEmpty,bytes.isEmpty else { throw GuardRemote.unavailable }
       let key = try GuardPublicKey(recipient)

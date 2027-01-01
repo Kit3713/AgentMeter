@@ -57,7 +57,7 @@ enum FleetControlCommand {
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
     agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details] [--expected-id MACHINE]
-    agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY [--hours 1..24]
+    agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY [--hours 1..24] [--expected-id MACHINE]
       [--sensitive-access] [--ai-connections] [--pin FINGERPRINT --expected REVISION --apply]
     agentmeter manage withdraw-alerts CONTROLLER [--expected REVISION --apply]
     Private alerts require a separate administrator grant with insights and ai-privacy.

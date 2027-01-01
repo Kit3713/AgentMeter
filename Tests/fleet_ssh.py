@@ -507,10 +507,12 @@ def private_view_fixture():
                            "-pkeyopt", "rsa_mgf1_md:sha256", data=private)
         return step("open", **peer, session=result["session"], bytes=base64.b64encode(frame).decode())
 
-    registration = step("recipient")
-    check(registration["pin"] == pin and len(registration["key"]) == 516, "Public pin mismatch")
-    print(json.dumps(dict(key=registration["key"], pin=pin)), flush=True)
     peer = dict(host="station", identity=input())
+    registration = step("recipient", **peer)
+    check(registration["pin"] == pin and len(registration["key"]) == 516, "Public pin mismatch")
+    check(registration["reporter"] == peer["identity"], "Reporter mismatch")
+    print(json.dumps(dict(key=registration["key"], pin=pin, preview=registration["preview"])), flush=True)
+    check(input() == "ready", "Expected collector confirmation")
     received = open_report(step("fetch-follow", **peer))
     check(received["host"] == "station" and len(received["rows"]) == 15 and
           any(row["title"] == "Home environment file" and row["state"] == "review"
@@ -582,8 +584,12 @@ def private_fleet(client, reporter, enroll, accepted):
                          LD_LIBRARY_PATH=str(PACKAGE / "lib")))
     worker = None
     try:
+        tell(viewer, reporter.id)
         public = json.loads(reply(viewer, "Synthetic viewer setup"))
-        proposal = ("approve-alerts", client.id, "--recipient", public["key"], "--sensitive-access")
+        proposal = ("approve-alerts", client.id, "--expected-id", reporter.id, "--recipient", public["key"],
+                    "--hours", "1")
+        check(public["preview"] == "agentmeter manage " + " ".join(proposal), "Unexpected approval preview")
+        proposal += ("--sensitive-access",)
         preview = reporter.manage(*proposal)
         check(not preview["applied"] and preview["pin"] == public["pin"], "Approval mismatch")
         check(reporter.manage(*proposal, "--pin", public["pin"], "--expected",
@@ -597,7 +603,7 @@ def private_fleet(client, reporter, enroll, accepted):
         check(attempts.returncode == 2, "Duplicate collector was accepted")
         print("Verified single collector ownership", flush=True)
         check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Independent test read failed")
-        tell(viewer, reporter.id)
+        tell(viewer, "ready")
         check(reply(viewer, "Initial private check") == b"verified", "Verification failed")
         print("Verified first notice and quiet follow-up", flush=True)
         check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Repeat test read failed")

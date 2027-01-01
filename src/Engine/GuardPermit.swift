@@ -32,6 +32,13 @@ struct GuardPublicKey: Equatable {
     guard self.encoded == encoded else { throw Self.invalid }
   }
 
+  /// A person can copy this fixed, non-applying preview to the reporter.
+  /// No alias, path, shell syntax, PIN or plan revision comes from a peer.
+  func preview(controller:String,reporter:String) throws -> String {
+    guard FleetID.valid(controller),FleetID.valid(reporter),controller != reporter else { throw Self.invalid }
+    return "agentmeter manage approve-alerts \(controller) --expected-id \(reporter) --recipient \(encoded) --hours 1"
+  }
+
   func seal(_ data:Data) throws -> Data {
     var output = [UInt8](repeating:0,count:384)
     let ok = modulus.withUnsafeBytes { raw in
@@ -86,8 +93,9 @@ struct GuardReviewPermit: Codable, Equatable {
       policy.privateReview = nil
       return ["controller":actor,"effect":"Withdraw private review. The collector will discard the in-memory watch. Existing Fleet permissions stay unchanged."]
     }
-    try options.check(1,Set(["--recipient","--hours","--pin"] + GuardOptions.flagNames),change:true)
+    try options.check(1,Set(["--recipient","--hours","--pin","--expected-id"] + GuardOptions.flagNames),change:true)
     let flags = options.values
+    if let reporter = flags["--expected-id"], reporter != policy.machineID { throw FleetOperator.changed }
     let scope = GuardOptions(Array(flags.keys))
     guard scope.supportedLocally else {
       throw EngineFailure("Sensitive file access notices require a supported Linux or Windows reporter.",2)

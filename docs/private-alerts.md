@@ -20,18 +20,18 @@ Choose **Start private watch**. The session lasts up to 30 minutes. Keep the rev
 **The CLI sets up the watch. The human reads events in Fleet Connect.** An SSH shell, existing AI privacy grant, ordinary Fleet report or successful collector status alone cannot open a report.
 
 1. Check that both computers are running a build with this feature. Use an existing [direct, restricted Fleet enrollment](../FLEET-DIAGNOSTICS.md). Confirm the reporter installation ID. Shared folders, linked hubs and cached summaries have no review route.
-2. On the viewing desktop, select the reporter and open **Security & Privacy → Private alerts**. Set up a recipient and verify your identity. Only the public key and fingerprint are for copying. Compare the full fingerprint on the two machines through a trusted channel.
-3. On the reporter, inspect `agentmeter manage grants`. Use the viewing installation's **controller ID**, not the reporter ID. The grant must have the administrator role with at least `insights,ai-privacy`. Grant only the necessary scopes. Replacing an ordinary grant changes its revision and ends an existing private approval.
-4. Preview the additional approval on the reporter. Substitute the actual values for the capitalized placeholders. The preview does not start a watch.
+2. On the viewing desktop, select the reporter and open **Security & Privacy → Private alerts**. Set up a recipient and verify your identity. Choose **Copy preview command**. The clipboard will contain both installation IDs and the public key. Keep this setup information out of public posts. The command contains no private key, fingerprint confirmation or approval.
+3. On the reporter, inspect `agentmeter manage grants`. Find the viewing installation's **controller ID**. The grant must have the administrator role with at least `insights,ai-privacy`. Grant only the necessary scopes. Replacing an ordinary grant changes its revision and ends an existing private approval.
+4. Review the command and run it on the reporter. It rejects a different installation ID. The preview does not start a watch. To prepare the command manually, replace all three capitalized placeholders.
 
 ```sh
-agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1
+agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1
 ```
 
 5. Check the fingerprint, expiry, controller, optional sources and any replacement warning. Only approve a key that you observed in the trusted desktop app. The reporter cannot independently verify how a recipient protects its private key. Apply the same proposal within five minutes using its displayed revision and the independently checked fingerprint. Any change to the key, controller, duration, scopes or underlying authorization requires a new preview. The expiry is measured from the preview. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
 
 ```sh
-agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
+agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
 ```
 
 6. Start the reporter’s **single** watch with that fingerprint. If it already runs as a service, edit its existing launch arguments and restart that service once. Preserve its other arguments. Do not start another watch. Here is an example for a history collector.

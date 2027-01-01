@@ -5,6 +5,7 @@
 #include "fleet.h"
 #include "GuardRecipient.h"
 #include <LiveGuard.h>
+#include <QCryptographicHash>
 #include <QtConcurrent/QtConcurrentRun>
 #include <atomic>
 #include <memory>
@@ -21,6 +22,20 @@ inline qint64 now() { return QDateTime::currentSecsSinceEpoch(); }
 inline bool validID(const QString &id) {
     static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
     return pattern.match(id).hasMatch();
+}
+// Only offer an exact preview rebuilt from the verified local public key
+// and the current installation IDs. No shell fragments, apply flag or PIN.
+inline bool validSetup(const QJsonObject &setup,const QByteArray &modulus,const QString &reporter) {
+    const auto controller=setup["controller"].toString();
+    if (modulus.size()!=384 || !(modulus.front() & 0x80) || !(modulus.back() & 1) ||
+        !validID(controller) || !validID(reporter) || controller==reporter ||
+        setup["reporter"].toString()!=reporter) return false;
+    const auto key=QStringLiteral("am1_")+QString::fromLatin1(modulus.toBase64(QByteArray::Base64UrlEncoding));
+    const auto pin=QString::fromLatin1(QCryptographicHash::hash(modulus,QCryptographicHash::Sha256).toHex());
+    const auto preview=QStringLiteral("agentmeter manage approve-alerts %1 --expected-id %2 --recipient %3 --hours 1")
+        .arg(controller,reporter,key);
+    return setup["key"].toString()==key && setup["pin"].toString()==pin &&
+           setup["preview"].toString()==preview;
 }
 struct Target {
     bool remote=false;
@@ -214,6 +229,7 @@ class Dialog final : public QDialog {
     QLabel *followStatus=nullptr;
     QPushButton *pair=Diagnostics::action("privatePair",tr("Set up operator key…"),true);
     QPushButton *copy=Diagnostics::action("privateCopy",tr("Copy public key"));
+    QPushButton *copyPreview=Diagnostics::action("privateCopyPreview",tr("Copy preview command"));
     QPushButton *fetch=Diagnostics::action("privateFetch",tr("Check reporter"));
     QPushButton *review=Diagnostics::action("privateReview",tr("Verify and review…"));
     QPushButton *stop=Diagnostics::action("privateStop",tr("Stop"));
@@ -224,7 +240,7 @@ class Dialog final : public QDialog {
     qint64 detailsUntil=0,expires=0,nextPoll=0;
     quint64 generation=0;
     bool busy=false,authenticating=false,pending=false,retired=false;
-    QString session,publicKey;
+    QString session,publicKey,previewCommand;
     // The original packet and any follow-up authority have independent
     // lifetimes. A positive follow-up never renews or opens private details.
     QString followID;
@@ -277,6 +293,7 @@ class Dialog final : public QDialog {
             if (option) option->setEnabled(!busy && !retired && session.isEmpty());
         pair->setVisible(target.remote && !registered);
         copy->setVisible(registered && !show);
+        copyPreview->setVisible(registered && !show && session.isEmpty() && followID.isEmpty());
         fingerprint->setVisible(registered && !show);
         fetch->setVisible(registered && !show);
         if (followOption) {
@@ -290,7 +307,7 @@ class Dialog final : public QDialog {
         stop->setText(target.remote ? tr("End review") : tr("Stop watch"));
         conceal->setVisible(show);
         evidence->setVisible(show);
-        for (auto *button:{arm,pair,copy,fetch,review}) button->setEnabled(!busy && !retired && target.available());
+        for (auto *button:{arm,pair,copy,copyPreview,fetch,review}) button->setEnabled(!busy && !retired && target.available());
     }
     void redact() {
         reviewDeadline.stop();
@@ -344,6 +361,8 @@ class Dialog final : public QDialog {
         if (target.remote) backend.forget();
         recipient.clear();
         publicKey.clear();
+        previewCommand.clear();
+        copyPreview->setText(tr("Copy preview command"));
         fingerprint->clear();
         scope->clear();
         redact();
@@ -393,7 +412,7 @@ class Dialog final : public QDialog {
     }
     void send(const QString &operation) {
         const bool follow=operation=="follow";
-        const bool remote=fetching(operation) || operation=="open" || follow;
+        const bool remote=fetching(operation) || operation=="open" || follow || operation=="recipient";
         if (follow && (!foreground() || busy || followID.isEmpty() || clockTime()>=followUntil ||
                        followDeadline.hasExpired() || recipient.size()!=384)) {
             finishFollow(tr("Automatic checks stopped."));
@@ -498,13 +517,13 @@ class Dialog final : public QDialog {
             const auto pin=result["pin"].toString();
             const auto key=result["key"].toString();
             const auto modulus=decode(result["modulus"]);
-            static const QRegularExpression format("\\A[0-9a-f]{64}\\z");
-            if (modulus.isEmpty() || !format.match(pin).hasMatch() || key.isEmpty() || key.size()>1024 ||
-                key.contains(QRegularExpression("[\\r\\n]"))) {refuse();return;}
+            if (!validSetup(result,modulus,target.identity)) {refuse();return;}
             recipient=modulus;
             publicKey=key;
-            fingerprint->setText(tr("Public key fingerprint\n%1").arg(pin));
-            message(tr("Supply the public key on the reporter and verify the fingerprint. The dedicated alert approval is separate from Insights."));
+            previewCommand=result["preview"].toString();
+            fingerprint->setText(tr("Controller  %1\nReporter  %2\nPublic key fingerprint\n%3")
+                .arg(result["controller"].toString(),target.identity,pin));
+            message(tr("The preview contains both IDs and the public key. Run it on the reporter and compare the IDs and full fingerprint. The one-hour proposal grants no access until separately approved."));
             controls();
             return;
         }
@@ -800,6 +819,9 @@ public:
         }
         fingerprint->setTextInteractionFlags(Qt::NoTextInteraction);
         card->addWidget(fingerprint);
+        copyPreview->setMinimumHeight(typeSize(36));
+        copyPreview->setAccessibleDescription(tr("Copy a one-hour proposal for this reporter. Contains the installation IDs and public key. No changes are applied."));
+        card->addWidget(copyPreview,0,Qt::AlignLeading);
         evidence->setTextInteractionFlags(Qt::NoTextInteraction);
         evidence->setContextMenuPolicy(Qt::NoContextMenu);
         card->addWidget(evidence);
@@ -816,8 +838,16 @@ public:
         });
         connect(review,&QPushButton::clicked,this,[this]{request(target.remote ? "open":"review");});
         connect(copy,&QPushButton::clicked,this,[this] {
-            if (foreground() && !busy && !detailsUntil && !publicKey.isEmpty())
+            if (foreground() && !busy && !detailsUntil && !publicKey.isEmpty()) {
+                copyPreview->setText(tr("Copy preview command"));
                 QApplication::clipboard()->setText(publicKey);
+            }
+        });
+        connect(copyPreview,&QPushButton::clicked,this,[this] {
+            if (!foreground() || busy || detailsUntil || !session.isEmpty() || !followID.isEmpty() ||
+                previewCommand.isEmpty()) return;
+            QApplication::clipboard()->setText(previewCommand);
+            copyPreview->setText(tr("Copied preview command"));
         });
         connect(stop,&QPushButton::clicked,this,[this]{end();});
         connect(conceal,&QPushButton::clicked,this,&Dialog::dismissDetails);

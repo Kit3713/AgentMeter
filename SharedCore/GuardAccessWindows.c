@@ -114,7 +114,9 @@ static void *render_context(void) {
 }
 
 static bool subscribe(Source *source,const wchar_t *query) {
-    source->signal=CreateEventW(NULL,TRUE,FALSE,NULL);
+    // Start with a drain as in the Windows pull-subscription contract.
+    // The subscription itself is still future-only.
+    source->signal=CreateEventW(NULL,TRUE,TRUE,NULL);
     if (!source->signal) return false;
     source->subscription=EvtSubscribe(NULL,source->signal,L"Security",query,NULL,NULL,NULL,
                                      EvtSubscribeToFutureEvents|EvtSubscribeStrict);
@@ -140,9 +142,12 @@ static int ready(Source *source) {
 static int next_record(Source *source,void *context,Evidence *record) {
     DWORD received=0;
     EVT_HANDLE event=NULL;
-    if (!EvtNext(source->subscription,1,&event,0,0,&received)) {
+    if (!EvtNext(source->subscription,1,&event,5,0,&received)) {
         DWORD error=GetLastError();
-        return error==ERROR_NO_MORE_ITEMS || error==ERROR_TIMEOUT ? 0 : -1;
+        // A timeout is not a drained queue. Check again on the next
+        // bounded poll even if no additional matching object arrives.
+        if (error==ERROR_TIMEOUT) return SetEvent(source->signal) ? 0 : -1;
+        return error==ERROR_NO_MORE_ITEMS ? 0 : -1;
     }
     if (!event) return -1;
     EVT_VARIANT fields[4];
@@ -190,8 +195,8 @@ static bool event_filter(wchar_t *query,size_t capacity,const wchar_t *profile,s
     if (!query || !capacity || !profile || !literal(profile) || index>=LEN(targets)) return false;
     int n=swprintf(query,capacity,
         L"*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4663 and Version=1]"
-        L" and EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='%ls%ls'"
-        L" and band(Data[@Name='AccessMask'],1)]]",profile,targets[index].suffix);
+        L" and EventData[Data[@Name='ObjectType']='File'] and EventData[Data[@Name='ObjectName']='%ls%ls']"
+        L" and EventData[band(Data[@Name='AccessMask'],1)]]",profile,targets[index].suffix);
     return n>0 && (size_t)n<capacity;
 }
 
