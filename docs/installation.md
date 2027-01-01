@@ -66,6 +66,8 @@ swift run agentmeter impact --sample --sort write --limit 5
 
 ## Get started on macOS
 
+**On macOS 27.3 or earlier**, the 0.9.2, 0.9.3 and 0.9.4 Mac downloads do not open. They were built for macOS 27.4 by mistake. Until a corrected download is published, [build from source](#build-from-source).
+
 The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) and read the signing status for that version. Quit any previous copy of AgentMeter before updating.
 
 - **Installer** — The PKG puts AgentMeter.app in /Applications. Open the app once from Applications to review data sources.
