@@ -94,6 +94,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
     <div class="measure-notes">
       <p class="kicker">{{icon:lock}} 0.9.5 in development</p>
       <h2>What changed while you were working?</h2>
+      <p>Start with the first reading. A saved rule may already name a sensitive location, or an MCP tool may use an unpinned package. The development build flags supported examples before comparing later snapshots. It does not open the files named in a rule.</p>
       <p>A coding tool used to ask before running commands. Now its saved rule says it can run them without asking. The new <strong>Security &amp; Privacy</strong> tab lets you compare those readings on one computer.</p>
       <p>Turn on <strong>Watch changes</strong> to compare snapshots every 30 seconds while the view is open. The comparison stays in memory. A change can tell you what to review, but it cannot identify who changed a setting or show whether a command ran.</p>
       <p>For Fleet, the viewer checks reports it already has permission to read. A shared summary can show process counts. Detailed settings need a separate grant.</p>
@@ -107,6 +108,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
   <section class="measure-full measure-rule" id="roadmap">
     <p class="kicker">{{icon:fleet}} Planned work</p>
     <h2>Follow a task across the programs it starts</h2>
+    <p>Compare <a href="{{repo}}/blob/main/docs/security-coverage.md">what AgentMeter can verify for each risk</a>, from credential access to device profiling. A saved rule is evidence of configuration. An observed file read and proof of a transfer are separate questions.</p>
     <p>Tests on Linux observed a test program reading its own file. On Windows, a cooperating helper let us check a read against independent counters. Both tests used disposable files. Seeing an arbitrary app read a sensitive file remains unverified. The Mac observer still needs Apple’s approval and local consent.</p>
     <p>The goal is an opt-in observer that can follow a helper, recognize a sensitive read or permission change and explain why a sequence deserves human review. A new connection after a read would still leave the contents of encrypted traffic unknown.</p>
     <p>We plan to keep sensitive evidence on the host and require separate human authentication and a revocable Fleet permission. Existing grants and agent plugins receive no incident stream. The design depends on a trusted operating system and cannot see inside a remote provider.</p>

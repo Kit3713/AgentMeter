@@ -387,6 +387,7 @@ test('security distinguishes snapshots from offline rules and links to each plat
   assert.ok(help.includes('href="/security/#coverage"') && index.includes('/security/'))
   assert.ok(security.includes('Simulated Linux server'))
   assert.ok(security.includes('0.9.5 in development') && security.includes(repo+'/issues/33'))
+  assert.ok(security.includes(repo+'/blob/main/docs/security-coverage.md'))
   assert.ok(security.includes('src="/security-preview.png"'))
   assert.equal((await get('/security-preview.png')).status,200)
   for(const title of ['Process tree','TCP connections','Saved configuration','OS events','Agent hooks','Destination flows'])
