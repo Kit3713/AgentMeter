@@ -111,7 +111,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
       <h2 id="private-title">Review a server’s alerts from your desktop</h2>
       <p>A build just finished on your Linux server. Was your home environment file accessed? The optional watch keeps the latest notice in each category for up to 15 minutes, even after a program closes.</p>
       <p>The server’s single CLI collector holds recent notices in memory. In <strong>Fleet Connect</strong>, choose the server and open <strong>Security &amp; Privacy → Private alerts</strong>. The reporter sends a sealed summary to one approved desktop.</p>
-      <p>Verify your identity there to see the details. The reporter checks access again. Ordinary commands, agent plugins and existing Fleet grants cannot open the report.</p>
+      <p>Check the installation IDs and public key fingerprint when pairing. Verify your identity on the desktop to open a report. The server rechecks access each time. Ordinary commands, agent plugins and existing Fleet grants cannot open the report.</p>
       <div class="guide-links">
         <a href="{{repo}}/wiki/Private-alerts">Setup and limits</a>
         <a href="{{repo}}/issues/21">Follow private review</a>
@@ -134,8 +134,8 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
   </section>
   <div class="measure-band">
     <section><h3>Linux</h3><p>A separate test process read seven harmless stand-in files. The optional watcher reported access in all four categories. Other software can trigger the same notices.</p></section>
-    <section><h3>Windows</h3><p>Directory and temporary registry tests passed. Optional file access checks rely on existing Windows auditing. Live audit delivery still needs verification.</p></section>
-    <section><h3>macOS</h3><p>Selected settings changes can trigger notices. This Mac can also review a Linux reporter. Apple’s Endpoint Security approval is still pending.</p></section>
+    <section><h3>Windows</h3><p>A <a href="{{repo}}/actions/runs/53089890822/job/164398755781">Windows test channel</a> delivered all six matching test events and excluded 18 others. File access checks depend on existing Windows auditing. Live audit delivery still needs verification.</p></section>
+    <section><h3>macOS</h3><p>The Mac app can flag selected settings changes and review an approved Linux or Windows reporter. Apple’s Endpoint Security approval is still pending.</p></section>
   </div>
   <section class="measure-full measure-rule" id="roadmap">
     <p class="kicker">{{icon:fleet}} Planned work</p>

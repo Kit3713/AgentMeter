@@ -392,6 +392,9 @@ test('security distinguishes snapshots from offline rules and links to each plat
   assert.ok(security.includes('id="private-alerts"') && security.includes('Simulated report'))
   assert.ok(security.includes(repo+'/wiki/Private-alerts'))
   assert.ok(security.includes('Live audit delivery still needs verification'))
+  assert.ok(security.includes('installation IDs and public key fingerprint'))
+  assert.ok(security.includes(repo+'/actions/runs/53089890822/job/164398755781'))
+  assert.ok(security.includes('six matching test events and excluded 18 others'))
   assert.equal((await get('/security-preview.png')).status,200)
   for(const title of ['Process tree','TCP connections','Saved configuration','OS events','Agent hooks','Destination flows'])
     assert.ok(security.includes('<dt>'+title+'</dt>'))
@@ -399,7 +402,7 @@ test('security distinguishes snapshots from offline rules and links to each plat
       'agentmeter doctor --machine studio --privacy --inspect --json','ai-privacy','insights','15 minutes',
       'remain unmeasured',docs+'/docs/behavior-monitoring.md',docs+'/Tests/ObserverScenarios.swift',
       repo+'/security/advisories/new',repo+'/projects'])assert.ok(security.includes(text),text)
-  assert.equal((security.match(/\/actions\/runs\/\d+\/job\/\d+/g)||[]).length,3)
+  assert.equal((security.match(/\/actions\/runs\/\d+\/job\/\d+/g)||[]).length,4)
   assert.ok(security.includes('https://github.com/users/Kit3713/projects/1'))
   assert.ok(help.includes('https://github.com/users/Kit3713/projects/2'))
   for(const number of [24,25,26,27])assert.ok(help.includes('href="'+repo+'/issues/'+number+'"'))

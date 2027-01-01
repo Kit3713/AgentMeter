@@ -31,6 +31,10 @@ Evaluate supported high-risk settings on the first explicit privacy review, then
 - Keep new watch comparisons in memory. Do not retain rule bodies, command arguments, credentials, identifiers or private file paths in the comparison. Current Fleet summaries, scoped configuration reviews and future incidents are separate. Private review uses a dedicated desktop verification step, short in-memory retention and a separate revocable Fleet approval. CLI-only reporters use Fleet Connect for viewing. Ordinary agent interfaces must never receive it.
 - Future observer work must stay opt-in, use the smallest necessary privileges, disclose collection and avoid default telemetry. Do not add blocking without a separately reviewed design and live validation.
 
+## How we checked Windows event delivery
+
+In the [Windows delivery test](https://github.com/Kit3713/AgentMeter/actions/runs/53089890822/job/164398755781), a dedicated temporary provider emitted 24 synthetic records. The receiver accepted all six matching records and rejected all 18 controls. The controls used other object names, object types and access rights. The test exercised real Windows delivery and the [same numeric field decoder](https://github.com/Kit3713/AgentMeter/blob/a12c886f9f59af44a3fa98ec46218ff648e5b45f/SharedCore/GuardAccessWindows.c) that the development build uses. It never opened the Security channel or any named object. This result cannot establish whether a real system has the necessary audit policy, rights or event coverage.
+
 ## Evidence required to expand coverage
 
 For each OS publish the OS build, permission level, supported source, exact test scope, positive and negative controls, losses, false positives, CPU, memory, disk overhead and delay. Report failed or unsupported operations separately. Test across vendors, direct clients, local model helpers, unknown programs, selected hosts, headless reporters and stale or revoked connections.
