@@ -2150,8 +2150,11 @@ extension MachineDashboardPanels {
       }
     }
     precondition(AIPrivacyEvidence.checked(evidence.json,platform:os,now:stamp) == evidence)
+    let coverage = AIObserverCoverage(sample:os == "Linux" ? .headlessPartial:.dashboard,
+      observedAt:stamp,asOf:stamp,now:now,historical:historical,review:detailed ? evidence:nil).json
     return AIPrivacyReport(evidence:evidence,platform:os,scope:managed ? "cached":"local",asOf:stamp,now:now,
-      historical:historical,detailed:detailed,tools:["codex":"0.89.0","claude":"2.1.12","ollama":"0.12.1"]).json
+      historical:historical,detailed:detailed,tools:["codex":"0.89.0","claude":"2.1.12","ollama":"0.12.1"],
+      observerCoverage:coverage).json
   }
 
   static func verifyPrivacyDisplay() {
@@ -2159,6 +2162,26 @@ extension MachineDashboardPanels {
       AIPrivacyDisplay(input,managed:managed).tools.flatMap { $0.sections.flatMap { $0.rows.compactMap(\.control) } }
     }
     let current = privacyReport()
+    var legacy = current
+    legacy["observerCoverage"] = nil
+    precondition(AIPrivacyDisplay(legacy,managed:false).coverage.isEmpty)
+    for managed in [false,true] {
+      let report = managed ? privacyReport(managed:true,historical:true,platform:"Linux"):current
+      let rows = AIPrivacyDisplay(report,managed:managed).coverage
+      let supplied = (report["observerCoverage"] as? ObjectMap)?["rows"] as? [ObjectMap]
+      precondition(!rows.isEmpty && rows.count == supplied?.count)
+      for (reading,raw) in zip(rows,supplied ?? []) {
+        precondition(reading.title == raw["title"] as? String && reading.value == raw["value"] as? String)
+        precondition(reading.note == raw["note"] as? String && reading.control == nil)
+      }
+    }
+    var empty = current
+    empty["apps"] = [ObjectMap]()
+    empty["observerCoverage"] = ["rows":[["title":"Missing value"],
+      ["title":"Example","value":"Unknown","control":"camera","action":"Open","state":"review"]]]
+    let coverageOnly = AIPrivacyDisplay(empty,managed:false)
+    precondition(coverageOnly.tools.isEmpty && coverageOnly.coverage.count == 1)
+    precondition(coverageOnly.coverage.first?.control == nil && coverageOnly.coverage.first?.state == "info")
     let tools = AIPrivacyDisplay(current,managed:false).tools
     precondition(tools.first?.id == "codex" && Set(tools.map(\.id)) == ["codex","claude","ollama"])
     precondition(tools[0].active == true && tools[1].active == nil)

@@ -144,6 +144,12 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
       - run: swift --version
+      - name: Replay first-run AI behavior and observer coverage fixtures
+        run: python3 -B Tests/observer_scenarios.py
+        if: runner.os != 'Windows'
+      - name: Replay first-run AI behavior and observer coverage fixtures on Windows
+        run: python -B Tests/observer_scenarios.py
+        if: runner.os == 'Windows'
       - name: Verify Windows process lifetime and loopback listener classification
         if: runner.os == 'Windows'
         shell: pwsh

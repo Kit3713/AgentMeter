@@ -71,7 +71,6 @@ extension DeveloperDiagnostics {
     if let explanation = center["note"] as? String,!notes.contains(explanation) { notes.append(explanation) }
     panel["notes"] = notes + (panel["notes"] as? [String] ?? [])
     decorate(&panel,center:&center,raw:raw,scope:scope,historical:context.historical,at:at)
-    result["display"] = panel
     result["updateCenter"] = center
     if !updatesOnly {
       let platform = raw["platform"] as? String ?? ""
@@ -84,9 +83,17 @@ extension DeveloperDiagnostics {
         // operating-system settings, even when its inventory is incomplete.
         evidence = report.activity
       }
+      let authorized = query.privacy && (scope == "local" || result["privacyPermissions"] != nil)
+      let coverage = AIObserverCoverage(sample:report.sample,
+        observedAt:(raw["counters"] as? ObjectMap)?["observed"] as? Int,
+        asOf:stamp,now:at,historical:context.historical,review:authorized ? evidence:nil).json
+      AIObserverCoverage.append(coverage,to:&panel)
+      result["observerCoverage"] = coverage
       result["privacy"] = AIPrivacyReport(evidence:evidence,platform:platform,scope:scope,asOf:stamp,now:at,
-        historical:context.historical,detailed:query.privacy,tools:raw["tools"] as? [String:String] ?? [:]).json
+        historical:context.historical,detailed:query.privacy,tools:raw["tools"] as? [String:String] ?? [:],
+        observerCoverage:coverage).json
     }
+    result["display"] = panel
     result["ageSeconds"] = max(0,at-((result["asOf"] as? Int) ?? at))
     return result
   }
@@ -96,6 +103,7 @@ extension DeveloperDiagnostics {
   private struct Observation {
     var data:ObjectMap
     var activity = AIPrivacyEvidence()
+    var sample:AIObserverCoverage.Sample?
   }
 
   static func observation(machine:String?,refresh:Bool,now:Int) throws -> ObjectMap {
@@ -105,9 +113,10 @@ extension DeveloperDiagnostics {
   private static func observe(machine:String?,refresh:Bool,now:Int,privacy:Bool = false,pull:Bool = false,
                               inspectAgy:Bool = false) throws -> Observation {
     guard let machine else {
-      let raw = capture(now:now)
+      var sample:AIObserverCoverage.Sample?
+      let raw = capture(now:now) { sample = $0 }
       guard checked(raw,at:now) != nil else { throw EngineFailure("The local system report is incomplete.",2) }
-      return Observation(data:["schema":1,"host":"This computer","asOf":now,"source":"local","doctor":raw])
+      return Observation(data:["schema":1,"host":"This computer","asOf":now,"source":"local","doctor":raw],sample:sample)
     }
     let inventory = MachineReport.combined(MachineReport.folder,now:now)
     let exact = inventory.items.contains { $0.machineID == machine }
@@ -162,7 +171,8 @@ extension DeveloperDiagnostics {
         result["freshUntil"] = min(host.timestamp+151,(meta["freshUntil"] as? Int) ?? expires)
         result["asOf"] = doc["asOf"]
         result["ageSeconds"] = max(0,now-observed)
-        return Observation(data:result,activity:activity)
+        let marker = (scoped["observerCoverage"] as? ObjectMap)?["sample"] as? String
+        return Observation(data:result,activity:activity,sample:marker.flatMap(AIObserverCoverage.Sample.init(rawValue:)))
       }
     }
     var counters:ObjectMap = ["observed":host.timestamp]

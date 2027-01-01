@@ -9,7 +9,7 @@ enum DeveloperDiagnostics {
     agentmeter doctor [--machine HOST] --privacy [--inspect] [--json]
     agentmeter doctor [--machine HOST] --defer ID --version VERSION [--apply] [--json]
     agentmeter doctor [--machine HOST] --restore ID --version VERSION [--apply] [--json]
-    Review developer tools, GPU support and recent system counters.
+    Review developer tools, GPU support, recent counters and observation coverage.
     Reads local metadata and existing Fleet receipts. A refresh checks public
     versions on GitHub, npm, PyPI, Homebrew, Microsoft, Google, Cursor, Grok and LM Studio.
     This check does not install software.
@@ -44,7 +44,7 @@ enum DeveloperDiagnostics {
   static func validInstallation(_ id:String,_ value:String) -> Bool {
     tools.contains(id) && (safeVersion(value) || (["agy","grok"].contains(id) && value == "Unknown"))
   }
-  static func capture(now:Int) -> ObjectMap {
+  static func capture(now:Int,observer:(AIObserverCoverage.Sample) -> Void = { _ in }) -> ObjectMap {
     var row:ObjectMap = ["schema":1,"asOf":now,"platform":FleetInspection.platformName,"version":AM_VERSION]
     var observed = ObjectMap()
     var versions = [String:String]()
@@ -56,14 +56,16 @@ enum DeveloperDiagnostics {
       versions = DeveloperTools.installed()
       row["system"] = DeveloperSystem.read(now:now).json
     }
-    if let load = ResourceCapture.savedImpact(at:now)?.load, (now-90...now+5).contains(load.t) {
+    if let saved = ResourceCapture.savedObservation(at:now), (now-90...now+5).contains(saved.impact.load.t) {
+      let load = saved.impact.load
+      observer(.init(saved.impact,source:saved.source))
       observed["observed"] = load.t
       if load.physical > 0 { observed["physicalBytes"] = load.physical }
       observed["availableBytes"] = load.availableMemory
       observed["swapBytes"] = load.swap
       observed["systemCPUPercent"] = MachineReport.cpu(load.systemCPU)
       observed["systemGPUPercent"] = MachineReport.cpu(load.systemGPUPercent)
-    }
+    } else { observer(.unavailable) }
     row["tools"] = versions.filter { validInstallation($0.key,$0.value) }
     row["counters"] = observed
     return row

@@ -7,7 +7,8 @@ enum FleetToolReports {
   static func export(_ query:FleetToolQuery,now:Int,key:[UInt8],
                      inspectionFormat:FleetRequest.InspectionFormat? = .expanded,
                      quotaPace:Bool = true,resourceScope:Bool = true,retainedStorage:Bool = true,
-                     energyBudget:Bool = true,labEnergy:([LabEnergyReceipt]?) -> Void = { _ in },
+                     energyBudget:Bool = true,observer:(AIObserverCoverage.Sample) -> Void = { _ in },
+                     labEnergy:([LabEnergyReceipt]?) -> Void = { _ in },
                      deviceScopes:([FleetInspection.DevicePowerScope?]?) -> Void = { _ in }) throws -> ObjectMap {
     guard query.valid(at:now), key.count == 32,
           !query.explainQuota || (quotaPace && inspectionFormat == .expanded) else { throw FleetTools.invalid }
@@ -25,7 +26,7 @@ enum FleetToolReports {
     let raw:ObjectMap
     switch query.name {
     case .timers: raw = try FleetToolTimers.read(query,at:now)
-    case .doctor: raw = ["asOf":now,"doctor":DeveloperDiagnostics.capture(now:now)]
+    case .doctor: raw = ["asOf":now,"doctor":DeveloperDiagnostics.capture(now:now,observer:observer)]
     case .storage, .writers, .health, .footprint, .folders, .budget:
       raw = try StorageDisclosure.$fleetKey.withValue(key) {
         switch query.name {

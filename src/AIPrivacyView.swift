@@ -75,6 +75,7 @@ struct AIPrivacyDisplay {
   }
 
   let tools:[Tool]
+  let coverage:[Reading]
   let summary:String
   let note:String
   let historical:Bool
@@ -88,6 +89,14 @@ struct AIPrivacyDisplay {
     historical = expired || Self.flag(report["historical"]) != false || report["state"] as? String == "historical"
     summary = report["summary"] as? String ?? ""
     note = report["note"] as? String ?? ""
+    // Coverage describes the reporter, independent of the selected app.
+    // These explanatory rows never offer a local settings action.
+    let sensors = report["observerCoverage"] as? ObjectMap
+    coverage = (sensors?["rows"] as? [ObjectMap] ?? []).compactMap { row in
+      guard let title = row["title"] as? String, !title.isEmpty,
+            let value = row["value"] as? String, !value.isEmpty else { return nil }
+      return Reading(title:title,value:value,note:row["note"] as? String ?? "",state:"info",control:nil)
+    }
     let detailed = Self.flag(report["detailed"]) == true
     let local = detailed && !managed && !historical && report["platform"] as? String == "macOS"
     var identities = Set<String>()
@@ -213,7 +222,7 @@ struct AIPrivacyView:View {
     }
   }
 
-  private func evidence(_ row:AIPrivacyDisplay.Reading) -> some View {
+  private func evidence(_ row:AIPrivacyDisplay.Reading,showIndicator:Bool = true) -> some View {
     let review = row.state == "review"
     let indicator:String
     switch row.state {
@@ -227,8 +236,10 @@ struct AIPrivacyView:View {
     let value = Text(verbatim:row.value).monospacedDigit().fontWeight(.medium)
       .foregroundStyle(review ? .orange:primaryText)
     return HStack(alignment:.firstTextBaseline,spacing:10) {
-      Image(systemName:indicator).foregroundStyle(review ? .orange : soft).frame(width:16)
-        .accessibilityHidden(true)
+      if showIndicator {
+        Image(systemName:indicator).foregroundStyle(review ? .orange : soft).frame(width:16)
+          .accessibilityHidden(true)
+      }
       VStack(alignment:.leading,spacing:5) {
         ViewThatFits(in:.horizontal) {
           HStack(alignment:.firstTextBaseline,spacing:14) {
@@ -387,7 +398,7 @@ struct AIPrivacyView:View {
     }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).modifier(Panel())
   }
 
-  var body:some View {
+  @ViewBuilder private var applications:some View {
     if let tool = display.tools.first(where:{ $0.id == selected }) ?? display.tools.first {
       GeometryReader { space in
         if space.size.width >= 760 && space.size.height >= 365 {
@@ -405,6 +416,24 @@ struct AIPrivacyView:View {
     } else {
       ContentUnavailableView("No app details available",systemImage:"app.dashed",
         description:Text(verbatim:[display.summary,display.note].filter { !$0.isEmpty }.joined(separator:" ")))
+    }
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:8) {
+      if !display.coverage.isEmpty {
+        DisclosureGroup("Monitoring coverage") {
+          ScrollView {
+            VStack(alignment:.leading,spacing:4) {
+              ForEach(display.coverage.indices,id:\.self) { index in
+                if index > 0 { Divider() }
+                evidence(display.coverage[index],showIndicator:false)
+              }
+            }.padding(.horizontal,10)
+          }.frame(maxHeight:220)
+        }.accessibilityIdentifier("privacy.monitoringCoverage")
+      }
+      applications
     }
   }
 }

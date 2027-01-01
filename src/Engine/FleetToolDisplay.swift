@@ -291,7 +291,8 @@ struct FleetToolDisplay {
     var doctor:Row?
     switch query.name {
     case .doctor:
-      let panel = DeveloperDiagnostics.display(object("doctor"),now:now)
+      var panel = DeveloperDiagnostics.display(object("doctor"),now:now)
+      if let coverage = result["observerCoverage"] as? Row { AIObserverCoverage.append(coverage,to:&panel) }
       doctor = panel
       rows += panel["rows"] as? [Row] ?? []
       notes += panel["notes"] as? [String] ?? []

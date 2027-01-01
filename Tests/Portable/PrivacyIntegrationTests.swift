@@ -220,6 +220,11 @@ final class PrivacyIntegrationTests:XCTestCase {
         XCTAssertEqual(denied["source"] as? String,"shared")
         XCTAssertNil(denied["expiresAt"])
         XCTAssertFalse(try text(denied).contains("Build tool"))
+        let coverage = try XCTUnwrap(denied["observerCoverage"] as? Row)
+        let sensors = try XCTUnwrap(coverage["rows"] as? [Row])
+        XCTAssertEqual(sensors.count,6)
+        XCTAssertNil(coverage["sample"])
+        XCTAssertTrue(sensors.allSatisfy { $0["state"] as? String == "unknown" && $0["observedAt"] == nil })
       }
     }
   }

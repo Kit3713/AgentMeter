@@ -494,6 +494,26 @@ private:
     }
 
 
+    void monitoringCoverage(QVBoxLayout *layout,const QJsonObject &coverage) {
+        // Coverage belongs to the computer. Never interpret these rows as
+        // per-app findings, permission controls or requests to collect data.
+        QVBoxLayout *body=nullptr;
+        for (const QJsonValue row : coverage.value("rows").toArray()) {
+            const auto title=row["title"].toString();
+            const auto value=row["value"].toString();
+            if (title.isEmpty() || value.isEmpty()) continue;
+            if (!body) body=Diagnostics::disclosure(Diagnostics::group(layout),expanded,
+                "privacyMonitoringCoverage",tr("Monitoring coverage"));
+            auto *reading=Diagnostics::title(title+" · "+value,14);
+            reading->setObjectName("privacyCoverageReading");
+            body->addWidget(reading);
+            const auto note=row["note"].toString();
+            if (!note.isEmpty()) {
+                reading->setAccessibleDescription(note);
+                body->addWidget(Diagnostics::label(note));
+            }
+        }
+    }
     void permissions(QVBoxLayout *layout) {
         auto *back=Diagnostics::action("closePrivacy",tr("← Overview"));
         connect(back,&QPushButton::clicked,this,[this]{setPrivacy(false);});
@@ -510,6 +530,7 @@ private:
             (actions.expired || actions.report.value("source")=="shared" || !data.value("detailed").toBool())) {
             layout->addWidget(button("diagnosticAccess",tr("View access…"),viewAccess),0,Qt::AlignLeading);
         }
+        if (actions.readable()) monitoringCoverage(layout,data.value("observerCoverage").toObject());
         if (!actions.readable() || !data.value("detailed").toBool()) {
             if (!actions.busy) layout->addWidget(Diagnostics::label(data.value("note").toString(
                 tr("Detailed AI tool permissions are unavailable for this report.")),"privacyNotice"));

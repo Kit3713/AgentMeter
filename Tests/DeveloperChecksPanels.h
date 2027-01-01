@@ -130,6 +130,11 @@ inline QJsonObject example(const QJsonObject &machine={}) {
 inline QJsonObject privacyFixture() {
     return QJsonDocument::fromJson(R"fixture({
         "summary":"3 detected tools · Review Claude Code settings","support":"Synthetic permission summary",
+        "observerCoverage":{"rows":[
+            {"title":"Process sampling","value":"Partial snapshot · 18 s old","note":"Short runs can be missed.",
+             "state":"review","control":"files","action":"Open Settings"},
+            {"title":"Network sampling","value":"Unavailable","note":"No reading from this host."},
+            {"sensor":"missing-display-text"}]},
         "detailed":true,"canInspect":true,"platform":"Linux","apps":[
             {"id":"claude","name":"Claude Code","version":"3.1.0","state":"review","status":"Review settings",
              "summary":"Saved preferences for this user","sections":[
@@ -434,6 +439,19 @@ inline bool run() {
             !DiagnosticTest::clickAt(control("openPrivacy"),QPoint(4,4))) return fail(__LINE__);
         if (!ready() || !log->last().contains("--privacy") || log->last().contains("--inspect") ||
             !capture("privacy") || !click("copyCheckSummary") || copy!="Synthetic permission summary") return fail(__LINE__);
+        checkpoint="monitoring-coverage";
+        const auto priorCalls=log->count();
+        auto *coverage=control("privacyMonitoringCoverage");
+        const auto readings=panel->findChildren<QLabel *>("privacyCoverageReading");
+        if (!coverage || coverage->accessibleName()!="Monitoring coverage" || readings.size()!=2 ||
+            coverage->isChecked() || readings.first()->isVisible() || !DiagnosticTest::disclosure(coverage) ||
+            !click("privacyMonitoringCoverage") || !readings.first()->isVisible() ||
+            readings.first()->text()!="Process sampling · Partial snapshot · 18 s old" ||
+            readings.first()->textFormat()!=Qt::PlainText ||
+            readings.first()->accessibleDescription()!="Short runs can be missed." ||
+            readings.last()->text()!="Network sampling · Unavailable" || control("privacySettingAction") ||
+            !click("privacyMonitoringCoverage") || readings.last()->isVisible() || log->count()!=priorCalls)
+            return fail(__LINE__);
         if (!click("diagnosticRecheck") || (!local && !confirm(true,"Insights")) || !ready() ||
             !log->last().contains("--inspect") || !log->last().contains("--privacy") || !click("closePrivacy")) return fail(__LINE__);
         panel->setView(1);
@@ -671,9 +689,26 @@ inline bool run() {
         if (!local) {
             panel->setView(0);
             if (!click("openPrivacy") || !ready() || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
+            checkpoint="historical-coverage";
+            auto historical=privacyFixture();
+            historical["detailed"]=false;
+            historical["historical"]=true;
+            panel->actions.report["privacy"]=historical;
+            panel->actions.report["fresh"]=false;
+            panel->actions.changed();
+            if (!click("privacyMonitoringCoverage") || panel->findChild<QWidget *>("privacyReport") ||
+                panel->findChildren<QLabel *>("privacyCoverageReading").size()!=2) return fail(__LINE__);
+            historical.remove("observerCoverage");
+            panel->actions.report["privacy"]=historical;
+            panel->actions.changed();
+            if (control("privacyMonitoringCoverage")) return fail(__LINE__);
+            panel->actions.report["privacy"]=privacyFixture();
+            panel->actions.changed();
+            if (!control("privacyMonitoringCoverage") || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
             checkpoint="revoked-privacy";
             panel->actions.revoke();
-            if (control("system-capacity") || control("copyCheckSummary") || panel->actions.readable() ||
+            if (control("system-capacity") || control("copyCheckSummary") || control("privacyMonitoringCoverage") ||
+                panel->actions.readable() ||
                 panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
         }
     }

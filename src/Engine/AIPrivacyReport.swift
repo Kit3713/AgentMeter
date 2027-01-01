@@ -12,6 +12,7 @@ struct AIPrivacyReport {
   let asOf:Int,now:Int
   let historical:Bool, detailed:Bool
   let tools:[String:String]
+  var observerCoverage:Row?
 
   var local:Bool { scope == "local" }
   var share:Bool { scope == "shared" }
@@ -348,10 +349,15 @@ extension AIPrivacyReport {
     let support = ["AI privacy · \(platform) · \(origin)",summary,
                    "\(active) with recent process evidence · \(max(0,now-asOf)) s old",
                    "This summary omits app names, policy values, network details and account data."].joined(separator:"\n")
-    return ["schema":1,"title":"Privacy & permissions","summary":summary,"note":note,"support":support,
+    var result:Row = ["schema":1,"title":"Privacy & permissions","summary":summary,"note":note,"support":support,
       "platform":platform,"asOf":asOf,"source":origin,"historical":historical,"detailed":detailed,
       "state":historical ? "historical":count == 0 ? "unknown":review > 0 ? "review":"info",
       "canInspect":true,"reviewCount":review,"detected":count,"apps":apps]
+    if let observerCoverage, let explanation = observerCoverage["summary"] as? String {
+      result["observerCoverage"] = observerCoverage
+      result["note"] = note + " " + explanation
+    }
+    return result
   }
 
   static func text(_ result:Row) -> String {
@@ -359,6 +365,12 @@ extension AIPrivacyReport {
     var lines = [[doc["title"],result["host"],doc["platform"],doc["source"]].compactMap { $0 as? String }.joined(separator:" · ")]
     if let when = doc["asOf"] as? Int { lines.append(dateAt(when).formatted(date:.abbreviated,time:.standard)) }
     lines += [doc["summary"],doc["note"]].compactMap { $0 as? String }
+    if let coverage = doc["observerCoverage"] as? Row, let sensors = coverage["rows"] as? [Row] {
+      lines.append("Observation coverage")
+      for row in sensors {
+        lines.append("  " + ["title","value","note"].compactMap { row[$0] as? String }.joined(separator:" · "))
+      }
+    }
     for app in doc["apps"] as? [Row] ?? [] {
       lines.append("")
       lines.append([app["name"],app["status"],app["summary"]].compactMap { $0 as? String }.joined(separator:" · "))

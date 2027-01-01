@@ -1,5 +1,7 @@
 # Review AI app privacy
 
+**Development branch** · [Monitoring coverage](behavior-monitoring.md) explains the source and age of each observation and which sensors are unavailable. The experimental behavior tests use synthetic records. They do not enable continuous surveillance.
+
 Open **Diagnostics → Overview → Privacy & permissions**. Select an app, then **Show review** to jump to a setting or observation that deserves a closer look. A review marker is a suggestion to check scope. It does not mean an app disclosed your data.
 
 Choose **Observed activity** to start with behavior. For example, if you intended to run a local model, look for **Remote execution** in the Local AI feed. Then check the runtime’s cloud setting and the network observations. A server bound beyond loopback may be intentional on a shared machine. An established connection alone cannot tell you whether a model request left the computer.

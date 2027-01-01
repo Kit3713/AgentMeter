@@ -27,6 +27,9 @@ struct FleetInspection:Codable {
   // Optional even for new peers. Only granted updater methods may carry
   // the remaining duplicate guard. The reporter enforces it independently.
   var toolRetryAt:[String:Int]?
+  // Optional envelope field. Keep the v1 Doctor payload readable by older
+  // clients. There is no sensor configuration, detection or identity here.
+  var observerSample:AIObserverCoverage.Sample?
   static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
@@ -97,6 +100,7 @@ struct FleetInspection:Codable {
   #endif
 
   func valid(at now:Int) -> Bool {
+    if observerSample != nil && (query.name != .doctor || unavailable != nil) { return false }
     if let toolMethods {
       guard toolUpdates == true, !toolMethods.isEmpty, toolMethods.count <= DeveloperDiagnostics.tools.count,
             toolMethods.allSatisfy({ FleetToolUpgrade.supported(method:$0.value,tool:$0.key,platform:platform) }) else { return false }
@@ -180,12 +184,14 @@ struct FleetInspection:Codable {
     var additional:[String:String]?
     var methods:[String:String]?
     var retries:[String:Int]?
+    var observer:AIObserverCoverage.Sample?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
       var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
                                                 quotaPace:request.quotaPace == true,resourceScope:request.resourceScope == true,
                                                 retainedStorage:request.retainedStorage == true,
                                                 energyBudget:request.energyBudget == true,
+                                                observer:{ observer = $0 },
                                                 labEnergy:{ labEnergy = $0 },
                                                 deviceScopes:{ scopes = $0 })
       if query.name == .doctor {
@@ -225,7 +231,7 @@ struct FleetInspection:Codable {
                 devicePowerScopes:issue == nil ? scopes:nil,labEnergy:issue == nil ? labEnergy:nil,
                 additionalTools:issue == nil ? additional:nil,
                 toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil,
-                toolRetryAt:issue == nil ? retries:nil)
+                toolRetryAt:issue == nil ? retries:nil,observerSample:issue == nil ? observer:nil)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {
@@ -233,9 +239,11 @@ struct FleetInspection:Codable {
           !query.liveOnly || source == "live", query.allowed(for:binding.device.role),
           var object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
     let evidence = object.removeValue(forKey:"aiPrivacy")
+    var review:AIPrivacyEvidence?
     if aiPrivacy == true {
       guard expiresAt <= sampledAt+900,
-            AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt) != nil else { throw FleetTools.corrupt }
+            let verified = AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt) else { throw FleetTools.corrupt }
+      if includePrivacy { review = verified }
     } else if evidence != nil { throw FleetTools.corrupt }
     var result = try FleetToolReports.checked(query,object,at:sampledAt,quotaPace:quotaPace == true,
                                                resourceScope:resourceScope == true,retainedStorage:retainedStorage == true,
@@ -297,6 +305,11 @@ struct FleetInspection:Codable {
     let freshUntil = query.name == .timers ? FleetToolTimers.cutoff(result,until:deadline) : deadline
     let stale = now >= freshUntil || (source == "cached" && !binding.live(now)) ||
       result["stale"] as? Bool == true || (observed ?? now) > now+5
+    if query.name == .doctor {
+      guard observerSample?.matches(observedAt:resourceAt) != false else { throw FleetTools.corrupt }
+      result["observerCoverage"] = AIObserverCoverage(sample:observerSample,observedAt:resourceAt,
+        asOf:sampledAt,now:now,historical:stale,review:review).json
+    }
     var metadata:ObjectMap = ["machineID":target,"host":binding.alias,"source":source,"version":version,
                              "platform":platform,"sampledAt":sampledAt,"ageSeconds":age,"stale":stale,
                              "freshUntil":freshUntil,"expiresAt":expiresAt,"permission":query.permission.rawValue]
