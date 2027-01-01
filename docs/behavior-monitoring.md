@@ -2,15 +2,15 @@
 
 The [security roadmap](../TODO-0.9.4.md) tracks approvals, remaining engineering and required live tests.
 
-**Version 0.9.4 explains monitoring coverage. The source checkout includes an offline demonstration. Live behavior alerts are still in development.** AgentMeter does not block activity, run security scans, add privileges or send incident telemetry. Keep your existing OS protections enabled.
+**Version 0.9.5 adds opt-in private notices.** The source checkout also includes a separate offline demonstration. AgentMeter does not block activity, run security scans, add privileges or send incident telemetry. Keep your existing OS protections enabled.
 
-## Private alerts in 0.9.5 development builds
+## Private alerts in 0.9.5
 
 [The private review guide](private-alerts.md) explains the opt-in native configuration watches, limited sensitive-access sources and sampled TCP notices. Select a CLI-only machine in Fleet Connect to review its encrypted summary. The ordinary CLI can configure the collector but cannot display those notices. The separate offline rule replay below cannot establish that an actual program performed a device survey.
 
 ## What a user can check
 
-Select this computer or a managed computer and open [Security & Privacy](security-0.9.5.md) in development builds or **Diagnostics → Privacy & permissions** in 0.9.4. Check **Monitoring coverage** for the source and limits of each observation. A saved headless sample and a dashboard sample can have different ages. The machine running the dashboard cannot fill gaps in another machine's report.
+Select this computer or a managed computer and open [Security & Privacy](security-0.9.5.md) in 0.9.5 or **Diagnostics → Privacy & permissions** in 0.9.4. Check **Monitoring coverage** for the source and limits of each observation. A saved headless sample and a dashboard sample can have different ages. The machine running the dashboard cannot fill gaps in another machine's report.
 
 ```sh
 agentmeter doctor --json

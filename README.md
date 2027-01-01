@@ -15,7 +15,7 @@
 
 ## Install the app and CLI
 
-Choose the command for your computer or use the [direct downloads](#install-094). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
+Choose the command for your computer or use the [direct downloads](#install-095). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
 
 **macOS 14+ on Apple silicon** · Homebrew
 
@@ -85,9 +85,9 @@ The client may share tool results with its model. [Review permissions and remova
 
 **Help test the mobile beta** · [Android](https://github.com/Kit3713/AgentMeter/issues/25) · [Google Play enrollment](https://github.com/Kit3713/AgentMeter/issues/24) · [iPhone and iPad](https://github.com/Kit3713/AgentMeter/issues/26) · [Project boards](https://github.com/Kit3713/AgentMeter/projects)
 
-## Install 0.9.4
+## Install 0.9.5
 
-[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.4) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
+[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.5) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
 
 The macOS 14+ app and installer are signed and notarized. Windows and Linux packages are unsigned. [Check system requirements and downloads](docs/installation.md#windows-linux-and-macos-downloads).
 
@@ -120,7 +120,7 @@ Both screenshots show the real desktop clients with synthetic records. No privat
 | Estimate when a plan will run out | [Plans](docs/plan-forecasts.md) · [Accounts](docs/installation.md#multiple-accounts) · [Costs](docs/finance.md) |
 | Compare local models | [Ollama and other runtimes](docs/local-models.md) · [Model lab](docs/laboratory.md) · [Power](docs/power.md) |
 | Ask an agent to watch a threshold | [CLI reference](docs/agent-cli.md) · [Watchdogs](docs/watchdog-timers.md) |
-| Watch privacy changes in a development build | [Security & Privacy in 0.9.5](docs/security-0.9.5.md) · [Private alerts for a headless server](docs/private-alerts.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
+| Review private alerts locally or in Fleet Connect | [Security & Privacy in 0.9.5](docs/security-0.9.5.md) · [Private alerts for a headless server](docs/private-alerts.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
 | Review AI activity or update a tool | [Privacy](docs/ai-privacy.md) · [Update Center](docs/verified-updates.md) |
 | Check a reading | [Counting](docs/counting.md) · [OS counters](docs/counters.md) · [GPU](docs/gpu.md) · [Audit and error bounds](docs/measurement-audit.md) |
 

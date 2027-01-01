@@ -33,15 +33,15 @@ Open **AgentMeter** from **Scoop Apps** in Start. The command `agentmeter --vers
 
 See the [platform checklist](../Desktop/parity.md) and [Qt desktop guide](../Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.9.4 download | Launch |
+| Platform | v0.9.5 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Windows-x64-Setup.exe) | Choose **Quit** from the AgentMeter tray icon, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](../Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
-| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](agent-plugins.md). |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Windows-x64-Setup.exe) | Choose **Quit** from the AgentMeter tray icon, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](../Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/AgentMeter-0.9.5-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](agent-plugins.md). |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/SHA256SUMS). See [release checks and limitations](../Desktop/README.md#release-checks) and [Windows fixes and retest steps](../Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.5/SHA256SUMS). See [release checks and limitations](../Desktop/README.md#release-checks) and [Windows fixes and retest steps](../Desktop/windows-verification.md).
 
 ### Connect Claude Code on Windows and Linux
 
@@ -66,7 +66,7 @@ swift run agentmeter impact --sample --sort write --limit 5
 
 ## Get started on macOS
 
-**On macOS 27.3 or earlier**, the 0.9.2, 0.9.3 and 0.9.4 Mac downloads do not open. They were built for macOS 27.4 by mistake. Until a corrected download is published, [build from source](#build-from-source).
+**Mac compatibility.** Versions 0.9.2 through 0.9.4 mistakenly required macOS 27.4. Version 0.9.5 targets macOS 14 and checks the deployment target in the app and CLI before signing.
 
 The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) and read the signing status for that version. Quit any previous copy of AgentMeter before updating.
 

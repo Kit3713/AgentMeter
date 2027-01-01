@@ -205,7 +205,7 @@ To [restore a cost or price backup](managed-finance-restore.md), an administrato
 
 ## Review private alerts from a headless computer
 
-In 0.9.5 development builds the viewing surface is **Fleet Connect → select the reporter → Security & Privacy → Private alerts**. The CLI configures the single collector. It cannot open the event data. The operator separately approves one viewing key, a short lifetime and optional sources on the reporter. No existing grant gains access. Review [configuration, withdrawal and evidence limits](private-alerts.md) before starting a watch.
+In 0.9.5, open **Fleet Connect → select the reporter → Security & Privacy → Private alerts**. The CLI configures the single collector. It cannot open the event data. The operator separately approves one viewing key, a short lifetime and optional sources on the reporter. No existing grant gains access. Review [configuration, withdrawal and evidence limits](private-alerts.md) before starting a watch.
 
 ## Recover missing history
 

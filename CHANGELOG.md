@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.9.5 · In development
+## 0.9.5 · Private alerts and Fleet Connect · January 1, 2027 UTC
 
-- Open [Security & Privacy](docs/security-0.9.5.md) directly with ⌘8 or Ctrl+8. Compare snapshots in memory on one machine at a time, including permitted headless reports.
-- Flag selected saved rules naming sensitive files, broad unattended execution and sensitive logging combinations. Review non-loopback TCP observations for local runtimes.
-- Review recognized unpinned MCP launches in supported settings. Use `agentmeter privacy --watch` to compare saved readings from a terminal.
-- Add disposable OS observation checks on Linux, Windows and macOS. Live incident detection and blocking remain outside this development build.
+- Open [Security & Privacy](docs/security-0.9.5.md) with ⌘8 or Ctrl+8. Compare authorized snapshots. Review broad tool permissions, sensitive logging settings and recognized unpinned MCP references on the first check.
+- Opt into a private watch for supported configuration changes. Linux can also observe access at selected locations. Windows requires existing audit coverage and permission. Optional checks for AI-linked listeners and child TCP connections show sample coverage. These signals cannot establish who read a file or whether anything was uploaded.
+- Use [Fleet Connect](docs/private-alerts.md) to check a CLI-only reporter. Verify the desktop, compare the two installation IDs and fingerprint, and authorize one recipient for up to 24 hours. Check permission again before opening. Ordinary CLI and plugin output exclude private notices.
+- Keep the latest observation per area for up to 15 minutes in memory. A sealed result expires within 90 seconds. Revealed details hide within 45 seconds. Five-minute follow-up can prompt a fresh review.
+- Restore the macOS 14 deployment target for the Mac app and CLI and check both before signing. Thanks to [abc3-Mac](https://github.com/Kit3713/AgentMeter/commit/0ab802a42589228d819cc7cad925c0881c53c42d).
+- Clarify the difference between missing days and recorded zeroes in [weekday averages](docs/day-history.md). Thanks to [atharvmantri](https://github.com/Kit3713/AgentMeter/pull/34).
+
+See [test results and platform limits](https://github.com/Kit3713/AgentMeter/wiki/Private-alerts-evidence). Monitoring is optional. No blocking or automatic telemetry. Live device profiling, general file attribution and privileged isolation remain on the [security roadmap](TODO-0.9.4.md).
 
 ## 0.9.4 · Monitoring coverage and tool updates · January 1, 2027 UTC
 

@@ -1,14 +1,14 @@
 # AI security threat model and coverage
 
-[Security project](https://github.com/users/Kit3713/projects/1) · [0.9.5 development](https://github.com/Kit3713/AgentMeter/issues/33) · [Current release](https://github.com/Kit3713/AgentMeter/releases/latest)
+[Security project](https://github.com/users/Kit3713/projects/1) · [0.9.5](https://github.com/Kit3713/AgentMeter/issues/33) · [Current release](https://github.com/Kit3713/AgentMeter/releases/latest)
 
 The goal is to help an ordinary user investigate what software they chose to install can access and what it actually does. Apply the same rules to mistakes, hijacked agents, third-party tools, local runtimes and vendor applications. Intent and vendor identity cannot substitute for evidence.
 
-**Release boundary.** The stable 0.9.4 download reports snapshots and coverage. The [0.9.5 development branch](https://github.com/Kit3713/AgentMeter/tree/feature/swift-parity) adds a dedicated workspace, opt-in comparisons, first-review checks and [private change notices](https://github.com/Kit3713/AgentMeter/blob/feature/swift-parity/docs/private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this build.
+**Release boundary.** Version 0.9.5 adds a dedicated workspace, opt-in comparisons, first-review checks and [private notices](private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this release.
 
 ## What a review can establish
 
-| Concern | 0.9.5 development checks | Evidence still required |
+| Concern | 0.9.5 checks | Evidence still required |
 | --- | --- | --- |
 | SSH, cloud credentials, cookies, keychains and environment files | Selected explicit settings can name sensitive file categories. The settings review never follows paths in a rule. A separately opted-in watch can receive Linux access notices or request narrowly matched, preconfigured Windows audit events for fixed user locations. | Actor and successful read attribution, keychain visibility, real Windows audit delivery and a Mac access source are unverified. A permission or write total is insufficient. |
 | Device identity, security hardware and installed security software | Offline synthetic tests recognize three distinct signals in a verified process tree within 60 seconds. | Separate live signal delivery for each API and OS. Access to a device interface cannot establish which value was requested. |

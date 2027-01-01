@@ -1,10 +1,10 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
-**[0.9.5 in development](https://github.com/Kit3713/AgentMeter/milestone/4)** · [Security & Privacy](https://github.com/Kit3713/AgentMeter/issues/33) gets its own tab, optional in-memory monitoring and checks for unpinned MCP package references. [Private alerts](docs/private-alerts.md) add human review for local and CLI-only computers via Fleet Connect. The [security project](https://github.com/users/Kit3713/projects/1) continues beyond this release. Live detection still needs separate proof for each platform.
+**[0.9.5](https://github.com/Kit3713/AgentMeter/milestone/4)** · [Security & Privacy](https://github.com/Kit3713/AgentMeter/issues/33) gets its own tab, optional in-memory monitoring and checks for unpinned MCP package references. [Private alerts](docs/private-alerts.md) add human review for local and CLI-only computers via Fleet Connect. The [security project](https://github.com/users/Kit3713/projects/1) continues beyond this release. Live detection still needs separate proof for each platform.
 
 **AI security and privacy** is an ongoing part of AgentMeter. The [security roadmap](TODO-0.9.4.md) and [project board](https://github.com/users/Kit3713/projects/1) track platform observation, private incident review and Fleet delivery across releases.
 
-[Version 0.9.4](CHANGELOG.md) combines [Update Center improvements](docs/verified-updates.md) with [monitoring coverage](docs/behavior-monitoring.md) and an offline behavior test. Live alerts and blocking are not included.
+[Version 0.9.4](CHANGELOG.md) combines [Update Center improvements](docs/verified-updates.md) with [monitoring coverage](docs/behavior-monitoring.md) and an offline behavior test. Version 0.9.4 does not include private alerts or blocking.
 
 [Version 0.9.3](CHANGELOG.md) audits [measurements and charts](docs/measurement-audit.md) across platforms, prefers suitable system power readings and adds [reviewed tool updates](docs/verified-updates.md). The [comparison with other trackers](docs/competitive-research.md) separates tested changes from possible next steps.
 

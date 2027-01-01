@@ -1,8 +1,8 @@
-# Security & Privacy · 0.9.5 development
+# Security & Privacy · 0.9.5
 
 [Milestone](https://github.com/Kit3713/AgentMeter/milestone/4) · [Workspace issue](https://github.com/Kit3713/AgentMeter/issues/33) · [Ongoing security board](https://github.com/users/Kit3713/projects/1)
 
-**0.9.5 is in development.** The [stable download](https://github.com/Kit3713/AgentMeter/releases/latest) still uses Diagnostics for privacy review. The following instructions apply to a build of the development branch.
+**Available in 0.9.5.** Open Security & Privacy from the sidebar. [Private alerts](private-alerts.md) require a separate opt-in. [Test results and limits](https://github.com/Kit3713/AgentMeter/wiki/Private-alerts-evidence) cover the desktop and CLI-only reporters.
 
 ![Windows reporter with synthetic saved settings, access expiry and selected scope](../website/static/security-preview.png)
 
