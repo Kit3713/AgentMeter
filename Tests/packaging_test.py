@@ -1,8 +1,10 @@
 """Portable packaging contracts. No network, installation or SDK is needed."""
 import contextlib
+import datetime
 import hashlib
 import importlib.util
 import io
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -28,9 +30,72 @@ qa = tool("check_windows_stage")
 notices = tool("swift_notices")
 upgrade = tool("package_upgrade", "Tests")
 plugins = tool("plugins", "Packaging")
+review = tool("mac_review_profile", "Packaging")
 
 
 class PackagingTests(unittest.TestCase):
+    def test_private_review_entitlements_use_only_the_bundled_app_identity(self):
+        now = datetime.datetime(2027, 1, 1)
+        team = "TEST123456"
+        leaf = b"disposable-certificate"
+        claimed = {review.TEAM: team, review.APP: team+"."+review.BUNDLE}
+        allowed = dict(claimed, **{"keychain-access-groups": [team+".*"],
+                                  "com.apple.developer.endpoint-security.client": True})
+        valid = dict(TeamIdentifier=[team], ApplicationIdentifierPrefix=[team], Platform=["OSX"],
+                     DeveloperCertificates=[leaf], ProvisionsAllDevices=True, Entitlements=allowed,
+                     CreationDate=now, ExpirationDate=now + datetime.timedelta(days=10))
+        self.assertEqual(review.entitlements(valid, team, leaf, now), claimed)
+        for invalid in [
+            dict(TeamIdentifier=["OTHER12345"]), dict(ApplicationIdentifierPrefix=[]),
+            dict(DeveloperCertificates=[b"other"]), dict(Platform=["iOS"]),
+            dict(ExpirationDate=now), dict(CreationDate=now + datetime.timedelta(days=1)),
+            dict(ProvisionsAllDevices=False), dict(ProvisionedDevices=["synthetic"]),
+            dict(Entitlements={review.APP: team+".*", review.TEAM: team}),
+            dict(Entitlements={review.APP: claimed[review.APP], review.TEAM: "OTHER12345"}),
+            dict(Entitlements=dict(claimed, **{"com.apple.security.get-task-allow": True})),
+            dict(Entitlements=dict(claimed, **{"get-task-allow": True})),
+        ]:
+            with self.subTest(fields=list(invalid)), self.assertRaises(ValueError):
+                review.entitlements(dict(valid, **invalid), team, leaf, now)
+
+    def test_profile_staging_is_explicit_outer_bundle_only_and_checks_readback(self):
+        team, leaf = "TEST123456", b"disposable-certificate"
+        claims = {review.TEAM: team, review.APP: team+"."+review.BUNDLE}
+        profile = dict(TeamIdentifier=[team], ApplicationIdentifierPrefix=[team], Platform=["OSX"],
+                       DeveloperCertificates=[leaf], ProvisionsAllDevices=True, Entitlements=claims,
+                       CreationDate=datetime.datetime(2020, 1, 1), ExpirationDate=datetime.datetime(2099, 1, 1))
+        fake = b"synthetic profile wrapper"
+        with tempfile.TemporaryDirectory() as area:
+            scratch = Path(area).resolve()
+            root = scratch/"root/Applications/AgentMeter.app"
+            contents = root/"Contents"
+            contents.mkdir(parents=True)
+            (contents/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleIdentifier=review.BUNDLE)))
+            source = scratch/"input.provisionprofile"
+            source.write_bytes(fake)
+            calls = []
+            def simulate(*args, payload=b""):
+                if args[:3] == ("/usr/bin/security", "cms", "-D"):
+                    self.assertEqual(payload, fake)
+                    return subprocess.CompletedProcess(args, 0, stdout=plistlib.dumps(profile))
+                self.assertEqual(args[0], "/usr/bin/codesign")
+                if "--sign" in args:
+                    self.assertEqual(Path(args[-1]), root)
+                    path = Path(args[args.index("--entitlements")+1])
+                    self.assertEqual(plistlib.loads(path.read_bytes()), claims)
+                    calls.append("signed")
+            with patch.object(review.sys, "platform", "darwin"), \
+                    patch.dict(review.os.environ, {"APP_IDENTITY": "synthetic"}), \
+                    patch.object(review, "command", side_effect=simulate), \
+                    patch.object(review, "signer", return_value=(team, leaf)), \
+                    patch.object(review, "claims", side_effect=[{}, {}, claims, {}]):
+                review.stage(scratch, source)
+                self.assertEqual(calls, ["signed"])
+                self.assertEqual((contents/"embedded.provisionprofile").read_bytes(), fake)
+                with self.assertRaises(ValueError):
+                    review.stage(scratch, source)
+                self.assertFalse(list(scratch.rglob("review.plist")))
+
     def test_upgrade_requires_verified_packages_before_extracting_or_installing(self):
         self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0", "0.8.1", "0.9.0", "0.9.1", "0.9.2"})
         with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.subprocess, "run") as run:

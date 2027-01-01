@@ -429,6 +429,39 @@ def inspect_reports(client, reporter, minute, accepted):
            "--hours", "1", "--apply")
 
 
+def private_fixture_home(name):
+    home = Path("/home") / name
+    check(__file__ == "/opt/fleet_ssh.py" and os.getppid() == 1 and Path("/.dockerenv").is_file()
+          and os.getuid() == pwd.getpwnam(name).pw_uid and os.getuid() > 0
+          and os.getenv("AGENTMETER_CI_FLEET_SSH") == "1" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+          and Path.cwd() == home and {n for _, n in socket.if_nameindex()} == {"lo"},
+          "Expected an isolated private review fixture")
+    return home
+
+
+def private_collector_fixture():
+    """Keep process ownership inside the disposable reporter account.
+    The container's PID 1 deliberately cannot signal other users' processes."""
+    private_fixture_home("reporter")
+    pin = input()
+    check(re.fullmatch("[0-9a-f]{64}", pin), "Invalid test pin")
+    watch = subprocess.Popen([CLI, "fleet", "watch", "--history", "--private-alerts", pin,
+                              "--sensitive-access", "--json"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        record = json.loads(watch.stdout.readline(8192))
+        check("error" not in record and "alertEnvelope" not in record and watch.poll() is None,
+              "Private watch interrupted ordinary monitoring")
+        print("ready", flush=True)
+        for request in sys.stdin:
+            check(request == "alive\n" and watch.poll() is None, "Unexpected collector exit")
+            print("running", flush=True)
+    finally:
+        if watch.poll() is None:
+            watch.terminate()
+        watch.wait(timeout=5)
+
+
 def private_view_fixture():
     """Only for the disposable controller below. A test recipient takes
     the place of an OS prompt. No key or event is read from a real profile."""
@@ -437,12 +470,7 @@ def private_view_fixture():
     import hashlib
     import tempfile
 
-    home = Path("/home/controller")
-    check(__file__ == "/opt/fleet_ssh.py" and os.getppid() == 1 and Path("/.dockerenv").is_file()
-          and os.getuid() == pwd.getpwnam("controller").pw_uid and os.getuid() > 0
-          and os.getenv("AGENTMETER_CI_FLEET_SSH") == "1" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
-          and Path.cwd() == home and {n for _, n in socket.if_nameindex()} == {"lo"},
-          "Not the disposable viewer")
+    home = private_fixture_home("controller")
     call = ctypes.CDLL(str(PACKAGE / "lib/libAgentMeterEngine.so")).am_guard_desktop_v1
     call.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
     call.restype = ctypes.c_int32
@@ -523,10 +551,11 @@ def private_fleet(client, reporter, enroll, accepted):
     def reply(child, label):
         check(select.select([child.stdout], [], [], 32)[0], label + " timed out")
         line = child.stdout.readline(8192)
-        if not line and child.poll() is not None:
+        if not line:
             # Never print stderr, command lines, paths, keys, IDs or replies.
+            child.wait(timeout=5)
             error = child.stderr.read(4096)
-            trace = re.search(rb"Fleet SSH fixture failed at line ([0-9]+) \(([a-zA-Z]+)\)",error)
+            trace = re.search(rb"Fleet SSH fixture failed at line ([0-9]+) \(([a-zA-Z]+)\)", error)
             if trace:
                 raise Failed(label + " failed at fixture line " + trace[1].decode() + " (" + trace[2].decode() + ")")
         check(line and line.endswith(b"\n"), label + " returned no valid reply")
@@ -537,9 +566,16 @@ def private_fleet(client, reporter, enroll, accepted):
         child.stdin.flush()
 
     def stop(child):
-        if child and child.poll() is None:
-            child.terminate()
-            child.wait(timeout=5)
+        if not child:
+            return True
+        try:
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            return child.wait(timeout=8) == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     viewer = launch(client, [sys.executable, "-I", "-S", "-u", "/opt/fleet_ssh.py", "--private-view-fixture"],
                     dict(AGENTMETER_CI_FLEET_SSH="1", RUNNER_ENVIRONMENT="github-hosted",
@@ -552,30 +588,36 @@ def private_fleet(client, reporter, enroll, accepted):
         check(not preview["applied"] and preview["pin"] == public["pin"], "Approval mismatch")
         check(reporter.manage(*proposal, "--pin", public["pin"], "--expected",
                               preview["revision"], "--apply")["applied"], "Private approval failed")
-        worker = launch(reporter, [CLI, "fleet", "watch", "--history", "--private-alerts", public["pin"],
-                                   "--sensitive-access", "--json"])
-        record = json.loads(reply(worker, "Headless startup"))
-        check("error" not in record and "alertEnvelope" not in record and worker.poll() is None,
-              "Private watch interrupted ordinary monitoring")
+        print("Verified separate viewer approval", flush=True)
+        worker = launch(reporter, [sys.executable, "-I", "-S", "-u", "/opt/fleet_ssh.py", "--private-collector-fixture"],
+                        dict(AGENTMETER_CI_FLEET_SSH="1", RUNNER_ENVIRONMENT="github-hosted"))
+        tell(worker, public["pin"])
+        check(reply(worker, "Headless startup") == b"ready", "Headless startup failed")
         attempts = reporter.run(CLI, "fleet", "watch", "--once", "--json")
         check(attempts.returncode == 2, "Duplicate collector was accepted")
+        print("Verified single collector ownership", flush=True)
         check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Independent test read failed")
         tell(viewer, reporter.id)
         check(reply(viewer, "Initial private check") == b"verified", "Verification failed")
+        print("Verified first notice and quiet follow-up", flush=True)
         check(reporter.run("/bin/cat", str(probe)).returncode == 0, "Repeat test read failed")
         tell(viewer, "again")
         check(reply(viewer, "Private attention check") == b"pending", "Attention check failed")
+        print("Verified second notice without automatic disclosure", flush=True)
         draft = reporter.manage("withdraw-alerts", client.id)
         reporter.manage("withdraw-alerts", client.id, "--expected", draft["revision"], "--apply")
         tell(viewer, "withdrawn")
         check(reply(viewer, "Last permission check") == b"denied", "Missing private denial")
-        check(viewer.wait(timeout=6) == 0 and worker.poll() is None, "Unexpected client exit")
+        tell(worker, "alive")
+        check(viewer.wait(timeout=6) == 0 and reply(worker, "Collector continuity") == b"running",
+              "Unexpected client exit")
         check(accepted("control") >= start + 6, "Private review did not traverse authenticated SSH")
         check(len(reporter.manage("grants")["rows"]) == 1, "Ordinary grant was removed")
         reporter.manage("deny", client.id, "--apply")
     finally:
-        stop(viewer)
-        stop(worker)
+        viewer_done = stop(viewer)
+        worker_done = stop(worker)
+    check(viewer_done and worker_done, "Disposable review processes did not exit cleanly")
     print("PASS packaged private review, repeat notice and withdrawal before opening", flush=True)
 
 
@@ -744,12 +786,19 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--private-view-fixture"]:
             private_view_fixture()
+        elif sys.argv[1:] == ["--private-collector-fixture"]:
+            private_collector_fixture()
         else:
             main()
     except Failed as error:
+        if sys.argv[1:] in (["--private-view-fixture"], ["--private-collector-fixture"]):
+            import traceback
+            line = traceback.extract_tb(error.__traceback__)[-2].lineno
+            sys.exit(f"Fleet SSH fixture failed at line {line} (Failed)")
         sys.exit(str(error))
     except Exception as error:
         # Do not echo commands, authentication details or environment text.
         import traceback
-        line = traceback.extract_tb(error.__traceback__)[-1].lineno
+        line = next(frame.lineno for frame in reversed(traceback.extract_tb(error.__traceback__))
+                    if frame.filename == __file__)
         sys.exit(f"Fleet SSH fixture failed at line {line} ({type(error).__name__})")

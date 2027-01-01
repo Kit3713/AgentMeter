@@ -392,7 +392,16 @@ final class GuardReviewTests:XCTestCase {
         XCTAssertEqual(preview["expires"] as? Int,now+3600)
         XCTAssertEqual(preview["pin"] as? String,key.pin)
         XCTAssertEqual(try FleetPolicy.load(),old)
-        let apply = approval+["--expected",old.revision,"--apply"]
+        let proposal = try XCTUnwrap(preview["revision"] as? String)
+        XCTAssertEqual(preview["reviewUntil"] as? Int,now+300)
+        let apply = approval+["--expected",proposal,"--apply"]
+        XCTAssertThrowsError(try FleetControlCommand.run(approval+["--expected",old.revision,"--pin",key.pin,"--apply"],now:now))
+        XCTAssertThrowsError(try FleetControlCommand.run(apply+["--pin",key.pin,"--ai-connections"],now:now))
+        XCTAssertThrowsError(try FleetControlCommand.run(apply+["--pin",key.pin],now:now+300))
+        var changedHours = apply
+        changedHours[5] = "2"
+        XCTAssertThrowsError(try FleetControlCommand.run(changedHours+["--pin",key.pin],now:now))
+        XCTAssertEqual(try FleetPolicy.load(),old)
         XCTAssertThrowsError(try FleetControlCommand.run(apply,now:now))
         XCTAssertThrowsError(try FleetControlCommand.run(apply+["--pin",pin],now:now))
         _ = try FleetControlCommand.run(apply+["--pin",key.pin],now:now)

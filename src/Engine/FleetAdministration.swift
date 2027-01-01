@@ -12,7 +12,9 @@ extension FleetControlCommand {
       guard var policy = try FleetPolicy.load() else {
         throw EngineFailure("Enable this profile with manage identity --apply first.", 2)
       }
-      if let expected, policy.revision != expected { throw FleetOperator.changed }
+      // Alert enrollment checks a proposal revision that also includes
+      // the public key, controller, duration and chosen collection scopes.
+      if let expected, options.action != "approve-alerts", policy.revision != expected { throw FleetOperator.changed }
       let before = policy
       var actor = policy.machineID
       var target = policy.machineID
@@ -165,7 +167,7 @@ extension FleetControlCommand {
       guard policy.valid else { throw EngineFailure("Fleet policy capacity reached or settings invalid.", 2) }
       preview["target"] = target
       preview["applied"] = false
-      preview["revision"] = before.revision
+      if action != "approve-alerts" { preview["revision"] = before.revision }
       guard options.apply else { return preview }
       let journal = try FleetJournal()
       let subject = ["grant","deny","approve-alerts","withdraw-alerts"].contains(action) ? actor : nil

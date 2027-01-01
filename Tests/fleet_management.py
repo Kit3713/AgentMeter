@@ -151,6 +151,8 @@ def check(binary: Path) -> None:
         assert public not in json.dumps(draft)
         invoke(*permit, "--apply", fail=True)
         invoke(*permit, "--pin", "0"*64, "--expected", draft["revision"], "--apply", fail=True)
+        invoke(*permit[:-1], "--pin", pin, "--expected", draft["revision"], "--apply", fail=True)
+        invoke(*permit, "--pin", pin, "--hours", "4", "--expected", draft["revision"], "--apply", fail=True)
         assert invoke(*permit, "--pin", pin, "--expected", draft["revision"], "--apply")["applied"]
         approved = invoke("manage", "grants")
         assert approved["privateReview"]["authorized"] is True and public not in json.dumps(approved)

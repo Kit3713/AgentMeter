@@ -15,7 +15,7 @@ case "$mode" in
     : "${NOTARY_PROFILE:?Set an existing notarytool keychain profile name}"
     export APP_IDENTITY
     ;;
-  local) unset APP_IDENTITY ;;
+  local) unset APP_IDENTITY AGENTMETER_REVIEW_PROFILE ;;
   *) echo 'Usage: bash Packaging/release.sh [--notarize]' >&2; exit 1 ;;
 esac
 bash test.sh
@@ -48,6 +48,17 @@ fi
 FILES
   diff -u "$scratch/expected" "$scratch/files"
 )
+# Only an explicitly provisioned Developer ID distribution can persist a
+# private review key. Keep the repository build and CLI unprovisioned.
+if [[ -n "${AGENTMETER_REVIEW_PROFILE:-}" ]]; then
+  python3 -B Packaging/mac_review_profile.py "$scratch"
+  (
+    cd "$scratch/root/Applications/$app"
+    printf '%s\n' ./Contents/embedded.provisionprofile >> "$scratch/expected"
+    find . -type f | LC_ALL=C sort > "$scratch/files"
+    LC_ALL=C sort "$scratch/expected" | diff -u - "$scratch/files"
+  )
+fi
 # pkgbuild assigns these files to root. A private build umask must not
 # prevent other accounts from launching the installed app or its helper.
 # Normalize only the checked distribution tree inside the private scratch dir.

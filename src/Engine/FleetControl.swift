@@ -61,6 +61,7 @@ enum FleetControlCommand {
       [--sensitive-access] [--ai-connections] [--pin FINGERPRINT --expected REVISION --apply]
     agentmeter manage withdraw-alerts CONTROLLER [--expected REVISION --apply]
     Private alerts require a separate administrator grant with insights and ai-privacy.
+    Verify the public fingerprint on the trusted desktop and apply the same preview within five minutes.
     Configure on the reporter. Only review from Security & Privacy in Fleet Connect.
     agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval

@@ -28,7 +28,7 @@ Choose **Start private watch**. The session lasts up to 30 minutes. Keep the rev
 agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1
 ```
 
-5. Check the fingerprint, expiry, controller and any replacement warning. Apply the same proposal using the displayed policy revision and the independently checked fingerprint. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
+5. Check the fingerprint, expiry, controller, optional sources and any replacement warning. Only approve a key that you observed in the trusted desktop app. The reporter cannot independently verify how a recipient protects its private key. Apply the same proposal within five minutes using its displayed revision and the independently checked fingerprint. Any change to the key, controller, duration, scopes or underlying authorization requires a new preview. The expiry is measured from the preview. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
 
 ```sh
 agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
@@ -82,6 +82,8 @@ A Mac can review either type of approved remote evidence. A Mac reporter cannot 
 | macOS native app | LocalAuthentication | Use the explicit session recipient, or a user-presence Keychain recipient when the signed app has the necessary provisioned access group. Session keys disappear on app restart. |
 | Windows Qt | Windows Hello in a local interactive session on Windows 11 or later | The protected Windows software key must be available for Fleet review. A fresh Windows verification is required even if the key provider caches access. |
 | Linux Qt | Active local, unlocked graphical session with a fresh polkit administrator challenge | Requires loginctl, pkcheck, a desktop authentication agent and the reviewed policy below. OpenSSL 3 supports the in-memory Fleet recipient. A restart needs a new recipient. |
+
+**Mac builds.** The normal local build uses session-only enrollment. A [separately provisioned Developer ID package](../CONTRIBUTING.md#maintainer-release-checks) can enable the app’s private Keychain group. The CLI never receives that entitlement. This is separate from Apple’s approval for a future Endpoint Security extension. See [Apple’s Keychain access group guide](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
 
 On Linux a local administrator can review [the policy](../Packaging/Linux/io.github.kit3713.AgentMeter.review.policy) and install it from a checked-out release that includes the feature. The AppImage also ships a copy under `usr/share/polkit-1/actions`. It does not install policy on your system. **This applies to the viewing desktop only.** A headless Linux reporter needs no desktop authentication packages.
 

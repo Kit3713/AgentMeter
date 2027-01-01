@@ -102,13 +102,31 @@ struct GuardReviewPermit: Codable, Equatable {
     guard !options.apply || flags["--pin"] == key.pin, flags["--pin"].map({ $0 == key.pin }) != false else {
       throw previewRequired
     }
+    // This consistency token is not a credential. The independently
+    // compared pin and the watcher's launch arguments remain mandatory.
+    // An apply cannot extend the grant beyond the previewed end time.
+    let start:Int
+    if let expected {
+      guard let prefix = expected.split(separator:".",maxSplits:1).first,
+            let time = Int(prefix),time >= 1,time <= now,time > now-300 else {
+        throw FleetOperator.changed
+      }
+      start = time
+    } else { start = now }
+    let end = min(grant.expires,start+hours*3600)
+    let fields = ["AgentMeter/alert-approval/1",policy.machineID,policy.revision,actor,grant.revision,
+                  key.pin,String(scope.rawValue),String(hours),String(start),String(end)]
+    let revision = String(start) + "." + (try AppUpdate.checksum(Data(fields.joined(separator:"/").utf8)))
+    guard expected == nil || expected == revision else { throw FleetOperator.changed }
     // Validate the actual provider with non-sensitive data before saving.
     _ = try key.seal(Data("AgentMeter recipient check v1".utf8))
     let permit = Self(actor:actor,target:policy.machineID,parent:grant.revision,revision:FleetID.make(),
-                      recipient:raw,issued:now,expires:min(grant.expires,now+hours*3600),
+                      recipient:raw,issued:now,expires:end,
                       additional:scope.isEmpty ? nil : scope.rawValue)
     policy.privateReview = permit
     return ["controller":actor,"pin":key.pin,"expires":permit.expires,
+            "revision":revision,"reviewUntil":min(end,start+300),
+            "verify":"Only approve a fingerprint you checked directly in your trusted desktop. The reporter cannot verify who controls a supplied key.",
             "replacesApproval":prior != nil,"scope":scope.description,
             "launchOptions":GuardOptions.flagNames.filter { flags[$0] != nil },
             "effect":"Allow one viewer to request encrypted notices and coverage. This replaces any earlier viewer. Start the single watcher separately with --private-alerts and the verified fingerprint. No event details can be read by CLI."]

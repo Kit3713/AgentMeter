@@ -1,6 +1,8 @@
 .DS_Store
 *.app/
 *.zip
+*.provisionprofile
+*.mobileprovision
 .build/
 DerivedData/
 outputs/

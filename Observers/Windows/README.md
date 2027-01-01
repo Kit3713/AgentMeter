@@ -54,11 +54,11 @@ clang -std=c11 -Wall -Wextra -Werror -DAM_ACCESS_WATCH_TEST -ISharedCore/include
 ./guard-access
 ~~~
 
-On January 1, 2027 UTC the mock test passed on macOS and cross-compiled for x64 Windows. The production adapter linked against `wevtapi`, `advapi32` and `userenv` using Zig 0.15.2's Clang. No actual Security log or user profile was queried in those tests. Acceptance of the XPath filters, provider field types and native delivery on a consented, already-audited disposable Windows system remain unverified.
+On January 1, 2027 UTC the mock test passed on macOS and cross-compiled for x64 Windows. The production adapter linked against `wevtapi`, `advapi32` and `userenv` using Zig 0.15.2's Clang. No actual Security log or user profile was queried in those tests. The separate schema check below verifies syntax and published definitions. Actual rendered field types and native delivery on a consented, already-audited disposable Windows system remain unverified.
 
 ### Provider and query checks
 
-The [hosted Windows schema check](../../Tests/GuardSchemaWindows.c) reads the installed event **definition** using [publisher metadata](https://learn.microsoft.com/en-us/windows/win32/api/winevt/nf-winevt-evtopenpublishermetadata). It looks for the expected event ID, version, named fields and numeric mask type. It also asks the native parser to compile the six production filters against fabricated paths on the Application channel. These future-only subscriptions close without fetching any event. The test does not open the Security channel, enable auditing or verify delivery, actual field rendering or event loss.
+The [hosted Windows schema check](../../Tests/GuardSchemaWindows.c) reads the installed event **definition** using [publisher metadata](https://learn.microsoft.com/en-us/windows/win32/api/winevt/nf-winevt-evtopenpublishermetadata). It looks for the expected event ID, version, named fields and numeric mask type. It also asks the native parser to compile the six production filters against fabricated paths on the Application channel. These future-only subscriptions close without fetching any event. The test does not open the Security channel, enable auditing or verify delivery, actual field rendering or event loss. The [January 1 hosted Windows step](https://github.com/Kit3713/AgentMeter/actions/runs/53086979190/job/164389533716) passed the provider, render context and six filter checks.
 
 ## File access research
 
