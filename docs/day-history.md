@@ -28,9 +28,9 @@ The numbers below are invented. Suppose three completed Mondays look like this:
 
 The Monday average is (120 + 0) / 2 = 60 tokens. It divides by the two observed dates, not by three. Counting the blank date as zero would give 40 and would treat "not observed" as "no work".
 
-Today is left out even if it is a Monday, because its total is still growing.
+Today is left out even if it is a Monday, because the day is not finished yet, whatever its total so far.
 
-To see which computers contributed, open **Fleet → Day history** and read the per-machine columns next to the overall column. A machine with a blank date did not report that day. Also read how many reported, because the overall column adds only the machines that did.
+To see which computers contributed, open **Fleet → Day history** and read the per-machine columns next to the overall column. A blank date for a machine means there is no usable reading for that day, which is not always the same as the machine not reporting. Also read how many reported, because the overall column adds only the machines that have a reading.
 
 The local view uses the archive under current retention settings. Fleet can retain up to 30 days of already received data. Calendar boundaries use the viewer's local time for comparisons. A direct connection can keep the final observed day-to-date counter before a date change. It may miss work later that evening. It never invents events between polls. A previously synchronized minute history can supply coverage when day boundaries differ. When both sources cover a day the latest applicable source is used once. No account names, prompts, model names, paths or task text are written to the daily summary.
 
