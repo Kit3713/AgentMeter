@@ -293,8 +293,9 @@ import Foundation
       host.inPrompt = false
     }
     viewer.reveal()
-    wait { !viewer.busy }
-    precondition(host.auth == 1 && viewer.detail != nil && host.operations.last == "open")
+    wait { !viewer.busy && host.stopped.contains(host.id) }
+    precondition(host.auth == 1 && viewer.detail != nil)
+    precondition(host.operations == ["recipient","fetch","open","stop"])
     host.onVerify = nil
     viewer.lostFocus()
     precondition(viewer.detail == nil)
