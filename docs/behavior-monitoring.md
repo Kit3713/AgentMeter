@@ -54,7 +54,7 @@ Run `python3 -B Tests/observer_scenarios.py` from the source checkout with Swift
 | Platform | Development evidence | Remaining live proof |
 |---|---|---|
 | [macOS](../Observers/macOS/README.md) | Opt-in vnode configuration notifications and an unlinked Endpoint Security compile check | Entitlement, signed extension, consent, real notification delivery, identity-query visibility and separate network-flow evidence |
-| [Windows](../Observers/Windows/README.md) | Directory and registry notifications, a cooperative helper check and a mocked future-only audit subscription | Authorized event collection, reliable coverage of supported builds and additional signal sources |
+| [Windows](../Observers/Windows/README.md) | Directory and registry notifications, a cooperative helper check, an audit model and [synthetic native delivery](https://github.com/Kit3713/AgentMeter/actions/runs/53089890822/job/164398755781) | Authorized event collection, reliable coverage of supported builds and additional signal sources |
 | [Linux](../Observers/Linux/README.md) | Inotify configuration notices and independent reads of seven synthetic targets across four access categories | Verified kernel source, supported kernel configurations, account scope and loss accounting |
 
 A successful replay tests the decision made **given the evidence**. It does not show that any platform supplied that evidence. Before a live release, each supported sensor needs a harmless end-to-end test on that OS, normal-session negative controls, failure and loss tests, and cost measurements for CPU, memory, latency and disk writes. Release notes must list unavailable signals. No percentage of attacks detected can be inferred from these fixtures.

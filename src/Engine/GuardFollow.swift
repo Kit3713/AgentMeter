@@ -75,14 +75,21 @@ final class GuardAttentionBook {
   }
   private var entries = [String:Entry]()
   private var generation = 0
-  private var latestFile = 0
+  // Two different areas may change in separate polls within the same
+  // whole second. One maximum timestamp cannot distinguish those cases.
+  private var fileTimes = Array(repeating:0,count:GuardOptions.networkOffset)
   private var networkMask = 0
   private var checked = 0
 
   func observe(_ sample:GuardObservation) {
     if !entries.isEmpty { entries = entries.filter { $0.value.until > sample.asOf } }
-    let file = sample.last.prefix(GuardOptions.networkOffset).max() ?? 0
-    if file > latestFile { generation += 1; latestFile = file }
+    var updated = false
+    for index in fileTimes.indices {
+      let time = sample.last[index]
+      if time > fileTimes[index] { updated = true }
+      fileTimes[index] = time
+    }
+    if updated { generation += 1 }
     if sample.connectionCheck > checked {
       checked = sample.connectionCheck
       let flags = sample.last.suffix(2).enumerated().reduce(0) { bits, item in

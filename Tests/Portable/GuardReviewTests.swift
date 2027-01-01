@@ -22,6 +22,8 @@ final class GuardReviewTests:XCTestCase {
     XCTAssertEqual(rows.count,11)
     XCTAssertEqual(rows[0]["state"] as? String,"review")
     XCTAssertEqual(rows[0]["at"] as? Int,now+2)
+    XCTAssertTrue((rows[0]["note"] as? String)?.contains("intentional edit") == true)
+    XCTAssertFalse((rows[2]["note"] as? String)?.contains("intentional edit") == true)
     XCTAssertEqual(rows[1]["at"] as? Int,now+1)
     XCTAssertTrue((rows[1]["note"] as? String)?.contains("non-proxy") == true)
     XCTAssertEqual(rows[10]["state"] as? String,"unknown")
@@ -186,6 +188,33 @@ final class GuardReviewTests:XCTestCase {
     XCTAssertThrowsError(try tick(now+300))
     record(at:now+301,flags:0)
     XCTAssertThrowsError(try tick(now+301))
+  }
+
+  func testFollowDistinguishesTwoAreasInOneSecond() throws {
+    var sample = GuardObservation(at:now,platform:.linux,options:.access)
+    let book = GuardAttentionBook()
+    sample.record(AMLiveNotice(active:2047,changed:1,lost:0),at:now)
+    book.observe(sample)
+    let id = FleetID.make()
+    let initial = try book.begin(id:id,now:now,limit:now+1800)
+    var packet = GuardEnvelope(actor:actor,target:target,pin:pin,permit:FleetID.make(),id:id,
+                               observed:now,expires:now+90,sealed:Data(repeating:2,count:384))
+    packet.attention = try initial.tag(packet,changed:false)
+    book.confirm(packet)
+    func needsReview() throws -> Bool {
+      var next = GuardEnvelope(actor:actor,target:target,pin:pin,permit:packet.permit,id:FleetID.make(),
+                               observed:now+1,expires:now+91,sealed:Data())
+      next.attention = try book.code(next,following:id)
+      return try initial.pending(next)
+    }
+    book.observe(sample)
+    XCTAssertFalse(try needsReview())
+    sample.record(access:AMLiveNotice(active:4,changed:4,lost:0))
+    book.observe(sample)
+    XCTAssertTrue(try needsReview())
+    let rows = try XCTUnwrap(sample.review(host:"studio",expires:now+45)["rows"] as? [ObjectMap])
+    XCTAssertEqual(rows[1]["title"] as? String,"Home environment file")
+    XCTAssertTrue((rows[1]["note"] as? String)?.contains("developer tool") == true)
   }
 
   func testNoScopeConfusionOrOrdinaryTransport() throws {

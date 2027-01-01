@@ -68,6 +68,8 @@ The following development probes stay outside the shipping targets. They neither
 
 A separate [hosted test](../../Tests/guard_delivery_windows.ps1) builds a resource-only DLL from the [test manifest](../../Tests/GuardPublisher.man) and registers a temporary publisher on a disposable Windows VM. Its dedicated Operational channel carries only invented records. The [receiver](../../Tests/GuardDeliveryWindows.c) uses the shipping selectors with only the publisher name replaced, the same future-only subscription mode, and the production render and event-reading functions. It requires six distinct masks and timestamps. Eighteen controls exercise an unrelated name, another object type and write-only rights. The publisher is removed at the end of the run.
 
+The [Windows Server 2022 run](https://github.com/Kit3713/AgentMeter/actions/runs/53089890822/job/164398755781) delivered all six matches and excluded all 18 controls. An earlier parser-only check passed while the delivery test still failed. The receiver now separates the three data predicates, starts with an initial drain and retries on timeout. The test uses the shipping numeric decoder.
+
 This tests native event delivery for the declared schema. The fixture never opens the Security channel or any of the named objects. It cannot establish Security log access, the actual provider's runtime field representation, effective audit policy, successful file reads or process identity. The test publisher requires the hosted runner's existing registration rights. It is excluded from the shipping app.
 
 ### Windows user-space tests for 0.9.5

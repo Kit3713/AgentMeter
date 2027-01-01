@@ -6,6 +6,7 @@ import Foundation
 import Glibc
 #else
 import Darwin
+import AgentMeterCore
 #endif
 @testable import AgentMeterEngine
 
@@ -13,6 +14,33 @@ import Darwin
   static let viewer = String(repeating:"b",count:32)
   static func send(_ text:String) {
     FileHandle.standardOutput.write(Data((text+"\n").utf8))
+  }
+
+  // Inspect this fixture process only. Process-accounted I/O never
+  // establishes drive-wide or physical flash writes.
+  static func measurement() throws {
+    let memory:UInt64, written:UInt64
+    #if os(Linux)
+    func field(_ path:String,_ name:String) throws -> UInt64 {
+      let stream = try FileHandle(forReadingFrom:URL(fileURLWithPath:path))
+      defer { try? stream.close() }
+      guard let data = try stream.read(upToCount:32_768) else { throw FleetOperator.denied }
+      let contents = String(decoding:data,as:UTF8.self)
+      guard let line = contents.split(separator:"\n").first(where:{ $0.hasPrefix(name+":") }),
+            let number = line.split(whereSeparator:{ $0.isWhitespace }).dropFirst().first,
+            let value = UInt64(number) else { throw FleetOperator.denied }
+      return value
+    }
+    memory = try field("/proc/self/status","VmRSS")*1024
+    written = try field("/proc/self/io","write_bytes")
+    #else
+    var usage = AMMacTaskCounters()
+    guard am_mac_task_counters(getpid(),false,&usage) else { throw FleetOperator.denied }
+    memory = usage.ri_phys_footprint
+    written = usage.ri_diskio_byteswritten
+    #endif
+    let seconds = Double(clock()) / Double(CLOCKS_PER_SEC)
+    send("\(seconds) \(memory) \(written)")
   }
   static func main() {
     do {
@@ -32,8 +60,18 @@ import Darwin
           let policy = try FleetPolicy.load(), policy.grants.count == 1, policy.grants[viewer] != nil else {
       throw FleetOperator.denied
     }
-    if args[1] == "collect" && args.count == 3 {
+    let extended = args[1] == "measure-cost"
+    if (extended || args[1] == "collect") && args.count == 3 {
       guard Aggregator.claim() else { send("occupied"); return }
+      if extended {
+        send("control")
+        // Warm the same instrumentation that is used in both intervals.
+        for _ in 0..<3 {
+          guard readLine() == "measure" else { throw FleetOperator.denied }
+          try measurement()
+        }
+        guard readLine() == "arm" else { throw FleetOperator.denied }
+      }
       #if os(Linux)
       let scope:GuardOptions = .access
       #else
@@ -44,7 +82,8 @@ import Darwin
       send("ready")
       while let command = readLine(),command == "measure" {
         // CPU time for this entire process, including the test control pipe.
-        send(String(Double(clock()) / Double(CLOCKS_PER_SEC)))
+        if extended { try measurement() }
+        else { send(String(Double(clock()) / Double(CLOCKS_PER_SEC))) }
       }
       return
     }

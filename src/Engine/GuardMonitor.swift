@@ -134,6 +134,26 @@ struct GuardObservation: Equatable {
   var total:Int { options.mask.nonzeroBitCount }
   var coverage:String { "\(active.nonzeroBitCount) of \(total) checks armed or sampled" }
 
+  /// Constructed on the viewing desktop from a known category. No remote
+  /// instructions, links, paths or action controls enter the report.
+  private static func guidance(_ area:Int) -> String {
+    switch area {
+    case 0...5: return "Compare saved tool permissions and connected services with your last intentional edit."
+    case 6: return "Check which Fleet grants or enrolled computers changed. An approval can cause this."
+    case 7: return "Check for an expected hostname mapping or a recent installer change."
+    case 8: return "Review which programs you expect to start automatically."
+    case 9: return "Check whether a VPN, proxy or network setting changed around this time."
+    case 10: return "Compare the time with a system update or a planned certificate change."
+    case 11: return "Check for a recent SSH connection, Git operation or backup."
+    case 12: return "Compare the time with cloud tools, sign-ins or backups."
+    case 13: return "Check for a shell, build or developer tool loading environment settings."
+    case 14: return "Normal browser activity can cause frequent notices. Compare with recent browser use."
+    case 15: return "Check whether the server should accept connections beyond this computer."
+    case 16: return "Compare the time with a build, package download or other task you requested."
+    default: return ""
+    }
+  }
+
   func review(host:String,expires:Int) -> ObjectMap {
     // A short reveal should show the latest notices before quiet areas.
     // Preserve the stable category order for ties and for the wire format.
@@ -165,6 +185,7 @@ struct GuardObservation: Equatable {
       }
       if !armed && !network { note += " Unavailable now. Check support, permissions and whether the item exists." }
       if gap { note += " Coverage was interrupted or incomplete during this watch." }
+      if noticed { note += " " + Self.guidance(index) }
       var row:ObjectMap = ["title":Self.areas[index],"note":note,
         "value":noticed ? value : !armed ? "Unavailable" : gap ? "Partial coverage" : "No recent notice",
         "state":noticed ? "review" : !armed || gap ? "unknown" : "info"]

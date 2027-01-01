@@ -8,9 +8,13 @@
 #include "../SharedCore/LiveGuardWindows.c"
 #include <assert.h>
 #include <stdio.h>
+#ifdef AM_LIVE_GUARD_TEST_REGISTRY
+#include <psapi.h>
+#endif
 
 static WCHAR base[MAX_PATH];
 static char utf8[MAX_PATH*4];
+static const WCHAR *dirs[]={L".codex",L".claude",L".gemini",L".grok",L".ollama",L"etc",L"Startup"};
 
 static void path_for(WCHAR *out,const WCHAR *name) {
     int n=swprintf(out,MAX_PATH,L"%ls\\%ls",base,name);
@@ -84,7 +88,6 @@ static void parser(void) {
 }
 
 static void directories(void) {
-    static const WCHAR *dirs[]={L".codex",L".claude",L".gemini",L".grok",L".ollama",L"etc",L"Startup"};
     static const WCHAR *targets[]={L".codex\\config.toml",L".claude\\settings.json",L".claude.json",
         L".gemini\\settings.json",L".grok\\config.toml",L".ollama\\server.json",
         L"fleet-policy.json",L"etc\\hosts",L"Startup\\example.txt"};
@@ -152,6 +155,40 @@ static void directories(void) {
 }
 
 #ifdef AM_LIVE_GUARD_TEST_REGISTRY
+// Only the disposable process. Windows transfer counters can include
+// non-disk operations. Working-set samples are endpoints, not peak memory.
+typedef struct {
+    ULONGLONG timeMs,cpu100ns,workingSet,written;
+} IdleSample;
+static ULONGLONG ticks(FILETIME v) {
+    return ((ULONGLONG)v.dwHighDateTime<<32) | v.dwLowDateTime;
+}
+static IdleSample sample_self(void) {
+    HANDLE self=GetCurrentProcess();
+    FILETIME created,exited,kernel,user;
+    IO_COUNTERS io;
+    PROCESS_MEMORY_COUNTERS memory;
+    assert(GetProcessMemoryInfo(self,&memory,sizeof memory));
+    assert(GetProcessIoCounters(self,&io));
+    assert(GetProcessTimes(self,&created,&exited,&kernel,&user));
+    return (IdleSample){GetTickCount64(),ticks(kernel)+ticks(user),memory.WorkingSetSize,io.WriteTransferCount};
+}
+static void idle_trial(AMLiveGuard *guard) {
+    IdleSample start=sample_self();
+    for (int i=0;i<65;++i) {
+        Sleep(1000);
+        if (guard) {
+            AMLiveNotice event=poll_now(guard);
+            assert(event.active==AM_GUARD_ALL && !event.changed && !event.lost);
+        }
+    }
+    IdleSample end=sample_self();
+    assert(end.written>=start.written && end.cpu100ns>=start.cpu100ns);
+    printf("Windows %s | %llu ms | CPU %.3f ms | working set %llu -> %llu B | process write transfer delta %llu B\n",
+        guard ? "eleven-area fixture" : "control",end.timeMs-start.timeMs,
+        (double)(end.cpu100ns-start.cpu100ns)/10000.,start.workingSet,end.workingSet,end.written-start.written);
+}
+
 static HKEY temporary_key(HKEY parent,const WCHAR *name) {
     HKEY key=NULL;
     DWORD disposition=0;
@@ -169,12 +206,15 @@ static void registry(void) {
     fixtureBase=temporary_key(HKEY_CURRENT_USER,prefix);
     HKEY children[ARRAYSIZE(keys)];
     for (size_t i=0;i<ARRAYSIZE(keys);++i) children[i]=temporary_key(fixtureBase,keys[i].subkey);
-    const uint32_t mask=AM_GUARD_PROXY|AM_GUARD_TRUST|AM_GUARD_STARTUP;
-    folder(L"Startup",true);
+    const uint32_t mask=AM_GUARD_ALL;
+    for (size_t i=0;i<ARRAYSIZE(dirs);++i) folder(dirs[i],true);
+    const bool measure=GetEnvironmentVariableW(L"AGENTMETER_TEST_GUARD_COST",hosted,ARRAYSIZE(hosted))==1 && hosted[0]==L'1';
+    if (measure) idle_trial(NULL);
     AMLiveGuard *guard=am_live_guard_start(utf8,utf8,mask);
     assert(guard);
     AMLiveNotice first=poll_now(guard);
     assert(first.active==mask && !first.changed && !first.lost);
+    if (measure) idle_trial(guard);
     for (size_t i=0;i<2;++i) {
         for (DWORD value=1;value<=2;++value) {
             assert(RegSetValueExW(children[i],L"Fixture",0,REG_DWORD,(BYTE *)&value,sizeof value)==ERROR_SUCCESS);
@@ -203,7 +243,7 @@ static void registry(void) {
     RegCloseKey(fixtureBase);
     fixtureBase=NULL;
     assert(RegDeleteKeyW(HKEY_CURRENT_USER,prefix)==ERROR_SUCCESS);
-    folder(L"Startup",false);
+    for (size_t i=0;i<ARRAYSIZE(dirs);++i) folder(dirs[i],false);
     puts("PASS Windows temporary key notifications, rearm and category isolation");
 }
 #endif

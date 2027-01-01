@@ -13,7 +13,7 @@ from pathlib import Path
 from GuardSeal import verifier
 
 
-def run(cli, helper, root):
+def run(cli, helper, root, extended=False):
     env = dict(os.environ, AGENTMETER_TEST_HOME=str(root), HOME=str(root), CFFIXED_USER_HOME=str(root),
                XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root))
     for key in ("SSH_CONNECTION", "SSH_ORIGINAL_COMMAND", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
@@ -97,32 +97,54 @@ def run(cli, helper, root):
                       for f in support.rglob("*") if f.is_file())
 
     start = time.monotonic()
-    p = subprocess.Popen([helper, "collect", pin], env=env, stdin=subprocess.PIPE,
+    p = subprocess.Popen([helper, "measure-cost" if extended else "collect", pin], env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def receive():
         assert select.select([p.stdout], [], [], 10)[0], "collector timed out"
         return p.stdout.readline().strip()
 
-    def cpu():
+    def sample():
         p.stdin.write(b"measure\n")
         p.stdin.flush()
-        return float(receive())
+        row = receive().split()
+        assert len(row) == (3 if extended else 1)
+        return float(row[0]), *map(int, row[1:])
+
+    def interval(label, seconds):
+        before = profile_metadata()
+        start_sample = sample()
+        started = time.monotonic()
+        time.sleep(seconds)
+        end_sample = sample()
+        duration = time.monotonic() - started
+        used = end_sample[0] - start_sample[0]
+        assert used >= 0 and duration >= seconds
+        assert before == profile_metadata(), "collector changed the isolated profile during idle window"
+        if extended:
+            memory = "RSS" if linux else "footprint"
+            assert end_sample[2] >= start_sample[2] and min(start_sample[1], end_sample[1]) > 0
+            print(f"{label} | {duration:.3f} s | CPU {used*1000:.3f} ms | "
+                  f"{memory} {start_sample[1]} -> {end_sample[1]} B | "
+                  f"process write counter delta {end_sample[2]-start_sample[2]} B | unchanged profile metadata",
+                  flush=True)
+        return used, duration
 
     try:
+        if extended:
+            assert receive() == b"control"
+            sample()
+            interval("Control", 65.2)
+            start = time.monotonic()
+            p.stdin.write(b"arm\n")
+            p.stdin.flush()
         assert receive() == b"ready"
         startup = time.monotonic() - start
         rival = subprocess.run([helper, "collect", pin], input=b"", env=env, capture_output=True, timeout=8)
         assert rival.returncode == 0 and rival.stdout == b"occupied\n"
         baseline, _ = open_fixture(check())
         assert not any(baseline)
-        before = profile_metadata()
-        started = time.monotonic()
-        previous = cpu()
-        time.sleep(5.2)
-        idle = cpu() - previous
-        interval = time.monotonic() - started
-        assert before == profile_metadata(), "collector changed the isolated profile during idle window"
+        idle, elapsed = interval("Watch", 65.2 if extended else 5.2)
 
         marker = int(time.time())
         changed = time.monotonic()
@@ -187,14 +209,16 @@ def run(cli, helper, root):
         p.stdin.close()
         p.wait(timeout=8)
     assert p.returncode == 0 and not p.stdout.read() and not p.stderr.read()
+    phase = "arm to ready" if extended else "startup"
     print(f"PASS {sys.platform} | isolated CLI approval, single owner, independent reader, "
-          f"sealed-only reply, one-use and withdrawal | startup {startup*1000:.1f} ms | "
-          f"collector CPU {idle*1000:.2f} ms in {interval:.2f} s idle | "
+          f"sealed-only reply, one-use and withdrawal | {phase} {startup*1000:.1f} ms | "
+          f"collector CPU {idle*1000:.2f} ms in {elapsed:.2f} s idle | "
           f"unchanged idle profile | private data absent in brief, privacy, doctor and MCP | replacement to independent decode {latency*1000:.1f} ms")
 
 
 if __name__ == "__main__":
-    if not __debug__ or os.getuid() == 0 or len(sys.argv) != 3:
+    if not __debug__ or os.getuid() == 0 or len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--measure-cost"]):
         raise SystemExit("Requires a non-root synthetic profile and assertions enabled")
     with tempfile.TemporaryDirectory(prefix="am-guard-process-") as temp:
-        run(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(temp).resolve())
+        run(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(temp).resolve(),
+            extended=len(sys.argv) == 4)
