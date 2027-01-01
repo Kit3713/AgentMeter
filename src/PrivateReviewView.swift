@@ -56,6 +56,14 @@ struct PrivateAlertRequest {
     let controller:String
     let reporter:String
     let preview:String
+    static func verificationText(_ value:String) -> String {
+      var result = ""
+      for (offset,digit) in value.enumerated() {
+        if offset > 0,offset % 8 == 0 { result += offset % 32 == 0 ? "\n" : " " }
+        result.append(digit)
+      }
+      return result
+    }
   }
   struct Status {
     let id:String
@@ -563,10 +571,16 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         }
         Text("2. Compare and approve").font(.callout.bold())
         Text(verbatim:key.note)
-        Text(verbatim:"Controller  " + key.controller + "\nReporter    " + key.reporter)
-          .font(.caption.monospaced()).fixedSize(horizontal:false,vertical:true)
+        Text("Ignore spaces and line breaks when comparing.").font(.caption).foregroundStyle(soft)
+        Text("Controller").font(.caption.bold())
+        Text(verbatim:PrivateAlertModel.PublicKey.verificationText(key.controller))
+          .font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
+        Text("Reporter").font(.caption.bold())
+        Text(verbatim:PrivateAlertModel.PublicKey.verificationText(key.reporter))
+          .font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
         Text("Fingerprint").font(.caption.bold())
-        Text(verbatim:key.pin).font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
+        Text(verbatim:PrivateAlertModel.PublicKey.verificationText(key.pin))
+          .font(.callout.monospaced()).fixedSize(horizontal:false,vertical:true)
         Text("Have the reporter administrator approve this public key for private alerts. Start its single collector with the option below, replacing PIN with this fingerprint. Extra checks require explicit approval and launch options on the reporter.")
         Text(verbatim:"--private-alerts PIN").font(.callout.monospaced())
       }.modifier(Panel())
@@ -633,7 +647,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
 
   @ViewBuilder private func details(_ report:PrivateAlertModel.Detail) -> some View {
     Text(verbatim:report.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-    Text(dateAt(report.observed),format:.dateTime.month().day().hour().minute().second())
+    Text(dateAt(report.observed),format:.dateTime.year().month().day().hour().minute().second().timeZone())
       .font(.callout).foregroundStyle(soft)
     Text(verbatim:report.summary)
     Text(verbatim:report.note).font(.callout).foregroundStyle(soft)
@@ -643,7 +657,9 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         Text(verbatim:row.title).font(.headline)
         Text(verbatim:row.value).foregroundStyle(row.review ? Color.orange:primaryText)
         if !row.note.isEmpty { Text(verbatim:row.note).foregroundStyle(soft) }
-        if let time = row.at { Text(dateAt(time),format:.dateTime.hour().minute().second()).font(.callout) }
+        if let time = row.at {
+          Text(dateAt(time),format:.dateTime.year().month().day().hour().minute().second().timeZone()).font(.callout)
+        }
       }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel()).accessibilityElement(children:.combine)
     }
   }
@@ -682,7 +698,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
           Button(model.peer == nil ? "Stop and clear":"Discard report") { model.stop() }
         }
         Spacer()
-        if model.detail != nil && (model.followUntil != nil || model.newNotice) {
+        if model.detail != nil {
           Button("Hide details") { model.hideDetails() }
         }
         Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)

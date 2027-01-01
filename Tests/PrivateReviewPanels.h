@@ -44,6 +44,9 @@ inline bool run() {
     cancelled.valid=false;
     if (cancelled.take()) return fail(__LINE__);
     const auto id=QString(32,'a');
+    if (!reviewTime(0).isEmpty() || reviewTime(1800000001)==reviewTime(1800000002) ||
+        !QRegularExpression(QStringLiteral("[+-][0-9]{2}:[0-9]{2}$")).match(reviewTime(1800000001)).hasMatch())
+        return fail(__LINE__);
     const auto setupFixture=registration(id);
     if (!validSetup(setupFixture,publicFixture(),id) || validSetup(setupFixture,publicFixture(),QString(32,'c')))
         return fail(__LINE__);
@@ -95,9 +98,16 @@ inline bool run() {
         if (r.operation=="review" || r.operation=="open") {
             ++state->opened;
             if (r.session!=id || (remote && r.bytes!="test-frame")) ++state->wrong;
+            QJsonArray rows{QJsonObject{{"title","Fixture category"},{"value","Changed"},{"state","review"},
+                {"note","A routine application update can also cause this notice."}}};
+            if (remote) {
+                for (int i=2;i<=17;++i)
+                    rows.append(QJsonObject{{"title",QString("Synthetic category %1").arg(i)},
+                        {"value","No recent notice"},{"note","An unavailable source cannot establish a quiet interval."}});
+            }
             return {{"host",state->wrongHost?"wrong":remote?"test-peer":"This computer"},{"asOf",now()},
                 {"title","Synthetic notice"},{"summary","Metadata only"},{"note","No attribution."},
-                {"rows",QJsonArray{QJsonObject{{"title","Fixture category"},{"value","Changed"},{"note","Synthetic"}}}},
+                {"rows",rows},
                 {"expiresAt",now()+state->lifetime},{"fresh",!state->stale}};
         }
         if (remote) ++state->read;
@@ -144,6 +154,23 @@ inline bool run() {
             button("Pair")->click();
             if (!wait([&]{return ready("Copy") && ready("CopyPreview") && ready("Fetch");}) ||
                 state->read || state->issued!=1) return fail(__LINE__);
+            const auto label=dialog.findChild<QLabel *>("alertFingerprint");
+            if (!label || !label->isVisible() || !label->wordWrap()) return fail(__LINE__);
+            const auto displayed=label->text().section('\n',-2);
+            const auto digits=displayed.split(QRegularExpression("\\s+"));
+            if (digits.size()!=8 || digits.join("")!=setupFixture["pin"].toString() ||
+                displayed.count('\n')!=1) return fail(__LINE__);
+            for (const auto &group:digits) {
+                if (group.size()!=8 || label->fontMetrics().horizontalAdvance(group)>label->width())
+                    return fail(__LINE__);
+            }
+            button("Fetch")->click();
+            if (!wait([&]{return ready("Discard") && ready("Review");}) || ready("CopyPreview") ||
+                !detail->text().isEmpty()) return fail(__LINE__);
+            const int before=state->opened;
+            button("Discard")->click();
+            if (!ready("Fetch") || ready("Discard") || ready("Review") || state->opened!=before ||
+                state->prompts!=prompts+2 || state->issued!=1) return fail(__LINE__);
             button("Fetch")->click();
         } else {
             if (!ready("Start") || ready("Pair")) return fail(__LINE__);
@@ -159,7 +186,22 @@ inline bool run() {
         button("Review")->click();
         if (!wait([&]{return ready("Conceal");}) || !detail->text().contains("Fixture category") ||
             detail->textFormat()!=Qt::PlainText || ready("Copy") || state->opened!=prior+1) return fail(__LINE__);
+        if (ready("CopyPreview") || ready("Fetch") ||
+            detail->window()!=button("Conceal")->window() ||
+            !dialog.rect().contains(button("Conceal")->mapTo(&dialog,button("Conceal")->rect().center())))
+            return fail(__LINE__);
+        const auto *hint=dialog.findChild<QLabel *>("privateFollowHint");
+        if (remote && (!hint || hint->isVisible() || ready("Discard"))) return fail(__LINE__);
         if (remote) {
+            auto *area=dialog.findChild<QScrollArea *>();
+            if (!area || !detail->text().contains("Synthetic category 17") ||
+                !wait([&]{return area->verticalScrollBar()->maximum()>0;})) return fail(__LINE__);
+            auto *hide=button("Conceal");
+            const auto before=hide->mapTo(&dialog,QPoint());
+            area->verticalScrollBar()->setValue(area->verticalScrollBar()->maximum());
+            QCoreApplication::processEvents();
+            if (!hide->isVisible() || hide->mapTo(&dialog,QPoint())!=before || area->isAncestorOf(hide))
+                return fail(__LINE__);
             auto replaced=machine;
             replaced["machineID"]=QString(32,'b');
             dialog.updateTarget(Target(replaced));
@@ -180,7 +222,7 @@ inline bool run() {
             state->stale=false;
         }
     }
-    if (!wait([&]{return state->stopped==2;})) return fail(__LINE__);
+    if (!wait([&]{return state->stopped==3;})) return fail(__LINE__);
 #if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     const auto previousPrompts=state->prompts;
     for (bool earlyClose:{false,true}) {
@@ -216,7 +258,7 @@ inline bool run() {
                     return fail(__LINE__);
             }
             if (!wait([&]{return state->stopped==prior+1;}) || state->options!=options ||
-                state->prompts!=previousPrompts || state->issued!=1 || state->read!=1 || state->wrong)
+                state->prompts!=previousPrompts || state->issued!=1 || state->read!=2 || state->wrong)
                 return fail(__LINE__);
         }
     }

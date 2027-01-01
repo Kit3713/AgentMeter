@@ -4,10 +4,14 @@
 
 Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. From **Fleet → Machines**, use the shield or **Security** shortcut beside a computer to open its page directly. The overview shows no private event details. No browser login, public port or second collector is needed.
 
+![A test reporter in the Qt client with two installation IDs, a fingerprint displayed in eight groups, Copy preview command and Check reporter](images/private-pairing.png)
+
+*Disposable test profile. The IDs and fingerprint in this image are synthetic. Compare the values on your own desktop and reporter. Keep real pairing screens out of public reports.*
+
 ## Before you start
 
 - The regular **Watch changes** control compares privacy snapshots every 30 seconds. The separate **Private alerts** control uses operating system notifications. A quiet watch cannot clear a machine.
-- The user starts the watch. Nothing blocks a tool or sends telemetry. There is no catch-up from before the watch started. A reminder to verify locally gives no event details. A sealed report is available on a connected, authorized reporter even when nothing changed.
+- The user starts the watch. Nothing blocks a tool or sends telemetry. There is no catch-up from before the watch started. A reminder to verify locally gives no event details. Times in a private review use the viewing computer’s time zone and show seconds. They describe when the reporter observed a notice. A sealed report is available on a connected, authorized reporter even when nothing changed.
 - An area can change during a routine install, account change, package update or manual edit. A file replacement, rename or metadata change can also produce a notice. A change alone cannot identify an AI, prove the content changed, or show a file read or an upload.
 - The desktop and CLI monitor the current user's supported locations. A server's desktop environment is irrelevant. Run the single collector as the intended user. A root or elevated watcher is refused. The watcher does not install a service, apply operating system audit policy or request additional privileges.
 
@@ -28,7 +32,7 @@ Choose **Start private watch**. The session lasts up to 30 minutes. Keep the rev
 agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1
 ```
 
-5. Check the fingerprint, expiry, controller, optional sources and any replacement warning. Only approve a key that you observed in the trusted desktop app. The reporter cannot independently verify how a recipient protects its private key. Apply the same proposal within five minutes using its displayed revision and the independently checked fingerprint. Any change to the key, controller, duration, scopes or underlying authorization requires a new preview. The expiry is measured from the preview. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
+5. Compare the controller ID, reporter ID and every fingerprint group. The desktop groups digits for readability. Use the original uninterrupted fingerprint from the matching CLI preview for command input. Check the expiry, optional sources and any replacement warning. Only approve a key that you observed in the trusted desktop app. The reporter cannot independently verify how a recipient protects its private key. Apply the same proposal within five minutes using its displayed revision and the independently checked fingerprint. Any change to the key, controller, duration, scopes or underlying authorization requires a new preview. The expiry is measured from the preview. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
 
 ```sh
 agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
@@ -40,7 +44,7 @@ agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient P
 agentmeter fleet watch --history --private-alerts FINGERPRINT
 ```
 
-7. On the viewing desktop choose **Check private alerts** or **Check reporter**. Verify to open the result. The reporter must still be connected and authorized when verification finishes. Check again to view a new report. There is no remote acknowledgement, background decryption or unattended alert export.
+7. On the viewing desktop choose **Check private alerts** or **Check reporter**. Verify to open the result. The reporter must still be connected and authorized when verification finishes. Use **Discard report** to dismiss a sealed result without opening it. Use **Hide details** while reading, even at the bottom of a long report. Check again to view a new report. There is no remote acknowledgement, background decryption or unattended alert export.
 
 To withdraw just the private approval, preview this on the reporter, then repeat with the returned revision. The normal collector and its existing Fleet permissions can continue. Remove the extra launch option before the next ordinary restart. For a new approval, verify its fingerprint and restart the single watcher.
 

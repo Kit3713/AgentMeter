@@ -325,6 +325,12 @@ import Foundation
     precondition(secure.recipient?.modulus == managed.key && managed.operations == ["recipient"])
     precondition(secure.recipient?.controller == managed.id &&
       secure.recipient?.reporter == managed.peer.identity && secure.recipient?.preview.contains("--apply") == false)
+    for value in [managed.id,managed.peer.identity,secure.recipient!.pin] {
+      let wrapped = PrivateAlertModel.PublicKey.verificationText(value)
+      precondition(wrapped.filter { !$0.isWhitespace } == value)
+      precondition(wrapped.split(whereSeparator:{ $0.isWhitespace }).allSatisfy { $0.count == 8 })
+      precondition(wrapped.split(separator:"\n").allSatisfy { $0.count == 35 })
+    }
     managed.connected = false
     secure.fetch()
     precondition(!secure.busy && managed.operations == ["recipient"])

@@ -19,9 +19,25 @@
 // plaintext in a dashboard model, a clipboard, a command line or a log.
 namespace Dashboard::PrivateReview {
 inline qint64 now() { return QDateTime::currentSecsSinceEpoch(); }
+// Include the viewing computer's offset and the full date. Even the
+// 15-minute review period can cross midnight or a daylight-saving change.
+inline QString reviewTime(qint64 stamp) {
+    if (stamp<=0) return {};
+    return QDateTime::fromSecsSinceEpoch(stamp).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss ttt"));
+}
 inline bool validID(const QString &id) {
     static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
     return pattern.match(id).hasMatch();
+}
+// Leave the wire and clipboard values intact. Spaces give the label safe
+// wrap positions even on narrow screens or with larger accessibility text.
+inline QString verificationText(const QString &value) {
+    QString output;
+    for (qsizetype offset=0;offset<value.size();offset+=8) {
+        if (offset) output+=offset%32 ? ' ' : '\n';
+        output+=value.mid(offset,8);
+    }
+    return output;
 }
 // Only offer an exact preview rebuilt from the verified local public key
 // and the current installation IDs. No shell fragments, apply flag or PIN.
@@ -217,6 +233,10 @@ class Dialog final : public QDialog {
     Q_DECLARE_TR_FUNCTIONS(Dialog)
     Target target;
     Backend backend;
+    QWidget *intro=new QWidget;
+    QScrollArea *scroll=new QScrollArea;
+    QWidget *copyRow=nullptr;
+    QPushButton *guide=nullptr;
     QLabel *notice=Diagnostics::label({},"alertStatus");
     QLabel *scope=Diagnostics::label({},"alertScope");
     QLabel *fingerprint=Diagnostics::label({},"alertFingerprint");
@@ -227,11 +247,13 @@ class Dialog final : public QDialog {
     QCheckBox *followOption=nullptr;
     QPushButton *stopFollow=nullptr;
     QLabel *followStatus=nullptr;
+    QLabel *followHint=nullptr;
     QPushButton *pair=Diagnostics::action("privatePair",tr("Set up operator key…"),true);
     QPushButton *copy=Diagnostics::action("privateCopy",tr("Copy public key"));
     QPushButton *copyPreview=Diagnostics::action("privateCopyPreview",tr("Copy preview command"));
-    QPushButton *fetch=Diagnostics::action("privateFetch",tr("Check reporter"));
-    QPushButton *review=Diagnostics::action("privateReview",tr("Verify and review…"));
+    QPushButton *fetch=Diagnostics::action("privateFetch",tr("Check reporter"),true);
+    QPushButton *review=Diagnostics::action("privateReview",tr("Verify and review…"),true);
+    QPushButton *discard=Diagnostics::action("privateDiscard",tr("Discard report"));
     QPushButton *stop=Diagnostics::action("privateStop",tr("Stop"));
     QPushButton *conceal=Diagnostics::action("privateConceal",tr("Hide details"));
     QTimer heartbeat,reviewDeadline;
@@ -288,26 +310,31 @@ class Dialog final : public QDialog {
     void controls() {
         const bool show=!evidence->text().isEmpty();
         const bool registered=!publicKey.isEmpty();
+        const bool setup=registered && !show && session.isEmpty() && followID.isEmpty();
+        intro->setVisible(!registered && session.isEmpty() && !show);
+        if (guide) guide->setVisible(!show && session.isEmpty() && followID.isEmpty());
+        scope->setVisible(!show && !scope->text().isEmpty());
         arm->setVisible(!target.remote && session.isEmpty());
         for (auto *option:{fileAccess,network})
             if (option) option->setEnabled(!busy && !retired && session.isEmpty());
         pair->setVisible(target.remote && !registered);
-        copy->setVisible(registered && !show);
-        copyPreview->setVisible(registered && !show && session.isEmpty() && followID.isEmpty());
-        fingerprint->setVisible(registered && !show);
-        fetch->setVisible(registered && !show);
+        copyRow->setVisible(setup);
+        fingerprint->setVisible(setup);
+        fetch->setVisible(registered && !show && session.isEmpty());
         if (followOption) {
-            followOption->setVisible(registered && !show && followID.isEmpty());
+            followOption->setVisible(setup);
+            followHint->setVisible(setup);
             followOption->setEnabled(!busy && !retired && session.isEmpty() && followID.isEmpty());
             followStatus->setVisible(registered && !followStatus->text().isEmpty());
             stopFollow->setVisible(!followID.isEmpty());
         }
         review->setVisible(!session.isEmpty() && !show && (!target.remote || !sealed.isEmpty()));
+        discard->setVisible(target.remote && !session.isEmpty() && !show && !sealed.isEmpty());
         stop->setVisible(!session.isEmpty() || registered);
         stop->setText(target.remote ? tr("End review") : tr("Stop watch"));
         conceal->setVisible(show);
         evidence->setVisible(show);
-        for (auto *button:{arm,pair,copy,copyPreview,fetch,review}) button->setEnabled(!busy && !retired && target.available());
+        for (auto *button:{arm,pair,copy,copyPreview,fetch,review,discard}) button->setEnabled(!busy && !retired && target.available());
     }
     void redact() {
         reviewDeadline.stop();
@@ -476,7 +503,7 @@ class Dialog final : public QDialog {
         followDeadline=QDeadlineTimer((until-time)*1000,Qt::PreciseTimer);
         nextFollow=time+30;
         followStatus->setText(tr("Checking every 30 seconds until %1. No details will open automatically.")
-                              .arg(Diagnostics::time(until)));
+                              .arg(reviewTime(until)));
     }
     void followReply(const QJsonObject &result) {
         const auto time=clockTime();
@@ -521,9 +548,10 @@ class Dialog final : public QDialog {
             recipient=modulus;
             publicKey=key;
             previewCommand=result["preview"].toString();
-            fingerprint->setText(tr("Controller  %1\nReporter  %2\nPublic key fingerprint\n%3")
-                .arg(result["controller"].toString(),target.identity,pin));
-            message(tr("The preview contains both IDs and the public key. Run it on the reporter and compare the IDs and full fingerprint. The one-hour proposal grants no access until separately approved."));
+            fingerprint->setText(tr("Controller\n%1\nReporter\n%2\nPublic key fingerprint\n%3")
+                .arg(verificationText(result["controller"].toString()),verificationText(target.identity),
+                     verificationText(pin)));
+            message(tr("Run the preview on the reporter. It includes both IDs and the public key. Compare all digits before approving. Ignore spaces and line breaks."));
             controls();
             return;
         }
@@ -536,13 +564,13 @@ class Dialog final : public QDialog {
             if (!result["title"].isString() || !result["summary"].isString() || !result["note"].isString() ||
                 !result["rows"].isArray() || rows.size()>32 || !validID(session) ||
                 (target.remote && result["host"]!=target.host)) {refuse();return;}
-            QStringList lines{result["title"].toString(),result["summary"].toString(),result["note"].toString()};
+            QStringList lines{tr("Checked %1").arg(reviewTime(at)),result["summary"].toString(),result["note"].toString()};
             for (const QJsonValue row:rows) {
                 if (!row["title"].isString() || !row["value"].isString() || !row["note"].isString()) {refuse();return;}
                 auto line=row["title"].toString()+" · "+row["value"].toString();
                 if (row["state"]=="review") line=tr("Review · %1").arg(line);
-                if (row["at"].toInteger()>0) line+=" · "+Diagnostics::time(row["at"].toInteger());
-                lines<<line<<row["note"].toString();
+                if (row["at"].toInteger()>0) line+=" · "+reviewTime(row["at"].toInteger());
+                lines<<QString()<<line<<row["note"].toString();
             }
             detailsUntil=qMin(expires,qMin(until,time+45));
             if (target.remote) detailsUntil=qMin(detailsUntil,target.until);
@@ -559,6 +587,7 @@ class Dialog final : public QDialog {
             evidence->setText(lines.join("\n"));
             message(tr("Private review · Hidden after 20 seconds without interaction or 45 seconds total."));
             controls();
+            scroll->verticalScrollBar()->setValue(0);
             conceal->setFocus(Qt::OtherFocusReason);
             return;
         }
@@ -575,7 +604,7 @@ class Dialog final : public QDialog {
         nextPoll=time+2;
         if (target.remote) message(tr("Sealed report ready. Verify to check for notices."));
         else message(pending ? tr("A private notice is waiting.") : tr("No pending notices in this sample."),pending);
-        QStringList facts{tr("Checked %1 · until %2").arg(Diagnostics::time(at),Diagnostics::time(expires))};
+        QStringList facts{tr("Checked %1\nExpires %2").arg(reviewTime(at),reviewTime(expires))};
         const auto active=result["active"].toInteger(-1),total=result["total"].toInteger(-1);
         if (total>0 && total<=17 && active>=0 && active<=total)
             facts<<tr("%1 of %2 checks armed or sampled").arg(active).arg(total);
@@ -754,29 +783,32 @@ public:
         setWindowTitle(tr("Private alerts · %1").arg(target.remote ? target.host : tr("This computer")));
         setWindowModality(Qt::WindowModal);
         auto *column=new QVBoxLayout(this);
-        auto *scroll=new QScrollArea;
+        column->addWidget(Diagnostics::title(target.remote ? tr("Private alerts from %1").arg(target.host) :
+                                             tr("Private alerts on this computer"),19));
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         auto *body=new QWidget;
         auto *layout=new QVBoxLayout(body);
         layout->setSpacing(10);
         layout->setAlignment(Qt::AlignTop);
-        layout->addWidget(Diagnostics::title(target.remote ? tr("Private alerts from %1").arg(target.host) :
-                                             tr("Watch for notices on this computer"),19));
-        layout->addWidget(Diagnostics::label(target.remote ?
+        layout->addWidget(intro);
+        auto *instructions=new QVBoxLayout(intro);
+        instructions->setContentsMargins(0,0,0,0);
+        instructions->setSpacing(8);
+        instructions->addWidget(Diagnostics::label(target.remote ?
             tr("Set up a public operator key. Grant alert access on the reporter and start its single collector with --private-alerts PIN. Extra checks require explicit launch options on that reporter. Opening a sealed report requires fresh verification.") :
             tr("Watch AI settings, startup items, hosts, proxy, trust and AgentMeter policy for up to 30 minutes. Closing this window stops the watch. Verify your identity to see details.")));
-        layout->addWidget(Diagnostics::label(tr("Coverage is partial. Notices report no file contents or identities. Activity can come from software unrelated to AI.")));
+        instructions->addWidget(Diagnostics::label(tr("Coverage is partial. Notices report no file contents or identities. Activity can come from software unrelated to AI.")));
 #if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
         if (!target.remote) {
-            const auto option=[layout](const QString &name,const QString &label,const QString &hint) {
+            const auto option=[instructions](const QString &name,const QString &label,const QString &hint) {
                 auto *box=new QCheckBox(label);
                 box->setObjectName(name);
                 box->setMinimumHeight(typeSize(36));
                 box->setChecked(false);
                 box->setAccessibleDescription(hint);
-                layout->addWidget(box);
-                layout->addWidget(Diagnostics::label(hint,name+"Hint"));
+                instructions->addWidget(box);
+                instructions->addWidget(Diagnostics::label(hint,name+"Hint"));
                 return box;
             };
 #ifdef Q_OS_LINUX
@@ -791,17 +823,31 @@ public:
 #endif
         if (target.remote) {
 #ifdef Q_OS_LINUX
-            layout->addWidget(Diagnostics::label(tr("This Linux key lasts only for this review. Keep this window open while setting up the reporter.")));
+            instructions->addWidget(Diagnostics::label(tr("This Linux key lasts only for this review. Keep this window open while setting up the reporter.")));
 #endif
-            auto *guide=Diagnostics::action("privateGuide",tr("Reporter setup guide ↗"));
+            guide=Diagnostics::action("privateGuide",tr("Reporter setup guide ↗"));
             connect(guide,&QPushButton::clicked,this,[]{
                 QDesktopServices::openUrl(QUrl("https://github.com/Kit3713/AgentMeter/blob/feature/swift-parity/docs/private-alerts.md"));
             });
             layout->addWidget(guide,0,Qt::AlignLeading);
         }
         auto *card=Diagnostics::group(layout);
+        card->setContentsMargins(14,12,14,12);
+        card->setSpacing(10);
         card->addWidget(notice);
         card->addWidget(scope);
+        fingerprint->setTextInteractionFlags(Qt::NoTextInteraction);
+        fingerprint->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        card->addWidget(fingerprint);
+        auto *copies=new Diagnostics::AdaptiveRow(410);
+        copyRow=copies;
+        for (auto *button:{copyPreview,copy}) {
+            button->setMinimumHeight(typeSize(36));
+            copies->row->addWidget(button,0,Qt::AlignLeading);
+        }
+        copies->row->addStretch();
+        copyPreview->setAccessibleDescription(tr("Copy a one-hour proposal for this reporter. Contains the installation IDs and public key. No changes are applied."));
+        card->addWidget(copies);
         if (target.remote) {
             followOption=new QCheckBox(tr("Check for new notices for 5 minutes"));
             followOption->setObjectName("privateFollow");
@@ -812,21 +858,17 @@ public:
             followStatus=Diagnostics::label({},"privateFollowStatus");
             stopFollow=Diagnostics::action("privateStopFollow",tr("Stop checks"));
             card->addWidget(followOption);
-            card->addWidget(Diagnostics::label(hint,"privateFollowHint"));
+            followHint=Diagnostics::label(hint,"privateFollowHint");
+            card->addWidget(followHint);
             card->addWidget(followStatus);
             card->addWidget(stopFollow,0,Qt::AlignLeading);
             connect(stopFollow,&QPushButton::clicked,this,[this]{finishFollow(tr("Automatic checks stopped."));});
         }
-        fingerprint->setTextInteractionFlags(Qt::NoTextInteraction);
-        card->addWidget(fingerprint);
-        copyPreview->setMinimumHeight(typeSize(36));
-        copyPreview->setAccessibleDescription(tr("Copy a one-hour proposal for this reporter. Contains the installation IDs and public key. No changes are applied."));
-        card->addWidget(copyPreview,0,Qt::AlignLeading);
         evidence->setTextInteractionFlags(Qt::NoTextInteraction);
         evidence->setContextMenuPolicy(Qt::NoContextMenu);
         card->addWidget(evidence);
         auto *bar=new Diagnostics::AdaptiveRow(490);
-        for (auto *button:{arm,pair,copy,fetch,review,conceal}) {
+        for (auto *button:{arm,pair,fetch,review,discard}) {
             button->setMinimumHeight(typeSize(36));
             bar->row->addWidget(button,0,Qt::AlignLeading);
         }
@@ -837,6 +879,15 @@ public:
             request(followOption && followOption->isEnabled() && followOption->isChecked() ? "fetch-follow" : "fetch");
         });
         connect(review,&QPushButton::clicked,this,[this]{request(target.remote ? "open":"review");});
+        connect(discard,&QPushButton::clicked,this,[this] {
+            if (!foreground() || busy || !target.remote || session.isEmpty() || sealed.isEmpty() || detailsUntil) return;
+            retireSession();
+            scope->clear();
+            finishFollow();
+            message(tr("Report discarded. Check the reporter again for a fresh report."));
+            controls();
+            fetch->setFocus(Qt::OtherFocusReason);
+        });
         connect(copy,&QPushButton::clicked,this,[this] {
             if (foreground() && !busy && !detailsUntil && !publicKey.isEmpty()) {
                 copyPreview->setText(tr("Copy preview command"));
@@ -854,6 +905,8 @@ public:
         scroll->setWidget(body);
         column->addWidget(scroll);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+        conceal->setMinimumHeight(typeSize(36));
+        buttons->addButton(conceal,QDialogButtonBox::ActionRole);
         buttons->addButton(stop,QDialogButtonBox::ActionRole);
         connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
         column->addWidget(buttons);
