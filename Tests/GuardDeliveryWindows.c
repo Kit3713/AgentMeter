@@ -51,9 +51,53 @@ static bool get_test(Source *source,void *context,Evidence *value,ULONGLONG unti
         if (state==WAIT_TIMEOUT) continue;
         if (state!=WAIT_OBJECT_0 || ready(source)!=1) return false;
         int rc=next_record(source,context,value);
+        if (rc<0) fprintf(stderr,"Synthetic record could not be rendered.\n");
         if (rc) return rc==1;
     }
+    fprintf(stderr,"Synthetic subscription timeout.\n");
     return false;
+}
+
+// Isolate predicate or field-type differences between Windows versions.
+// This code can only query the dedicated fixture channel. Output counts and
+// numeric schema metadata, never event text or object values.
+static void diagnose(void *context) {
+    static const struct { const char *label; const wchar_t *predicate; } queries[]={
+        {"provider",L"*[System[Provider[@Name='AgentMeter-Test-PrivateReview']]]"},
+        {"schema",L"*[System[Provider[@Name='AgentMeter-Test-PrivateReview'] and EventID=4663 and Version=1]]"},
+        {"type",L"*[EventData[Data[@Name='ObjectType']='File']]"},
+        {"first-name",L"*[EventData[Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519']]"},
+        {"rights",L"*[EventData[band(Data[@Name='AccessMask'],1)]]"},
+        {"rights-position",L"*[EventData[band(Data[3],1)]]"},
+        {"rights-hex",L"*[EventData[band(Data[@Name='AccessMask'],0x1)]]"},
+        {"rights-condition",L"*[EventData[Data[@Name='AccessMask' and band(.,1)]]]"},
+        {"rights-equality",L"*[EventData[Data[@Name='AccessMask']=17]]"},
+        {"first-file",L"*[EventData[Data[@Name='ObjectType']='File' and Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519']]"},
+        {"split",L"*[System[Provider[@Name='AgentMeter-Test-PrivateReview'] and EventID=4663 and Version=1] and EventData[Data[@Name='ObjectType']='File'] and EventData[Data[@Name='ObjectName']='W:\\Users\\Synthetic Check\\.ssh\\id_ed25519'] and EventData[band(Data[@Name='AccessMask'],1)]]"}
+    };
+    for (size_t i=0;i<LEN(queries);++i) {
+        EVT_HANDLE stream=EvtQuery(NULL,channel,queries[i].predicate,EvtQueryChannelPath|EvtQueryForwardDirection);
+        if (!stream) {
+            fprintf(stderr,"Synthetic %s query rejected: %lu\n",queries[i].label,(unsigned long)GetLastError());
+            continue;
+        }
+        int count=0;
+        EVT_HANDLE probe=NULL;
+        DWORD received=0;
+        while (count<25 && EvtNext(stream,1,&probe,50,0,&received)) {
+            if (i==0 && count==0) {
+                EVT_VARIANT items[32]={0};
+                DWORD size=0,fields=0;
+                BOOL ok=EvtRender(context,probe,EvtRenderEventValues,sizeof items,items,&size,&fields);
+                fprintf(stderr,"Synthetic numeric render ok=%d size=%lu fields=%lu types=%lu,%lu,%lu,%lu\n",
+                        ok,size,fields,items[0].Type,items[1].Type,items[2].Type,items[3].Type);
+            }
+            ++count;
+            EvtClose(probe);
+        }
+        fprintf(stderr,"Synthetic query %s: %d records\n",queries[i].label,count);
+        EvtClose(stream);
+    }
 }
 
 int main(void) {
@@ -80,7 +124,11 @@ int main(void) {
     ULONGLONG until=GetTickCount64()+12000;
     for (size_t i=0;i<LEN(targets);++i) {
         Evidence record={0};
-        REQUIRE(get_test(&receivers[i],context,&record,until));
+        if (!get_test(&receivers[i],context,&record,until)) {
+            fprintf(stderr,"Heard %zu of %zu expected records.\n",i,LEN(targets));
+            diagnose(context);
+            return 1;
+        }
         REQUIRE(record.id==4663 && record.version==1 && record.rights==(1u | (1u<<(i+4))));
         REQUIRE(record.at>=start && record.at<=clock_ticks());
     }
