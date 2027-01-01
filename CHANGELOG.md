@@ -1,10 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.4 · Monitoring coverage and tool updates · January 1, 2027 UTC
 
-### 0.9.4 · AI behavior monitoring and tool updates
-
-See the [release checklist](TODO-0.9.4.md) for platform approvals, remaining implementation work and verification criteria.
+See the [security and privacy roadmap](TODO-0.9.4.md) for later milestones and live observation requirements.
 
 - Show monitoring coverage for this computer and selected Fleet reporters, including headless and older installations. Explain when a measurement is a snapshot, unavailable or historical.
 - Add [offline behavior tests](docs/behavior-monitoring.md) for device queries, sensitive reads, system changes and unexpected connections. These tests use invented events. Continuous monitoring is still in development.

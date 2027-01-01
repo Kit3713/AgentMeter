@@ -13,7 +13,7 @@
 
 ## Install the app and CLI
 
-Choose the command for your computer or use the [direct downloads](#install-093). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
+Choose the command for your computer or use the [direct downloads](#install-094). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
 
 **macOS 14+ on Apple silicon** · Homebrew
 
@@ -77,9 +77,11 @@ The client may share tool results with its model. [Review permissions and remova
 <a id="get-started-on-macos"></a>
 <a id="build-from-source"></a>
 
-## Install 0.9.3
+**Help test the mobile beta** · [Android](https://github.com/Kit3713/AgentMeter/issues/25) · [Google Play enrollment](https://github.com/Kit3713/AgentMeter/issues/24) · [iPhone and iPad](https://github.com/Kit3713/AgentMeter/issues/26) · [Project boards](https://github.com/Kit3713/AgentMeter/projects)
 
-[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.3) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
+## Install 0.9.4
+
+[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.4/AgentMeter-0.9.4-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.4) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
 
 The macOS 14+ app and installer are signed and notarized. Windows and Linux packages are unsigned. [Check system requirements and downloads](docs/installation.md#windows-linux-and-macos-downloads).
 

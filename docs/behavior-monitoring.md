@@ -1,8 +1,8 @@
-# AI behavior monitoring · 0.9.4 development
+# AI behavior monitoring · 0.9.4
 
-The [release checklist](../TODO-0.9.4.md) tracks approvals, remaining engineering and required live tests.
+The [security roadmap](../TODO-0.9.4.md) tracks approvals, remaining engineering and required live tests.
 
-**This branch can explain monitoring coverage and replay synthetic incidents. Live behavior alerts are still in development.** AgentMeter does not block activity, run security scans, add privileges or send incident telemetry. Keep your existing OS protections enabled.
+**Version 0.9.4 explains monitoring coverage. The source checkout includes an offline demonstration. Live behavior alerts are still in development.** AgentMeter does not block activity, run security scans, add privileges or send incident telemetry. Keep your existing OS protections enabled.
 
 ## What a user can check
 

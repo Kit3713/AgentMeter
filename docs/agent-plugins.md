@@ -1,6 +1,6 @@
 # Use AgentMeter in Claude Code and Codex
 
-The 0.9.3 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
+The 0.9.4 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
 
 ## Install from GitHub
 
@@ -9,7 +9,7 @@ Install [AgentMeter](installation.md) first. Make sure `agentmeter --version --j
 ### Claude Code from GitHub
 
 ```sh
-claude plugin marketplace add Kit3713/AgentMeter#v0.9.3
+claude plugin marketplace add Kit3713/AgentMeter#v0.9.4
 claude plugin install agentmeter@agentmeter-plugins
 claude mcp get plugin:agentmeter:agentmeter
 ```
@@ -17,7 +17,7 @@ claude mcp get plugin:agentmeter:agentmeter
 ### Codex from GitHub
 
 ```sh
-codex plugin marketplace add Kit3713/AgentMeter --ref v0.9.3
+codex plugin marketplace add Kit3713/AgentMeter --ref v0.9.4
 codex plugin add agentmeter@agentmeter-plugins
 codex mcp get agentmeter
 ```
@@ -27,7 +27,7 @@ These commands use the release tag to get a specific version. They add a user-co
 ## Install from the download instead
 
 1. Install [AgentMeter 0.9.0 or later](https://github.com/Kit3713/AgentMeter/releases/latest). Run `agentmeter --version --json` in the same environment as your agent. If the command is missing, add the installed CLI directory to the agent’s PATH and restart the client. On Windows and Linux, keep all files in the extracted CLI bundle together.
-2. Extract **AgentMeter-0.9.3-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
+2. Extract **AgentMeter-0.9.4-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
 3. Choose your client below. Review the install prompt. Restart the session or reload plugins if necessary.
 
 ### Claude Code
@@ -88,7 +88,7 @@ The agent tools omit local timer names and private session titles. The client ca
 
 ## How far the tools can go
 
-With 0.9.3, `power` includes the basis for a live system reading. The AI share is an estimate. `resources` separates host writes from process activity and includes a child-process rate when known. For a detailed build chain or [request-level energy comparison](laboratory.md#compare-output-per-joule), use the CLI below with the user's permission to run local commands. These queries are separate from the eight MCP tools. Prefer summaries, and avoid sharing private process labels or other machine details with an agent unnecessarily.
+Since 0.9.3, `power` includes the basis for a live system reading. The AI share is an estimate. `resources` separates host writes from process activity and includes a child-process rate when known. For a detailed build chain or [request-level energy comparison](laboratory.md#compare-output-per-joule), use the CLI below with the user's permission to run local commands. These queries are separate from the eight MCP tools. Prefer summaries, and avoid sharing private process labels or other machine details with an agent unnecessarily.
 
 ```sh
 agentmeter storage writers --since 7d --by chain --json

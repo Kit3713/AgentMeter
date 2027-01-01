@@ -1,6 +1,8 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
-**[0.9.4 release checklist](TODO-0.9.4.md)** · The next release combines [Update Center fixes](docs/verified-updates.md) with [AI behavior monitoring](docs/behavior-monitoring.md). Start with the approval status, remaining platform work and release tests in the checklist. No blocking.
+**AI security and privacy** is an ongoing part of AgentMeter. The [security roadmap](TODO-0.9.4.md) and [project board](https://github.com/users/Kit3713/projects/1) track platform observation, private incident review and Fleet delivery across releases.
+
+[Version 0.9.4](CHANGELOG.md) combines [Update Center improvements](docs/verified-updates.md) with [monitoring coverage](docs/behavior-monitoring.md) and an offline behavior test. Live alerts and blocking are not included.
 
 [Version 0.9.3](CHANGELOG.md) audits [measurements and charts](docs/measurement-audit.md) across platforms, prefers suitable system power readings and adds [reviewed tool updates](docs/verified-updates.md). The [comparison with other trackers](docs/competitive-research.md) separates tested changes from possible next steps.
 
