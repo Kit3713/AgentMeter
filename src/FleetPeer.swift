@@ -514,7 +514,10 @@ enum FleetHub {
   Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
   Hub links import direct hosts only. Never publish the private phone path.
   agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST]
-  agentmeter fleet watch [--history] [--once]
+  agentmeter fleet watch [--history] [--once | --private-alerts FINGERPRINT]
+  --private-alerts requires a separate manage approve-alerts authorization on this machine.
+  Verify the public fingerprint. Review encrypted notices in the Fleet Connect desktop only.
+  The private watch ends on revocation or expiry. Restart with a new approval to rearm.
   Add a trusted SSH alias or hostname. Automatic polling defaults to 60 seconds and backs off on failure.
   For a headless hub run watch in the foreground. Refresh polls once.
   --history also indexes local usage and minute resource samples for authorized history sync.
@@ -522,7 +525,12 @@ enum FleetHub {
   Diagnostics include stale machines. Other detail queries require fresh samples. Use machines --json for full cached reports.
   """
   private static func validateWatch(_ args:[String]) throws {
-    let options = args.dropFirst()
+    var options = Array(args.dropFirst())
+    if let index = options.firstIndex(of:"--private-alerts") {
+      guard !options.contains("--once"),index+1 < options.count,GuardPublicKey.validPin(options[index+1])
+        else { throw EngineFailure(guide) }
+      options.removeSubrange(index...index+1)
+    }
     guard Set(options).count == options.count,
           options.allSatisfy({ $0 == "--history" || $0 == "--once" }) else { throw EngineFailure(guide) }
   }
@@ -582,7 +590,11 @@ enum FleetHub {
     case "refresh","watch":
       let watch = a.first == "watch"
       let targets: [FleetPeer]
-      if watch { try validateWatch(a); targets = peers }
+      if watch {
+        try validateWatch(a)
+        try GuardReporter.startIfRequested(a)
+        targets = peers
+      }
       else if a.count == 1 { targets = peers }
       else if a.count == 2, let selected = match(a[1]) { targets = [selected] }
       else { throw EngineFailure(guide) }

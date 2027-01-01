@@ -57,6 +57,10 @@ enum FleetControlCommand {
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
     agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details] [--expected-id MACHINE]
+    agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY [--hours 1..24] [--pin FINGERPRINT --expected REVISION --apply]
+    agentmeter manage withdraw-alerts CONTROLLER [--expected REVISION --apply]
+    Private alerts require a separate administrator grant with insights and ai-privacy.
+    Configure on the reporter. Only review from Security & Privacy in Fleet Connect.
     agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
@@ -250,8 +254,13 @@ enum FleetControlCommand {
         return ["controller":id, "local":id == policy?.machineID, "role":grant.role.rawValue,
                 "allow":grant.allow.map(\.rawValue).sorted(), "active":grant.expires > now, "expires":grant.expires]
       }
-      result = ["rows":rows,"approvedVersions":(policy?.approvedSlots ?? [:]).keys.sorted()]
-    case "grant","deny","enroll","revoke","forget","label","approve-update","withdraw-update","disable":
+      var approvals:ObjectMap = ["rows":rows,"approvedVersions":(policy?.approvedSlots ?? [:]).keys.sorted()]
+      if let policy, let permit = policy.privateReview, let key = try? GuardPublicKey(encoded:permit.recipient) {
+        approvals["privateReview"] = ["controller":permit.actor,"pin":key.pin,"expires":permit.expires,
+                                   "authorized":permit.current(in:policy,at:now)] as ObjectMap
+      }
+      result = approvals
+    case "grant","deny","enroll","revoke","forget","label","approve-update","withdraw-update","approve-alerts","withdraw-alerts","disable":
       result = try administer(options,now:now)
     case "serve": return try FleetExchange.serve(options,now:now)
     case "preview","apply","status","recover":

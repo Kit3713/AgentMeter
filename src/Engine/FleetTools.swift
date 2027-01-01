@@ -256,6 +256,7 @@ enum FleetTools {
       row("Software installation","Diagnostics","Overview","AgentMeter installation needs local review or an approved Linux CLI slot. A separate administrator can review supported tool updaters with insights and tool-updates on 0.9.3 or later."),
       row("Display accessibility","Settings","Settings","Your display and accessibility settings apply to both local and selected-machine views. They stay on your computer and are never sent to other machines."),
       row("Diagnostic sample","Diagnostics","Overview",sampleRequirement),
+      row("Private alert review","Security & Privacy","Security & Privacy","Select a direct reporter in Fleet Connect. Human verification, administrator enrollment and a separate expiring recipient approval are required. On a CLI-only host use manage approve-alerts and fleet watch --private-alerts. Ordinary reports never carry private notices."),
       row("Private labels","Activity","Agents","Raw labels, free-text searches, account names and model substrings stay on the reporter. Select exact opaque IDs to narrow a managed report."),
       row("Inspection size","Usage","Analytics","Inspect up to 90 days and 100 rows per request. For hourly storage buckets use up to 31 days. Reduce the row limit or range if a detailed report exceeds 256 KiB."),
       row("Discovery","Fleet","Machines","Discover nearby machines on the controller’s own network. A reporter cannot discover additional targets."),

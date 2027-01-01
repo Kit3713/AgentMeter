@@ -10,7 +10,7 @@ var appFiles = [
   "StorageView.swift", "StorageAuditView.swift", "StorageWriterView.swift", "FleetToolsView.swift", "FleetSavedView.swift",
   "MachineDashboardView.swift", "MachineActivityView.swift", "MachineUsageView.swift", "MachineSystemView.swift",
   "WatchdogView.swift", "WatchdogNotifications.swift", "AccessibilityView.swift", "DeveloperChecksView.swift",
-  "DiagnosticOverview.swift", "PerformanceView.swift", "AIPrivacyView.swift",
+  "DiagnosticOverview.swift", "PerformanceView.swift", "AIPrivacyView.swift", "PrivateReviewView.swift", "PrivateReviewApple.swift",
 ]
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
@@ -23,6 +23,7 @@ let sqlitePackage: String? = "sqlite3"
 var targets: [Target] = [
   .target(name: "AgentMeterCore", path: "SharedCore", publicHeadersPath: "include",
           linkerSettings: [
+            .linkedFramework("Security", .when(platforms: [.macOS])),
             .linkedFramework("IOKit", .when(platforms: [.macOS])),
             .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
             .linkedLibrary("util", .when(platforms: [.linux])),

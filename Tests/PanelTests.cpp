@@ -20,6 +20,7 @@
 #include "../Desktop/usagechart.h"
 #include "../Desktop/modelprofile.h"
 #include "../Desktop/workspace.h"
+#include "PrivateReviewPanels.h"
 
 #include <atomic>
 #include <chrono>
@@ -1049,6 +1050,7 @@ int run()
     if (!MachineReportPanels::run([](auto done){return waitFor(done);},preview)) return 18;
     if (!MachinePacePanels::run([](auto done){return waitFor(done);},preview)) return 20;
     if (!MachineExtrasPanels::run()) return 19;
+    if (!PrivateReviewPanels::run()) return 20;
     if (!retention()) return 11;
     return 0;
 }

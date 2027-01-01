@@ -24,7 +24,7 @@ enum EngineBridge {
       return !args.contains("@local")
     }
     if ["identity","grants","grant","deny","audit","revoke","forget","enroll","label","disable",
-        "approve-update","withdraw-update"].contains(verb) { return true }
+        "approve-update","withdraw-update","approve-alerts","withdraw-alerts"].contains(verb) { return true }
     return !folder && ["list","history"].contains(verb)
   }
   static func reply(_ bytes: Data, projection:Projection? = nil) throws -> [String:Any] {

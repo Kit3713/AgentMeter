@@ -3,6 +3,7 @@
 #include "diagnosticactions.h"
 #include "diagnosticreports.h"
 #include "privacyreport.h"
+#include "PrivateReview.h"
 
 namespace Dashboard {
 
@@ -30,6 +31,7 @@ private:
     QSet<QString> expanded;
     int view=0;
     QPointer<PrivacyReport> access;
+    PrivateReview::Card *privateAlerts;
     void progress() {
         const bool waiting=actions.busy && actions.report.isEmpty();
         if (!waiting) {
@@ -666,10 +668,18 @@ public:
         connect(&pending,&QTimer::timeout,this,[this]{showPending=true; progress();});
         stack->addWidget(task);
         stack->addWidget(activity);
+        // Kept outside the snapshot content so a watch refresh cannot replace
+        // a review, duplicate a session or put alerts in the support summary.
+        privateAlerts=new PrivateReview::Card(this,machine);
+        privateAlerts->hide();
+        stack->addWidget(privateAlerts);
         actions.changed=[this]{redraw();};
         actions.progress=[this]{progress();};
         progress();
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    }
+    void updatePrivateTarget(const QJsonObject &machine) {
+        if (isSecurity()) privateAlerts->updateTarget(machine);
     }
     void setView(int value) {
         if (view!=value) actions.cancelToolReview();
@@ -677,6 +687,7 @@ public:
         if (switching && isVisible()) actions.stop();
         view=qBound(0,value,Security);
         if (switching) {
+            privateAlerts->setVisible(isSecurity());
             setAccessibleName((isSecurity() ? tr("Security & Privacy for %1"):tr("Diagnostics for %1")).arg(actions.name));
             activity->setAccessibleName(isSecurity() ? tr("Checking AI privacy"):tr("Checking diagnostics"));
             if (isVisible()) actions.start(isSecurity());

@@ -85,7 +85,7 @@ struct AIObserverCoverage {
 
     let known = sample != nil
     add("os-events","OS events",known ? .unavailable : .unknown,.unknown,
-        known ? "This collector has no continuous operating system event stream." : missing)
+        known ? "This report has no attributed OS event stream. Private change notices use a separate desktop review." : missing)
     add("hooks","Agent hooks",known ? .off : .unknown,known ? .off : .unknown,
         known ? "AgentMeter has no active observer hooks. Other applications can have their own hooks." : missing)
     add("destination-flows","Destination flows",known ? .unavailable : .unknown,.unknown,

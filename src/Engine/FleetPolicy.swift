@@ -137,6 +137,7 @@ struct FleetPolicy: Codable, Equatable {
   var suspended = false
   var revision = FleetID.make()
   var approvedSlots = [String: String]()
+  var privateReview:GuardReviewPermit?
 
   static var file: URL { support.appendingPathComponent("fleet-policy.json") }
   static let invalid = EngineFailure("Fleet policy is unreadable or incompatible. Check the local configuration.", 2)
@@ -155,6 +156,7 @@ struct FleetPolicy: Codable, Equatable {
       } &&
       Set(devices.values.map(\.machineID)).count == devices.count &&
       grants.count <= 64 && grants.allSatisfy { FleetID.valid($0.key) && $0.value.valid } &&
+      (privateReview?.valid(for:self) ?? true) &&
       approvedSlots.count <= 8 && approvedSlots.allSatisfy { FleetID.validVersion($0.key) && $0.value.utf8.count == 64 && $0.value.allSatisfy(\.isHexDigit) }
   }
 

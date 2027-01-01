@@ -96,7 +96,7 @@ struct DiagnosticsWorkspace:View {
 
   @ViewBuilder private var content:some View {
     if checks.privacyVisible {
-      SecurityWorkspace(checks:checks)
+      SecurityWorkspace(store:store,checks:checks)
     } else {
       switch store.diagnosticsSection {
       case .updates: UpdateCenterView(store:store,checks:checks)
@@ -143,6 +143,7 @@ struct DiagnosticsWorkspace:View {
 }
 
 private struct SecurityWorkspace:View {
+  @ObservedObject var store:Store
   @ObservedObject var checks:DiagnosticsModel
   private var watching:Bool { checks.monitor != nil }
   private var help:String {
@@ -160,13 +161,11 @@ private struct SecurityWorkspace:View {
   }
   var body:some View {
     VStack(alignment:.leading,spacing:10) {
-      ViewThatFits(in:.horizontal) {
-        HStack(spacing:12) {
-          watch.fixedSize()
-          Spacer(minLength:8)
-          DiagnosticActions(checks:checks)
-        }
-        VStack(alignment:.leading,spacing:8) { watch; DiagnosticActions(checks:checks) }
+      HStack(spacing:14) {
+        PrivateAlertButton(store:store,checks:checks)
+        watch.fixedSize()
+        Spacer(minLength:4)
+        DiagnosticActions(checks:checks)
       }
       if let report = checks.report,let privacy = report.privacy {
         let old = checks.historical || privacy["historical"] as? Bool == true

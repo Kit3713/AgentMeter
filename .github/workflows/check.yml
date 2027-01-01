@@ -144,6 +144,33 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
       - run: swift --version
+      - name: Verify public-only sealing with disposable recipients
+        if: runner.os != 'Windows'
+        run: python3 -B Tests/GuardSeal.py
+      - name: Verify Windows public-only sealing with disposable recipients
+        if: runner.os == 'Windows'
+        run: python -B Tests/GuardSeal.py
+      - name: Observe disposable Linux settings and coverage loss
+        if: runner.os == 'Linux'
+        run: |
+          cc -std=c11 -Werror -Wall -Wextra -O2 -DAM_LIVE_GUARD_TEST -ISharedCore/include SharedCore/LiveGuardLinux.c Tests/LiveGuardLinux.c -o "$RUNNER_TEMP/live-guard-linux"
+          "$RUNNER_TEMP/live-guard-linux"
+      - name: Observe disposable Mac settings and test session-only key handling
+        if: runner.os == 'macOS'
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -DAM_LIVE_GUARD_TEST -ISharedCore/include SharedCore/LiveGuardApple.c Tests/LiveGuardApple.c -o "$RUNNER_TEMP/liveguard-apple"
+          "$RUNNER_TEMP/liveguard-apple"
+          clang -std=c11 -O2 -ISharedCore/include -c SharedCore/GuardSeal.c -o "$RUNNER_TEMP/seal.o"
+          swiftc -swift-version 5 -D PRIVATE_REVIEW_APPLE_TESTS -import-objc-header SharedCore/include/GuardSeal.h src/PrivateReviewApple.swift Tests/PrivateReviewAppleTests.swift "$RUNNER_TEMP/seal.o" -o "$RUNNER_TEMP/private-apple"
+          "$RUNNER_TEMP/private-apple"
+      - name: Observe disposable Windows settings and volatile registry keys
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -DAM_LIVE_GUARD_TEST -DAM_LIVE_GUARD_TEST_REGISTRY -ISharedCore/include Tests/LiveGuardWindows.c SharedCore/DeveloperTools.c -o "$env:RUNNER_TEMP/guard-win.exe" -lversion -ladvapi32 -lshell32 -lole32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/guard-win.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Replay first-run AI behavior and observer coverage fixtures
         run: python3 -B Tests/observer_scenarios.py
         if: runner.os != 'Windows'

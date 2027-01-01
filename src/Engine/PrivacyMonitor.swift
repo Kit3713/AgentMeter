@@ -14,6 +14,9 @@ final class PrivacyMonitor: @unchecked Sendable {
     Watching a peer reads permitted reports already on this computer. A separate
     --inspect requests a fresh review. More detail requires Insights and AI privacy.
     A snapshot can miss activity. Changes do not establish cause or data transfer.
+    For private notices use Security & Privacy in the desktop app, including
+    Fleet Connect for CLI-only reporters. See manage approve-alerts and fleet watch.
+    No private notices are available through privacy, doctor, MCP or ordinary reports.
     """
 
   private struct Subject:Equatable {

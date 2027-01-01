@@ -3,7 +3,7 @@ import Foundation
 /// No listener. A dedicated SSH key's forced command supplies the actor on the
 /// target. A normal shell receiving "manage exchange" has no such command.
 struct FleetRequest: Codable, Equatable {
-  enum Kind: String, Codable { case preview, apply, status, sync, inspect }
+  enum Kind: String, Codable { case preview, apply, status, sync, inspect, privateReview = "private-review" }
   // An absent format requests the original 0.8.0 report shape. A 0.8.0
   // reporter ignores this optional field and returns that shape as usual.
   enum InspectionFormat:Int,Codable { case expanded = 2 }
@@ -44,9 +44,16 @@ struct FleetRequest: Codable, Equatable {
   // of the exact prepared operation with its independently stored ticket.
   var toolApproval:FleetToolUpgrade.Approval?
   var toolReview:FleetTicket?
+  // These are only public fingerprints. No viewer-selected keys or paths.
+  var alertPin:String?
+  var alertCheck:String?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
+    if kind == .privateReview {
+      guard let alertPin, GuardPublicKey.validPin(alertPin), actor != target,
+            alertCheck.map(GuardPublicKey.validPin) != false else { return false }
+    } else if alertPin != nil || alertCheck != nil { return false }
     if let reviewCategories, !reviewCategories || kind != .inspect || aiPrivacy != true { return false }
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
@@ -145,6 +152,7 @@ struct FleetResponse: Codable {
   var inspection: FleetInspection?
   var toolDenied: Bool?
   var archiveBusy: Bool?
+  var alertEnvelope:GuardEnvelope?
 
   init(_ request: FleetRequest, now: Int) {
     schema = 1
@@ -155,7 +163,8 @@ struct FleetResponse: Codable {
   }
 
   private func bound(to request:FleetRequest, now:Int) -> Bool {
-    schema == 1 && id == request.id && actor == request.actor && target == request.target &&
+    (request.kind == .privateReview || alertEnvelope == nil) &&
+      schema == 1 && id == request.id && actor == request.actor && target == request.target &&
       at >= request.at - 10 && at <= now + 10
   }
 
@@ -177,6 +186,10 @@ struct FleetResponse: Codable {
 
   func matches(_ request: FleetRequest, now: Int) -> Bool {
     guard detailDenied == nil, toolDenied == nil, archiveBusy == nil, bound(to:request,now:now) else { return false }
+    if request.kind == .privateReview {
+      return request.valid && ticket == nil && page == nil && inspection == nil &&
+        alertEnvelope?.matches(request,now:max(now,at)) == true
+    }
     if request.kind == .inspect {
       return ticket == nil && page == nil && inspection?.matches(request,at:at,now:now) == true
     }

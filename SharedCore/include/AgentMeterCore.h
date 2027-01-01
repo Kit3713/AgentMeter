@@ -12,6 +12,8 @@
 #include "Discovery.h"
 #include "DeveloperSystem.h"
 #include "AIConnections.h"
+#include "LiveGuard.h"
+#include "GuardSeal.h"
 #include "WindowsAppPrivacy.h"
 #include "LabGPU.h"
 #include "PowerSensor.h"

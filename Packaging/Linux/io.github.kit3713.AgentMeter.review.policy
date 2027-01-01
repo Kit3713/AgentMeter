@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <vendor>AgentMeter</vendor>
+  <vendor_url>https://github.com/Kit3713/AgentMeter</vendor_url>
+  <action id="io.github.kit3713.AgentMeter.review">
+    <description>Review private AgentMeter notifications</description>
+    <message>Authenticate to view private configuration change notices in AgentMeter</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

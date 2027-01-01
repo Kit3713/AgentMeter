@@ -12,7 +12,7 @@ compile_engine_support "$scratch"
 mkdir "$scratch/AgentMeter.iconset"
 swift Packaging/Icon.swift "$scratch/AgentMeter.iconset" "$scratch/AgentMeter.icns"
 if [[ -d Logos ]]; then cp Logos/*.svg "$scratch/"; fi
-swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -swift-version 5 \
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -framework Security -swift-version 5 \
   "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift Tests/ExecutionFinancePanels.swift \
   Tests/StorageEvidencePanels.swift Tests/MachineDashboardPanels.swift -o "$scratch/previews"
 id=$(uuidgen)

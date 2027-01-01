@@ -31,6 +31,7 @@ extension FleetControlCommand {
         try options.check(0,change:true)
         policy.enabled = false
         policy.grants.removeAll()
+        policy.privateReview = nil
         for id in policy.devices.keys { policy.devices[id]?.revoked = true }
         preview = ["effect":"Stop sharing this ID in future reports, remove all local grants and revoke every enrolled device. Existing phone or SSH exports stay configured."]
       case "enroll", "label":
@@ -138,6 +139,13 @@ extension FleetControlCommand {
           preview = ["effect":"Immediately reject new requests and invalidate pending previews from this controller."]
         }
         preview["controller"] = actor
+        if policy.privateReview?.actor == actor {
+          policy.privateReview = nil
+          preview["withdrawsPrivateReview"] = true
+        }
+      case "approve-alerts", "withdraw-alerts":
+        actor = alias
+        preview = try GuardReviewPermit.change(options,expected:expected,policy:&policy,actor:actor,now:now)
       case "withdraw-update":
         try options.check(1,change:true)
         guard policy.approvedSlots.removeValue(forKey:key) != nil else {
@@ -160,7 +168,7 @@ extension FleetControlCommand {
       preview["revision"] = before.revision
       guard options.apply else { return preview }
       let journal = try FleetJournal()
-      let subject = action == "grant" || action == "deny" ? actor : nil
+      let subject = ["grant","deny","approve-alerts","withdraw-alerts"].contains(action) ? actor : nil
       try journal.audit(action, "started", actor:before.machineID, target:target, request:id, now:now, subject:subject)
       do {
         policy.revision = FleetID.make()

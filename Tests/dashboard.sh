@@ -6,8 +6,8 @@ trap 'rm -rf "$scratch"' EXIT
 export MACOSX_DEPLOYMENT_TARGET=14.0
 source Packaging/engine.sh
 compile_engine_support "$scratch"
-swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -swift-version 5 \
-  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/DashboardTests.swift Tests/FleetToolsPanels.swift \
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -framework Security -swift-version 5 \
+  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/DashboardTests.swift Tests/PrivateReviewViewTests.swift Tests/FleetToolsPanels.swift \
   Tests/StorageEvidencePanels.swift Tests/MachineDashboardPanels.swift -o "$scratch/check"
 mkdir "$scratch/home"
 HOME="$scratch/home" CFFIXED_USER_HOME="$scratch/home" "$scratch/check" "$scratch/home"

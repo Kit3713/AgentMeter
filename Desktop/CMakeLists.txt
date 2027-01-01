@@ -195,6 +195,35 @@ endif()
 
 # Exercise the actual panel widgets against a temporary Swift history.
 qt_add_executable(panel_tests ../Tests/PanelTests.cpp)
+target_compile_definitions(panel_tests PRIVATE AGENTMETER_PRIVATE_TESTS)
+
+# Keep key creation, decryption and interactive challenges out of the engine,
+# packaged CLI and headless build. Tests never ask for real user credentials.
+qt_add_executable(guard_recipient ../Tests/GuardRecipient.cpp)
+target_link_libraries(guard_recipient PRIVATE Qt6::Core)
+add_test(NAME guard-recipient COMMAND guard_recipient)
+set_tests_properties(guard-recipient PROPERTIES TIMEOUT 30)
+if(UNIX AND NOT APPLE)
+    find_package(OpenSSL 3.0 QUIET COMPONENTS Crypto)
+endif()
+foreach(viewer AgentMeterDesktop panel_tests guard_recipient)
+    target_sources(${viewer} PRIVATE GuardRecipient.cpp)
+    if(WIN32)
+        target_link_libraries(${viewer} PRIVATE user32 ncrypt bcrypt)
+    elseif(UNIX AND NOT APPLE AND TARGET OpenSSL::Crypto)
+        target_link_libraries(${viewer} PRIVATE OpenSSL::Crypto)
+        target_compile_definitions(${viewer} PRIVATE AGENTMETER_GUARD_OPENSSL)
+    endif()
+endforeach()
+if(WIN32)
+    qt_add_executable(private_review_windows ../Tests/PrivateReviewWindows.cpp)
+    add_test(NAME private-review-windows COMMAND private_review_windows -platform offscreen)
+    set_tests_properties(private-review-windows PROPERTIES TIMEOUT 10)
+    foreach(viewer AgentMeterDesktop panel_tests private_review_windows)
+        target_sources(${viewer} PRIVATE PrivateReviewWindows.cpp)
+        target_link_libraries(${viewer} PRIVATE Qt6::Widgets windowsapp wtsapi32 runtimeobject user32)
+    endforeach()
+endif()
 if(MSVC)
     # The dashboard and its widget tests instantiate the complete set of
     # views. Their optimized C++ objects can exceed the COFF section limit.

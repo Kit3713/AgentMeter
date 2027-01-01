@@ -7,7 +7,7 @@ trap 'rm -rf "$area"' EXIT
 export MACOSX_DEPLOYMENT_TARGET=14.0
 source Packaging/engine.sh
 compile_engine_support "$area"
-swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit  -swift-version 5 \
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -framework Security  -swift-version 5 \
   "${engine_sources[@]}" Tests/Fresh.swift -o "$area/check"
 export HOME="$area/empty"
 export CFFIXED_USER_HOME="$HOME"

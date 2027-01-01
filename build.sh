@@ -12,9 +12,9 @@ trap 'rm -rf "$iconset"; rmdir "$(dirname "$iconset")"' EXIT
 swift Packaging/Icon.swift "$iconset" "$app/Contents/Resources/AgentMeter.icns"
 source Packaging/engine.sh
 compile_engine_support "$iconset"
-swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -O -swift-version 5 \
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -framework Security -O -swift-version 5 \
   "${engine_sources[@]}" src/CLI.swift -o "$app/Contents/Helpers/agentmeter"
-swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -O -whole-module-optimization -swift-version 5 \
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -framework Security -O -whole-module-optimization -swift-version 5 \
   "${engine_sources[@]}" "${dashboard_sources[@]}" src/App.swift -o "$app/Contents/MacOS/AgentMeter"
 sign() {
   if [[ -n "${APP_IDENTITY:-}" ]]; then

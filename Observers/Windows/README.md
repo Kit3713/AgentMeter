@@ -1,8 +1,43 @@
-# Windows observer development
+# Windows security observations
+
+## Opt-in Windows change notifications for 0.9.5
+
+[LiveGuardWindows.c](../../SharedCore/LiveGuardWindows.c) watches selected configuration areas on the reporting machine. It publishes only the `active`, `changed` and `lost` bitmasks in [LiveGuard.h](../../SharedCore/include/LiveGuard.h). Each notification is a reason to review an area. It cannot identify an actor, recover the changed value, prove file access, or attribute a change to AI activity. Earlier releases do not carry this sensor.
+
+| Category | Windows source | Limits |
+| --- | --- | --- |
+| AI client settings | Exact user-level Codex, Claude, Gemini, Grok and Ollama file names from the shared interface | Each ordinary parent directory is monitored directly. Project overrides, custom locations, aliases and alternate homes are outside the scope. |
+| Claude MCP | Exact `.claude.json` in the home directory | Other home filenames can enter the transient Windows buffer and are discarded on processing. No subdirectory scans. |
+| AgentMeter | `fleet-policy.json` in the reporter's application support directory | The change can be an expected administrative operation. |
+| Hosts | `drivers\etc\hosts` under the Windows system directory | No lookup or network activity is inferred. |
+| Startup | Current user's Startup folder and the current-user `Software\Microsoft\Windows\CurrentVersion\Run` key | Any matching folder file or Run value may have changed. When only one source works, both active and lost are set. Excludes RunOnce, other users and system-wide startup. |
+| Proxy area | Current-user `Software\Microsoft\Windows\CurrentVersion\Internet Settings` | Any direct value can trigger the notice, including unrelated browser preferences. A specific proxy change is unconfirmed. |
+| Trust area | Current-user `Software\Microsoft\SystemCertificates\Root\Certificates` | Direct subkey name changes only. No key material, certificate attributes, trust decision, nested value change or machine-wide store. |
+
+**Access and cost.** An elevated or impersonated production caller is refused. Rechecking that condition at each poll clears pending subscriptions on denial. Closing the watch cancels outstanding reads, drains their completions and releases every handle. Each watch owns up to nine directory handles, nine event handles, three key handles and three registry event handles. A temporary key/event pair can overlap the old registration during rearm. There is one 4 KiB directory notification buffer per slot. The adapter never launches a process, opens a target file for content, enumerates a directory, reads a registry value, stores an event log or requests elevation.
+
+**Evidence.** Each nonrecursive [ReadDirectoryChangesW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw) request asks for file-name, size and last-write notices. A watched leaf matches by case-insensitive ordinal comparison. The directory must be on a fixed drive with no detected reparse or offline components. The adapter checks the resolved handle path and rechecks the volume and file identity at polling time. Renaming a file into or out of a selected name counts. An absent file can have an active parent watch. A missing parent, inaccessible filesystem or unsupported file identity can leave it inactive. A malformed batch, overflow, interrupted delivery or directory replacement marks a gap. Successfully arming a directory after a gap can set both active and lost. Cancellation cleanup may outlast the poll itself.
+
+Registry subscriptions request `KEY_NOTIFY` only and use asynchronous [RegNotifyChangeKeyValue](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue) with `REG_NOTIFY_THREAD_AGNOSTIC`. The next poll opens each fixed key afresh and arms its replacement before closing the old handle. A denied or missing key is unavailable. Registry notices are one-shot. Changes can coalesce, transient replacements can escape detection, and the same underlying edit may generate several notifications. Neither a quiet interval nor an active watch establishes that all activity was observed.
+
+### Native adapter test
+
+Run from a Windows developer shell in a checkout. This fixture requires the test-only build flag. It redirects the system paths to the disposable folder, excludes the real registry locations, and never touches an installed profile.
+
+~~~powershell
+clang -std=c11 -Wall -Wextra -Werror -DAM_LIVE_GUARD_TEST -ISharedCore/include Tests/LiveGuardWindows.c SharedCore/DeveloperTools.c -o "$env:TEMP\agentmeter-guard-test.exe" -lversion -ladvapi32 -lshell32 -lole32
+& "$env:TEMP\agentmeter-guard-test.exe"
+~~~
+
+Only on disposable GitHub-hosted Windows runners, adding `-DAM_LIVE_GUARD_TEST_REGISTRY` also exercises registration and rearm on a unique **volatile** fixture subtree under the runner's current-user Software key. The test has a separate environment check for this case. Never enable this flag for a production build or an ordinary workstation.
+
+On January 1, 2027 UTC the x64 adapter and both fixture variants compiled with Zig 0.15.2's Clang targeting x86_64-windows-gnu, treating warnings as errors. On Windows build 10.0.26300 the directory-only fixture passed nine synthetic targets, ignored an unrelated neighbor and nested file, detected a replacement and missing-root recovery, discarded a pending notice after simulated revocation and finished 32 open/close cycles with unchanged process handle count. No real profile or registry keys were tested. This result verifies the file adapter separately from Fleet and the UI. Registry delivery needs the hosted Windows test result.
+
+## File access research
 
 **Regular app file access remains unobserved.** These development probes stay outside the shipping targets. They neither request elevation nor run a machine-wide trace. They never open actual AI profiles, act on a monitored program, publish incidents or grant Fleet permissions.
 
-## Windows user-space tests for 0.9.5
+### Windows user-space tests for 0.9.5
 
 Run `python -I -B -S Observers/Windows/ScopedReadTest.py` on Windows. Add `--with-engine` in a checkout with Swift to test the scoped read through the shared rule. The runner takes no user paths or target PIDs. It creates and removes its own disposable files. `--controls` runs the portable decision and record-parsing checks without starting a helper.
 

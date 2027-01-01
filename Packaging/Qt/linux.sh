@@ -43,6 +43,10 @@ stage_libraries() {
 root="$PWD/AgentMeter.AppDir"
 mkdir -p "$root/usr/"{bin,lib,plugins/platforms} dist
 cp build-desktop/AgentMeterDesktop "$root/usr/bin/"
+# A local administrator can install the reviewed action explicitly. An
+# AppImage cannot provision authentication policy for the operating system.
+mkdir -p "$root/usr/share/polkit-1/actions"
+cp Packaging/Linux/io.github.kit3713.AgentMeter.review.policy "$root/usr/share/polkit-1/actions/"
 cp "$qt/plugins/platforms/"{libqxcb,libqoffscreen}.so "$root/usr/plugins/platforms/"
 stage_libraries "$root/usr/lib" "$root/usr/bin/AgentMeterDesktop" "$root"/usr/plugins/*/*.so
 cat > "$root/usr/bin/qt.conf" <<'CONF'

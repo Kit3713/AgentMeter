@@ -1,0 +1,212 @@
+import Foundation
+import Dispatch
+import AgentMeterCore
+
+/// Only this fixed vocabulary crosses the native watch boundary. A notice
+/// identifies an area, never an actor, an operation count or a file's data.
+/// Bit positions are the v1 LiveGuard.h positions on every reporter.
+struct GuardObservation: Equatable {
+  static let areas = ["Codex settings", "Claude Code settings", "Claude user configuration",
+                      "Gemini settings", "Grok settings", "Ollama configuration",
+                      "AgentMeter Fleet policy", "System hosts file", "User startup settings",
+                      "Network configuration", "Trust settings"]
+  static let retention = 15 * 60
+  static let all = Int(AM_GUARD_ALL)
+  enum Platform: UInt8 {
+    case linux = 1, windows, mac
+    static var local: Self {
+      #if os(Windows)
+      return .windows
+      #elseif os(macOS)
+      return .mac
+      #else
+      return .linux
+      #endif
+    }
+    var source:String {
+      switch self {
+      case .linux: return "Linux inotify"
+      case .windows: return "Windows directory and registry notifications"
+      case .mac: return "macOS vnode notifications"
+      }
+    }
+    var name:String {
+      switch self {
+      case .linux: return "Linux"
+      case .windows: return "Windows"
+      case .mac: return "macOS"
+      }
+    }
+    func scope(_ index:Int) -> String {
+      switch (self,index) {
+      case (.linux,8): return "User autostart entries"
+      case (.linux,9): return "System environment settings, which can include proxy changes"
+      case (.linux,10): return "Local certificate source directories where available"
+      case (.windows,8): return "Current user's Run key and Startup folder where available"
+      case (.windows,9): return "Current user's Internet Settings area, including non-proxy settings"
+      case (.windows,10): return "Current user's Root certificate subkeys"
+      case (.mac,8): return "User LaunchAgents directory entries"
+      case (.mac,9): return "System network preferences, including non-proxy settings"
+      case (.mac,10): return "System trust settings directory entries"
+      default: return "Selected configuration file"
+      }
+    }
+  }
+  let platform:Platform
+  let began:Int
+  private(set) var asOf:Int
+  private(set) var active = 0
+  private(set) var lost = 0
+  private(set) var last = Array(repeating:0,count:areas.count)
+
+  init(at time:Int, platform:Platform = .local) {
+    self.platform = platform
+    began = time
+    asOf = time
+  }
+
+  init?(platform:Platform,began:Int,asOf:Int,active:Int,lost:Int,last:[Int]) {
+    guard (1...4_102_444_800).contains(asOf), (1...asOf).contains(began),
+          (0...Self.all).contains(active), (0...Self.all).contains(lost),
+          last.count == Self.areas.count,
+          last.allSatisfy({ $0 == 0 || (max(began,asOf-Self.retention+1)...asOf).contains($0) }) else { return nil }
+    self.platform = platform
+    self.began = began
+    self.asOf = asOf
+    self.active = active
+    self.lost = lost
+    self.last = last
+  }
+
+  mutating func record(_ batch:AMLiveNotice,at time:Int) {
+    let armed = Int(batch.active) & Self.all
+    lost |= (active & ~armed) | (Int(batch.lost) & Self.all)
+    if time - asOf > 5 { lost |= active | armed }
+    active = armed
+    asOf = time
+    for index in last.indices {
+      if Int(batch.changed) & (1 << index) != 0 { last[index] = time }
+      if last[index] <= time - Self.retention { last[index] = 0 }
+    }
+  }
+
+  var pending:Bool { last.contains(where:{ $0 > 0 }) }
+  var coverage:String { "\(active.nonzeroBitCount) of \(Self.areas.count) areas armed" }
+
+  func review(host:String,expires:Int) -> ObjectMap {
+    let rows:[ObjectMap] = Self.areas.indices.map { index in
+      let bit = 1 << index
+      let armed = active & bit != 0
+      let gap = lost & bit != 0
+      let noticed = last[index] > 0
+      var note = platform.scope(index) + "."
+      if !armed { note += " Unavailable now. Check local support, permissions and whether the item exists." }
+      if gap { note += " Coverage was interrupted or incomplete during this watch." }
+      var row:ObjectMap = ["title":Self.areas[index],"note":note,
+        "value":noticed ? "Change notice" : !armed ? "Unavailable" : gap ? "Partial coverage" : "No recent notice",
+        "state":noticed ? "review" : !armed || gap ? "unknown" : "info"]
+      if noticed { row["at"] = last[index] }
+      return row
+    }
+    let count = last.filter { $0 > 0 }.count
+    return ["title":"Private change review","host":host,"fresh":true,"asOf":asOf,"expiresAt":expires,
+            "summary":"\(count) areas with recent notices · \(coverage) · \(platform.source)",
+            "note":"Last notice per area over up to 15 minutes of this watch. Times mark observation. A notice can reflect routine work, replacement or metadata changes. It does not identify an AI, a writer, a read or a transfer. Gaps can hide changes.",
+            "rows":rows]
+  }
+}
+
+/// User-started watch. This is independent of privacy report snapshots.
+/// Only masks and the latest per-area times live in RAM. No archive, system
+/// notification text, remote destination, credential or command-line event.
+final class GuardMonitor: @unchecked Sendable {
+  static let unavailable = EngineFailure("The private watch is unavailable or expired. Check local permissions and start a new watch.",2)
+  private let lock = NSLock()
+  private let root:String, storage:String, mask:UInt32
+  let expires:Int
+  private let deadline:TimeInterval
+  private var handle:OpaquePointer?
+  private var timer:DispatchSourceTimer?
+  private var state:GuardObservation
+  private var retry:Int
+  private var closed = false
+  private var sink:((GuardObservation) -> Bool)?
+
+  init(expires:Int, onTick:((GuardObservation) -> Bool)? = nil) throws {
+    let now = epoch()
+    guard expires > now, expires <= now + 86_400 else { throw Self.unavailable }
+    self.expires = expires
+    deadline = ProcessInfo.processInfo.systemUptime + Double(expires-now)
+    root = home.path
+    storage = support.path
+    let test = StorageDevices.isolated || home.standardizedFileURL != EngineContext.defaultHome.standardizedFileURL
+    mask = UInt32(test ? AM_GUARD_AI | AM_GUARD_POLICY : AM_GUARD_ALL)
+    sink = onTick
+    state = GuardObservation(at:now)
+    retry = now + 30
+    handle = am_live_guard_start(root,storage,mask)
+    guard handle != nil, poll(at:now) else { throw Self.unavailable }
+    let source = DispatchSource.makeTimerSource(queue:DispatchQueue(label:"app.agentmeter.guard",qos:.utility))
+    timer = source
+    source.schedule(deadline:.now() + 1,repeating:1,leeway:.milliseconds(100))
+    source.setEventHandler { [weak self] in self?.tick() }
+    source.resume()
+  }
+
+  private func poll(at time:Int) -> Bool {
+    guard !closed, time >= state.asOf, time < expires,
+          ProcessInfo.processInfo.systemUptime < deadline, let handle else { return false }
+    var notice = AMLiveNotice()
+    guard am_live_guard_poll(handle,&notice) == 1 else { return false }
+    state.record(notice,at:time)
+    // Some parent directories are created after enrollment. Re-arm a
+    // missing scope with overlapping watches and retain all known gaps.
+    if time >= retry && notice.active != mask {
+      retry = time + 30
+      if let replacement = am_live_guard_start(root,storage,mask) {
+        var first = AMLiveNotice(), tail = AMLiveNotice()
+        if am_live_guard_poll(replacement,&first) == 1,
+           (first.active & notice.active) == notice.active, first.active != notice.active {
+          if am_live_guard_poll(handle,&tail) == 1 { state.record(tail,at:time) }
+          else { first.lost |= notice.active }
+          first.lost |= first.active & ~notice.active
+          state.record(first,at:time)
+          self.handle = replacement
+          am_live_guard_stop(handle)
+        } else { am_live_guard_stop(replacement) }
+      }
+    }
+    return true
+  }
+
+  private func tick() {
+    lock.lock()
+    defer { lock.unlock() }
+    guard poll(at:epoch()), sink?(state) != false else { closeLocked(); return }
+  }
+
+  func sample() throws -> GuardObservation {
+    lock.lock()
+    defer { lock.unlock() }
+    guard poll(at:epoch()) else { closeLocked(); throw Self.unavailable }
+    return state
+  }
+
+  private func closeLocked() {
+    guard !closed else { return }
+    closed = true
+    timer?.cancel()
+    timer = nil
+    sink = nil
+    am_live_guard_stop(handle)
+    handle = nil
+    state = GuardObservation(at:0)
+  }
+
+  func stop() {
+    lock.lock()
+    closeLocked()
+    lock.unlock()
+  }
+  deinit { stop() }
+}

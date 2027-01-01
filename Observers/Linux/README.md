@@ -1,6 +1,53 @@
-# Linux file-access evidence
+# Linux change notices and access evidence
 
-This directory contains two Linux kernel capability tests and a separate offline reducer. All are development checks outside the release targets. They never install a watcher, change permissions, inspect credentials or publish incidents through the dashboard, CLI or Fleet.
+## Opt-in configuration monitoring
+
+The [production adapter](../../SharedCore/LiveGuardLinux.c) implements the [shared interface](../../SharedCore/include/LiveGuard.h) using Linux [inotify](https://man7.org/linux/man-pages/man7/inotify.7.html). One owner starts a handle for a subset of eleven categories, polls it serially, then stops it. The adapter runs under an ordinary user account and rejects root. It adds no process, service or privilege. Each result contains three category masks.
+
+- **Active** means the adapter armed at least one selected directory mark for that category. A missing leaf can be created while its parent is armed. A missing parent has no coverage.
+- **Changed** means one or more matching metadata notifications arrived since the previous poll. These include attribute changes, creates, writes, deletes and moves. Identical events can merge. A notice cannot establish which process acted, what value changed, whether a setting took effect, whether a file was read, or whether anyone sent data.
+- **Lost** means a previously armed category no longer has reliable coverage. The adapter suppresses its change bits and keeps the gap visible until the controller starts a fresh handle. It cannot reconstruct missed events.
+
+| Category | Local scope |
+| --- | --- |
+| Codex, Claude Code, Claude MCP, Gemini, Grok, Ollama | Exact home-relative entries `.codex/config.toml`, `.claude/settings.json`, `.claude.json`, `.gemini/settings.json`, `.grok/config.toml`, `.ollama/server.json` |
+| AgentMeter | `fleet-policy.json` in its support directory |
+| Hosts | `/etc/hosts` |
+| Proxy-related | `/etc/environment` only. An edit may have nothing to do with proxies. Shell, desktop, application and container overrides can be invisible. |
+| Startup | Direct `.desktop` entries under `~/.config/autostart`. Other XDG locations, systemd units and cron are outside this scope. |
+| Local trust sources | Direct entries under `/etc/pki/ca-trust/source/anchors` and direct `.crt` entries under `/usr/local/share/ca-certificates`, where available. Either source can arm this category. There is no verification of installed certificate stores or effective trust. |
+
+The kernel reports immediate child names for each watched directory, including unrelated names. The adapter compares these in a short-lived buffer, discards unrelated entries and exports no names. There is no directory enumeration, recursion, content read, file-access watch, PID collection or disk log in this adapter. A rename over a selected leaf under a stable parent remains observable. Atomic replacements of parent directories are different. A moved or invalidated mark, changed owner, lost directory access, or changed directory identity on recheck reports a gap. Path components must resolve without following symlinks. Exact targets that become symlinks, multiple hard links or nonregular objects also lose coverage.
+
+The adapter rechecks identities at poll time. A rapid change and restoration above a watched directory can escape this check. It cannot cover changes before startup, while stopped, on every remote filesystem, or through every memory-mapped write. Metadata lookup can still cost time on slow filesystems. A silent interval cannot establish safety.
+
+### Bounds and verification
+
+One handle uses one nonblocking close-on-exec queue, a fixed table of 12 rules, two local path buffers and at most two temporary directory descriptors at a time. Resolution is capped at 64 components. The adapter decodes one 8 KiB buffer per poll. A second read can test for backlog when the first buffer is near capacity. Additional queued data, kernel overflow or an invalid event stream invalidates all active categories. The kernel queue itself is subject to the host's [inotify resource limits](https://man7.org/linux/man-pages/man7/inotify.7.html). Stop closes the descriptor, including all remaining marks. No marks are recycled in a handle.
+
+Run the [integration test](../../Tests/LiveGuardLinux.c) from the repository root on Linux as an ordinary user. The compile-time fixture redirects system scopes to the same disposable profile as the user scopes. The test creates its own files and never changes real configuration. Never set `AM_LIVE_GUARD_TEST` for release builds.
+
+```sh
+work=$(mktemp -d)
+cc -std=c11 -Wall -Wextra -Wconversion -Wshadow -Werror -pedantic -O2 \
+  -DAM_LIVE_GUARD_TEST -I SharedCore/include \
+  SharedCore/LiveGuardLinux.c Tests/LiveGuardLinux.c -o "$work/live-guard-linux"
+"$work/live-guard-linux"
+```
+
+January 1, 2027 UTC, Linux 6.12 x86-64, Btrfs, GCC 14.4.1, ordinary user. Production compilation and three optimized fixture runs passed, plus a fourth run with undefined-behavior traps. The host lacked the AddressSanitizer runtime. All eleven categories delivered notices in the fixture. Controls covered atomic replacement, read-only activity, nested and unrelated names, invalid paths, symlinks, hard links, directory moves, denied access, a burst beyond the reader cap, stale state and repeated close/restart. The burst exercised the application limit without forcing kernel queue overflow.
+
+| Optimized run | Startup, µs | Mean idle poll, µs wall | Mean idle poll, µs process CPU |
+| --- | ---: | ---: | ---: |
+| 1 | 428.1 | 234.3 | 233.6 |
+| 2 | 415.1 | 230.2 | 229.6 |
+| 3 | 413.2 | 231.7 | 231.1 |
+
+Each idle time is elapsed clock time divided by 512 consecutive polls after one warmup poll. The measurements cover this adapter and fixture only. They exclude application rendering, controller scheduling, Fleet transport, actual workloads and downstream processing.
+
+## Standalone kernel capability probes
+
+The two tests in this directory and the offline reducer below are development checks outside the release targets. They never install a watcher, change permissions, inspect credentials or publish incidents through the dashboard, CLI or Fleet.
 
 ## Run the kernel check
 

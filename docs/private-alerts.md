@@ -1,0 +1,84 @@
+# Private alerts in Fleet Connect
+
+**0.9.5 development preview** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
+
+Use **Security & Privacy → Private alerts** on the desktop to investigate recent changes. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. No browser login, public port or second collector is needed.
+
+## Before you start
+
+- The regular **Watch changes** control compares privacy snapshots every 30 seconds. The separate **Private alerts** control uses operating system notifications. A quiet watch cannot clear a machine.
+- The user starts the watch. Nothing blocks a tool or sends telemetry. There is no catch-up from before the watch started. A reminder to verify locally gives no event details. A sealed report is available on a connected, authorized reporter even when nothing changed.
+- An area can change during a routine install, account change, package update or manual edit. A file replacement, rename or metadata change can also produce a notice. A change alone cannot identify an AI, prove the content changed, or show a file read or an upload.
+- The desktop and CLI monitor the current user's supported locations. A server's desktop environment is irrelevant. Run the single collector as the intended user. A root or elevated watcher is refused. The watcher does not install a service, apply operating system audit policy or request additional privileges.
+
+## This computer
+
+Choose **Start private watch**. The session lasts up to 30 minutes. Keep the review workspace open. To see which areas changed, request review and complete the operating system's interactive check. Details disappear after at most 45 seconds and on leaving the foreground. Stop the watch or leave the workspace to discard local notices. The screen may still be observable by a person or process that can see the desktop.
+
+## A CLI-only reporter
+
+**The CLI sets up the watch. The human reads events in Fleet Connect.** An SSH shell, existing AI privacy grant, ordinary Fleet report or successful collector status alone cannot open a report.
+
+1. Check that both computers are running a build with this feature. Use an existing [direct, restricted Fleet enrollment](../FLEET-DIAGNOSTICS.md). Confirm the reporter installation ID. Shared folders, linked hubs and cached summaries have no review route.
+2. On the viewing desktop, select the reporter and open **Security & Privacy → Private alerts**. Set up a recipient and verify your identity. Only the public key and fingerprint are for copying. Compare the full fingerprint on the two machines through a trusted channel.
+3. On the reporter, inspect `agentmeter manage grants`. Use the viewing installation's **controller ID**, not the reporter ID. The grant must have the administrator role with at least `insights,ai-privacy`. Grant only the necessary scopes. Replacing an ordinary grant changes its revision and ends an existing private approval.
+4. Preview the additional approval on the reporter. Substitute the actual values for the capitalized placeholders. The preview does not start a watch.
+
+```sh
+agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1
+```
+
+5. Check the fingerprint, expiry, controller and any replacement warning. Apply the same proposal using the displayed policy revision and the independently checked fingerprint. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
+
+```sh
+agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
+```
+
+6. Start the reporter’s **single** watch with that fingerprint. If it already runs as a service, edit its existing launch arguments and restart that service once. Preserve its other arguments. Do not start another watch. Here is an example for a history collector.
+
+```sh
+agentmeter fleet watch --history --private-alerts FINGERPRINT
+```
+
+7. On the viewing desktop choose **Check private alerts** or **Check reporter**. Verify to open the result. The reporter must still be connected and authorized when verification finishes. Check again to view a new report. There is no remote acknowledgement, background decryption or unattended alert export.
+
+To withdraw just the private approval, preview this on the reporter, then repeat with the returned revision. The normal collector and its existing Fleet permissions can continue. Remove the extra launch option before the next ordinary restart. For a new approval, verify its fingerprint and restart the single watcher.
+
+```sh
+agentmeter manage withdraw-alerts CONTROLLER
+agentmeter manage withdraw-alerts CONTROLLER --expected REVISION --apply
+```
+
+## Desktop verification
+
+| Viewer | Human check | How to prepare |
+| --- | --- | --- |
+| macOS native app | LocalAuthentication | Use the explicit session recipient, or a user-presence Keychain recipient when the signed app has the necessary provisioned access group. Session keys disappear on app restart. |
+| Windows Qt | Windows Hello in a local interactive session on Windows 11 or later | The protected Windows software key must be available for Fleet review. A fresh Windows verification is required even if the key provider caches access. |
+| Linux Qt | Active local, unlocked graphical session with a fresh polkit administrator challenge | Requires loginctl, pkcheck, a desktop authentication agent and the reviewed policy below. OpenSSL 3 supports the in-memory Fleet recipient. A restart needs a new recipient. |
+
+On Linux a local administrator can review [the policy](../Packaging/Linux/io.github.kit3713.AgentMeter.review.policy) and install it from a checked-out release that includes the feature. The AppImage also ships a copy under `usr/share/polkit-1/actions`. It does not install policy on your system. **This applies to the viewing desktop only.** A headless Linux reporter needs no desktop authentication packages.
+
+```sh
+sudo install -o root -g root -m 0644 Packaging/Linux/io.github.kit3713.AgentMeter.review.policy /usr/share/polkit-1/actions/io.github.kit3713.AgentMeter.review.policy
+```
+
+The policy permits a fresh administrator challenge only in an active session. A missing, unexpected or noninteractive configuration leaves the view locked. The app cannot guarantee isolation against a compromised OS, administrator, modified viewer or code with access to its memory. Session keys are software keys. Treat screen capture, remote desktop software, process dumps and same-account code as risks.
+
+## What is measured
+
+The shared Swift engine polls a bounded set of native notification sources roughly once per second. It keeps the most recent **observation time** per area for at most 15 minutes and flags known gaps for the watch. Repeated events can merge. The displayed number of areas counts distinct categories that have at least one retained notice. It cannot measure how many writes occurred. A missing target, dropped notification, network filesystem, unobserved redirection or short-lived change can yield incomplete coverage.
+
+The fixed set covers Codex, Claude Code and Claude user configuration, Gemini CLI, Grok, Ollama, the Fleet policy, the system hosts file, user startup items, network settings and local trust settings. One armed location can cover only part of an area. Exact sources, test controls and caveats are in the [Linux](../Observers/Linux/README.md), [Windows](../Observers/Windows/README.md) and [macOS](../Observers/macOS/README.md) adapter notes. The detector applies to any writer at the watched location. It does not label a vendor as malicious.
+
+## Data and access boundaries
+
+- An approved viewer supplies a public RSA-3072 modulus with exponent 65537. The CLI launch pins SHA-256 of the 384 public bytes. The reporter seals a fixed-size, versioned frame with the platform provider using OAEP, SHA-256 and MGF1-SHA-256. It accepts no viewer-supplied paths, private keys, watch commands or rules.
+- Sealed reports bind the controller, installation, approval revision, request, OS, time and coverage. They contain fixed category times and masks. No account, command, rule body, address, process name, filename or file content is part of the frame. The desktop holds the decryption key. No ordinary CLI, MCP, report, phone, support copy or archive method returns these details.
+- The reporter holds recent notices in memory. A private request briefly stages a local request and an encrypted reply for the existing restricted SSH process. Message authentication uses the reporter's local Fleet key. The normal path removes the temporary files at the end of the exchange. A crash may leave a request or ciphertext until cleanup. Approval metadata, public key, local Fleet key and audit outcomes persist separately. Audit records identify requests and results, never alert categories.
+- A viewer can open a packet once within 90 seconds, subject to an earlier permission or freshness cutoff. The reporter remembers up to eight pending packet digests and ciphertexts. On opening, the desktop rechecks identity and authorization and asks the same running collector to confirm that exact ciphertext. A restart, withdrawal or new parent grant invalidates pending packets. A withdrawn approval cannot erase information someone already saw or prevent an independent holder of a previously delivered ciphertext and private key from decrypting their copy.
+- The privileged observer and tamper-resistant store remain separate work. These controls keep private review out of the ordinary AgentMeter interfaces. They do not turn a process running as the collector's own user into a trusted security boundary.
+
+## Verification
+
+[Portable checks](../Tests/Portable/GuardReviewTests.swift) exercise the actual watch, isolated Fleet installations and restricted request parser, a disposable independent recipient, mixed and malformed frames, wrong installation, offline and stale routes, older reporters, withdrawal before reveal and one-use confirmation. The test substitutes an in-process transport for SSH. [Sealing checks](../Tests/GuardSeal.py) verify independent decryption. [SwiftUI](../Tests/PrivateReviewViewTests.swift) and [Qt](../Tests/PrivateReviewPanels.h) exercise the presentation with test doubles. These checks do not establish that a real user's native authentication prompt works on every desktop. No live device survey, universal file-read detection or detection rate is claimed.

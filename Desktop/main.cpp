@@ -1037,6 +1037,7 @@ class Window : public QWidget {
                     if (machineChecks && remotePage()) machineChecks->actions.revoke();
                 }
                 machine=found;
+                if (machineChecks) machineChecks->updatePrivateTarget(machine);
                 if (machineChecks && machineChecks->actions.report.value("expiresAt").isDouble()) {
                     // The privacy preview always blocks automatic reads. The
                     // base Insights receipt is on Diagnostics and the narrower
@@ -1088,7 +1089,8 @@ class Window : public QWidget {
         if (machineChecks && remotePage() && useChecks && machineChecks->isSecurity()==securityPage &&
             machineChecks->property("selectionKey").toString()==machine.value("selectionKey").toString() &&
             machineChecks->actions.host==machine.value("host") && machineChecks->actions.identity==machine.value("machineID").toString()) {
-            if (!securityPage) machineChecks->setView(diagnosticView);
+            if (securityPage) machineChecks->updatePrivateTarget(machine);
+            else machineChecks->setView(diagnosticView);
             return;
         }
         if (machineChecks) {
