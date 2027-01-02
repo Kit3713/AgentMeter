@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.9.6"
+#define AM_VERSION "0.9.7"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -13,6 +13,9 @@
 #include "DeveloperSystem.h"
 #include "AIConnections.h"
 #include "LiveGuard.h"
+#include "QuotaMark.h"
+#include "GlanceActivity.h"
+#include "AgentAccessProtection.h"
 #include "GuardSeal.h"
 #include "WindowsAppPrivacy.h"
 #include "LabGPU.h"

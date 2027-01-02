@@ -140,6 +140,11 @@ struct QuotaPace: Codable, Sendable, Equatable {
     case "exhausted": return ("Allowance used","No allowance remaining · \(count)")
     case "idle": return ("No recent use","No change in \(interval) · \(count)")
     case "insufficient":
+      if let estimate = earlySeconds, estimate > max(0,now-asOf) {
+        let label = estimate < reset-asOf ?
+          "About \(duration(estimate-max(0,now-asOf))) left" : "Reset first"
+        return ("Learning pace","Early estimate · \(label) from \(count) over \(interval). A small change can shift this estimate.")
+      }
       return ("Learning pace",asOf-from < Self.minimumSpan
         ? "Needs 15m of comparable readings · \(count)" : "Change too small for a reliable estimate · \(count)")
     case "projected","reset-first":

@@ -1,0 +1,8 @@
+{
+    "uuid": "agentmeter@kit3713.github.io",
+    "name": "AgentMeter",
+    "description": "Show saved AI activity and quotas from the AgentMeter CLI in a horizontal panel.",
+    "version": "0.9.7",
+    "max-instances": 8,
+    "website": "https://github.com/Kit3713/AgentMeter"
+}

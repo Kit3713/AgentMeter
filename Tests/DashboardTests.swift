@@ -527,7 +527,13 @@ import SwiftUI
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
     navigation()
-    MainActor.assumeIsolated { PrivateReviewViewTests.run() }
+    MainActor.assumeIsolated {
+      PrivateReviewViewTests.run()
+      SecurityAlertsMacTests.run()
+      AgentAccessMacTests.run()
+      GlanceMacTests.run()
+      ForecastMacTests.run()
+    }
     try MainActor.assumeIsolated { try managedTools() }
     try MainActor.assumeIsolated { try MachineDashboardPanels.verify() }
     try MainActor.assumeIsolated { try storageDisplays() }

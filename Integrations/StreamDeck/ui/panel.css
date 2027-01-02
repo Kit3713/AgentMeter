@@ -1,0 +1,15 @@
+* { box-sizing:border-box }
+:root { color-scheme:dark light; font:13px/1.38 system-ui,sans-serif }
+body { margin:10px; color:CanvasText; background:transparent }
+output { display:block; min-height:3em; padding:9px; margin-bottom:10px; border-inline-start:3px solid #59cfc2; background:color-mix(in srgb,CanvasText 7%,transparent); overflow-wrap:anywhere }
+form,label,fieldset { display:grid; gap:7px; min-width:0 }
+label { grid-template-columns:94px minmax(0,1fr); align-items:center }
+fieldset { margin:3px 0; padding:8px; border:1px solid GrayText; border-radius:6px }
+input, select, button { font:inherit; border-radius:5px; border:1px solid GrayText; padding:6px; min-height:31px; min-width:0 }
+input[type="checkbox"] { width:19px; min-height:19px; margin:0 }
+button { background:#5be0ce; color:#082521; cursor:pointer; font-weight:650; min-height:36px }
+button:disabled { opacity:.6 }
+:focus-visible { outline:2px solid Highlight; outline-offset:2px }
+p { margin:5px 0 }
+[hidden] { display:none !important }
+@media(prefers-color-scheme:light) { button { color:white; background:#086a63 } }

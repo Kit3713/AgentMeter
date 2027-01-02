@@ -13,13 +13,17 @@ struct RootView: View {
     }
   }
 }
-@main final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+@main final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSPopoverDelegate {
   let store = Store(), collector = Collector()
   var window: NSWindow!
   var status: NSStatusItem!
   var ringState = ""
   var latest: ViewData?
   var panel: DesktopPanel?
+  @MainActor private lazy var exterior = MacGlanceFeed(store.settings)
+  private let flyout = NSPopover()
+  private var menuObserver:NSObjectProtocol?
+  private var openTicket = 0
   static func main() {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -28,7 +32,11 @@ struct RootView: View {
     withExtendedLifetime(delegate) { app.run() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
-    WatchdogNotices.install()
+    WatchdogNotices.install { [weak self] kind in
+      guard let self else { return }
+      self.open(kind == .waiting ? .waiting : kind == .quiet ? .dashboard:.timers,
+        pin:kind == .local ? MacPin("@local",preset:"attention"):self.exterior.pin)
+    }
     store.retentionCollector = collector
     UserDefaults.standard.register(defaults: [
       "dashboardSlot0":14,"dashboardSlot1":1,"dashboardSlot2":4,"dashboardSlot3":5,
@@ -36,9 +44,20 @@ struct RootView: View {
       "planSeconds": 180, "checkClaude": true, "checkCodex": true, "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
       "eco": true, "writes": 25, "rings": true, "ringCount": 5, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
+      "menuIcon":4, "glanceTarget":"@local", "glancePreset":"attention",
     ])
     // Only the collector owner may poll the fleet, including during an upgrade.
-    collector.onAcquired = { [weak self] in self?.store.inventory.direct.start(); self?.store.inventory.phone.start() }
+    collector.onAcquired = { [weak self] in
+      self?.store.inventory.direct.start()
+      self?.store.inventory.phone.start()
+      // A duplicate process must never publish or clear the owner's widgets.
+      self?.exterior.start()
+      if let self {
+        SecurityAlerts.shared.start(self.store.settings) { [weak self] target in
+          self?.reviewSecurity(target)
+        }
+      }
+    }
     DistributedNotificationCenter.default().addObserver(self,selector:#selector(revealDashboard(_:)),
       name:Self.revealRequest,object:nil,suspensionBehavior:.deliverImmediately)
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -46,8 +65,18 @@ struct RootView: View {
     status.button?.target = self
     status.button?.action = #selector(toggle)
     status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-    NotificationCenter.default.addObserver(self, selector: #selector(updateMenu),
-      name: UserDefaults.didChangeNotification, object: nil)
+    store.exterior = exterior
+    exterior.changed = { [weak self] in
+      guard let self else { return }
+      self.panel?.display(self.exterior.reading)
+      if let latest = self.latest { self.menu(latest) }
+    }
+    flyout.behavior = .transient
+    flyout.delegate = self
+    flyout.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    menuObserver = NotificationCenter.default.addObserver(
+      forName:UserDefaults.didChangeNotification,object:nil,queue:.main
+    ) { [weak self] _ in Task { @MainActor in self?.updateMenu() } }
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1210, height: 790),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
@@ -66,7 +95,10 @@ struct RootView: View {
     installMenus()
     if store.setup || !UserDefaults.standard.bool(forKey:"quietLaunch") { show() }
     updateVisibility()
-    panel = DesktopPanel { [weak self] in self?.show() }
+    panel = DesktopPanel { [weak self] in
+      guard let self else { return }
+      self.open(.dashboard,pin:self.exterior.pin)
+    }
     for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
       NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
     }
@@ -129,6 +161,44 @@ struct RootView: View {
     return false
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+  func applicationWillTerminate(_ notification:Notification) {
+    if let menuObserver { NotificationCenter.default.removeObserver(menuObserver) }
+    exterior.stop()
+    SecurityAlerts.shared.stop()
+  }
+
+  /// Only the notification's explicit action opens a window. A late click
+  /// never falls back to a different installation or reveals details silently.
+  @MainActor private func reviewSecurity(_ target:SecurityDestination?) {
+    openTicket &+= 1
+    let ticket = openTicket
+    show()
+    guard !store.setup else { return }
+    store.navigate(.machines)
+    guard let target else { return }
+    if target.local {
+      SecurityAlerts.shared.jump(target)
+      store.showSecurity(on:nil)
+      return
+    }
+    let context = EngineContext.active
+    let finish: @MainActor @Sendable (ObjectMap?) -> Void = { [weak self] value in
+      guard let self,self.openTicket == ticket,self.store.page == .machines,
+            self.window.isKeyWindow,NSApp.isActive,!self.store.setup else { return }
+      self.store.machines.replace(value,now:epoch())
+      let matches = self.store.machines.rows.filter { target.matches($0.id) }
+      guard matches.count == 1,let host = matches.first,host.managed,host.route,
+            host.role == "administrator",host.fresh(at:epoch()) else { return }
+      SecurityAlerts.shared.jump(target)
+      self.store.showSecurity(on:host.id)
+    }
+    store.machineQueue.async {
+      let value = try? EngineContext.$active.withValue(context ?? EngineContext.fixture()) {
+        try EngineRouter.query(["manage","list","--dashboard","--json"])
+      }
+      DispatchQueue.main.async { finish(value) }
+    }
+  }
 
   private func installMenus() {
     let bar = NSMenu()
@@ -161,6 +231,10 @@ struct RootView: View {
     edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
     let view = submenu("View")
+    let presentation = view.addItem(withTitle:"Presentation Mode",action:#selector(togglePresentation),keyEquivalent:"p")
+    presentation.keyEquivalentModifierMask = [.command,.option]
+    presentation.target = self
+    view.addItem(.separator())
     for (offset,area) in DashboardArea.primary.enumerated() {
       let item = view.addItem(withTitle:area.title,action:#selector(openArea(_:)),keyEquivalent:String(offset+1))
       item.tag = area.pages[0].rawValue
@@ -175,6 +249,8 @@ struct RootView: View {
     }
     view.addItem(withTitle:"Find Session…",action:#selector(findSession),keyEquivalent:"f").target = self
     view.addItem(withTitle:"Back to Dashboard",action:#selector(closeInspector),keyEquivalent:"[").target = self
+    view.addItem(.separator())
+    view.addItem(withTitle:"Pin this computer to menu bar and panel",action:#selector(pinSelection),keyEquivalent:"").target = self
 
     let windows = submenu("Window")
     windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "").target = self
@@ -191,6 +267,11 @@ struct RootView: View {
     store.settings.set(!store.settings.bool(forKey: "desktopPanel"), forKey: "desktopPanel")
   }
   @objc private func savePanel() { panel?.snapshot() }
+  @MainActor @objc private func pinSelection() {
+    guard let selection = MacPin.selection(store) else { return }
+    store.settings.set(selection,forKey:"glanceTarget")
+    exterior.preferences()
+  }
   @objc private func openArea(_ item:NSMenuItem) {
     if !store.setup { store.show(item.tag) }
     show()
@@ -203,6 +284,13 @@ struct RootView: View {
     show()
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(pinSelection) {
+      let selection = MacPin.selection(store)
+      let title = store.page.area == .fleet ? "All computers":store.machines.title
+      item.title = "Pin " + title + " to menu bar and panel"
+      item.state = selection == exterior.pin.target ? .on:.off
+      return !store.setup && selection != nil
+    }
     if item.action == #selector(openArea(_:)) {
       item.state = !store.setup && store.inspector == nil && store.page.area.pages[0].rawValue == item.tag ? .on:.off
       return !store.setup || item.tag == DashboardPage.agents.rawValue
@@ -218,10 +306,13 @@ struct RootView: View {
       item.title = store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
       return !store.setup && (store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
     }
+    if item.action == #selector(togglePresentation) {
+      item.state = GlanceLayout.concealed(store.settings) ? .on:.off
+    }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
   @objc private func openSettings() {
-    if !store.setup { store.show(6) }
+    if !store.setup { store.chooseMachine(nil); store.navigate(.settings) }
     show()
   }
   @objc private func openAccessibility() {
@@ -242,94 +333,174 @@ struct RootView: View {
     NSApp.activate()
     window.makeKeyAndOrderFront(nil)
   }
-  @objc private func updateMenu() {
+  @MainActor @objc private func updateMenu() {
+    exterior.preferences()
     if let latest { menu(latest) }
   }
-  @objc func toggle() {
-    if NSApp.currentEvent?.type == .rightMouseUp, let button = status.button {
+  func popoverDidClose(_ notification:Notification) { exterior.dismiss() }
+
+  @MainActor @objc private func togglePresentation() {
+    let prefs = store.settings
+    prefs.set(!GlanceLayout.concealed(prefs),forKey:"glancePresentation")
+    updateMenu()
+  }
+  @MainActor @objc private func chooseLayout(_ item:NSMenuItem) {
+    guard let id = item.representedObject as? String,
+          GlanceLayout.apply(id,in:store.settings) else { return }
+    updateMenu()
+  }
+  @MainActor @objc func toggle() {
+    guard let button = status.button else { return }
+    if flyout.isShown { flyout.performClose(nil); return }
+    if store.setup { show(); return }
+    if NSApp.currentEvent?.type == .rightMouseUp {
       let popup = NSMenu()
-      if let latest {
-        for line in Glance.labels.indices {
-          let text = Glance.reading(line, latest)
-          popup.addItem(withTitle: Glance.labels[line] + "    " + text, action: nil, keyEquivalent: "")
+      let concealed = GlanceLayout.concealed(store.settings)
+      if !concealed,let report = exterior.reading,report.current(at:epoch()) {
+        popup.addItem(withTitle:report.host + " · " + report.status(at:epoch()),action:nil,keyEquivalent:"")
+        for row in report.metrics {
+          popup.addItem(withTitle:row.label + "    " + row.text,action:nil,keyEquivalent:"")
         }
         popup.addItem(.separator())
       }
-      popup.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "").target = self
-      popup.addItem(withTitle: "Show or Hide Desktop Panel", action: #selector(togglePanel), keyEquivalent: "").target = self
-      popup.addItem(withTitle: "Customize…", action: #selector(openSettings), keyEquivalent: "").target = self
-      popup.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
-      return
-    }
-    if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
-  }
-  func menu(_ data: ViewData) {
-    let m = data.meter, prefs = store.settings
-    let indices = Array(m.visible.filter { !prefs.bool(forKey: "hideRing." + keys[$0]) }
-      .prefix(max(1,min(5,prefs.integer(forKey: "ringCount") == 0 ? 5 : prefs.integer(forKey: "ringCount")))))
-    let metrics = Glance.selection("bar")
-    let caption = metrics.map { Glance.short[$0] + " " + Glance.reading($0, data) }.joined(separator: "  ")
-    let values = providers.indices.map { left(m, $0) }
-    let title = indices.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
-      .joined(separator: "   ")
-    status.button?.toolTip = title + " • \(m.busyCount) busy · \(m.recent.count - m.busyCount) recent"
-    if let timers = data.timers, timers.active > 0 || timers.expired > 0 {
-      status.button?.toolTip?.append(" • \(timers.active) active timers · \(timers.expired) watchdog alerts")
-    }
-    let mode = prefs.integer(forKey:"menuIcon")
-    if mode > 0 {
-      let key = "mode" + String(mode)
-      let label = mode == 3 && caption.isEmpty ? "AgentMeter" : caption
-      if status.button?.title != label { status.button?.title = label }
-      if ringState != key {
-        ringState = key
-        status.button?.imagePosition = .imageLeading
-        if mode == 1 {
-          let logo = NSApp.applicationIconImage.copy() as? NSImage
-          logo?.size = NSSize(width:19,height:19)
-          status.button?.image = logo
-        } else if mode == 2 {
-          status.button?.image = NSImage(systemSymbolName:"waveform.path.ecg",accessibilityDescription:"AgentMeter")
-        } else { status.button?.image = nil }
+      popup.addItem(withTitle:"Quick view",action:#selector(quickView),keyEquivalent:"").target = self
+      let layouts = GlanceLayout.all(store.settings)
+      if !layouts.isEmpty {
+        let item = popup.addItem(withTitle:"Layouts",action:nil,keyEquivalent:"")
+        let submenu = NSMenu()
+        for layout in layouts {
+          let choice = submenu.addItem(withTitle:layout.name,action:#selector(chooseLayout(_:)),keyEquivalent:"")
+          choice.representedObject = layout.id
+          choice.target = self
+          choice.state = GlanceLayout.activeID(store.settings) == layout.id ? .on:.off
+        }
+        item.submenu = submenu
       }
+      popup.addItem(withTitle:concealed ? "End Presentation Mode":"Presentation Mode",
+                    action:#selector(togglePresentation),keyEquivalent:"").target = self
+      popup.addItem(.separator())
+      popup.addItem(withTitle:"Show Dashboard",action:#selector(show),keyEquivalent:"").target = self
+      popup.addItem(withTitle:"Show or Hide Desktop Panel",action:#selector(togglePanel),keyEquivalent:"").target = self
+      popup.addItem(withTitle:"Customize…",action:#selector(openSettings),keyEquivalent:"").target = self
+      popup.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.maxY),in:button)
+    } else if store.settings.integer(forKey:"menuClick") == 1 || NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+      if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
+    } else { quickView() }
+  }
+  @MainActor @objc private func quickView() {
+    guard let button = status.button else { return }
+    exterior.present()
+    if flyout.contentViewController == nil {
+      flyout.contentViewController = NSHostingController(rootView:MacGlancePopover(feed:exterior) { [weak self] action in
+        guard let self else { return }
+        if action != .panel { self.flyout.performClose(nil) }
+        self.open(action,pin:self.exterior.pin)
+      })
+    }
+    flyout.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
+  }
+
+  /// Only a user's navigation action brings the dashboard forward. Never
+  /// resolve an unavailable pin to the local computer or by a reused name.
+  @MainActor private func open(_ action:MacGlanceAction,pin:MacPin) {
+    openTicket &+= 1
+    let ticket = openTicket
+    if action == .panel { togglePanel(); return }
+    if action == .settings { openSettings(); return }
+    show()
+    guard !store.setup else { return }
+    store.glanceTimers = nil
+    if pin.local {
+      store.chooseMachine(nil)
+      store.navigate(action == .limits ? .quotas:.agents)
+      if action == .waiting { store.filter = ""; store.agentView = "waiting" }
+      if action == .timers { store.glanceTimers = .local }
       return
     }
-    let showRings = !indices.isEmpty && prefs.bool(forKey: "rings")
-    let label = !showRings && caption.isEmpty ? "AgentMeter" : caption
-    if status.button?.title != label { status.button?.title = label }
-    if !showRings {
-      status.button?.image = nil
+    store.navigate(.machines)
+    let context = EngineContext.active
+    let choose: @MainActor @Sendable (ObjectMap?) -> Void = { [weak self] value in
+      guard let self,ticket == self.openTicket,self.store.page == .machines,self.window.isVisible,
+            self.exterior.pin == pin,!self.store.setup else { return }
+      let store = self.store
+      store.machines.replace(value,now:epoch())
+      if pin.fleet {
+        if action == .timers { store.glanceTimers = DashboardReportScope(store) }
+        return
+      }
+      let matches = store.machines.rows.filter(pin.matches)
+      guard matches.count == 1,let target = matches.first else { return }
+      if action == .waiting { store.showWaiting(on:target.id); return }
+      store.lastMachinePage = action == .limits ? .quotas:.agents
+      store.chooseMachine(target.id)
+      if action == .timers { store.glanceTimers = DashboardReportScope(store) }
+    }
+    store.machineQueue.async {
+      let value = try? EngineContext.$active.withValue(context ?? EngineContext.fixture()) {
+        try EngineRouter.query(["manage","list","--dashboard","--json"])
+      }
+      DispatchQueue.main.async { choose(value) }
+    }
+  }
+
+  @MainActor func menu(_ data:ViewData) {
+    guard let button = status.button else { return }
+    let now = epoch(), prefs = store.settings, pin = exterior.pin
+    if GlanceLayout.concealed(prefs) {
+      button.title = ""
+      button.image = NSImage(systemSymbolName:"eye.slash",accessibilityDescription:"AgentMeter presentation mode")
+      button.toolTip = "AgentMeter · Presentation mode"
+      button.setAccessibilityValue("Presentation mode")
       ringState = ""
       return
     }
-    guard ringState != title else { return }
-    ringState = title
-    status.button?.imagePosition = .imageLeading
-    let width = indices.map { badges[$0].count > 1 ? 53 : 41 }.reduce(0, +)
-    let image = NSImage(size: NSSize(width: CGFloat(width), height: 20), flipped: false) { _ in
-      var x: CGFloat = 8
-      for i in indices {
-        let center = NSPoint(x: x, y: 10)
-        let track = NSBezierPath(ovalIn: NSRect(x: center.x - 6, y: 4, width: 12, height: 12))
-        NSColor.labelColor.withAlphaComponent(0.28).setStroke()
-        track.lineWidth = 2.5
-        track.stroke()
-        if let v = values[i], v > 0 {
-          let arc = NSBezierPath()
-          arc.appendArc(
-            withCenter: center, radius: 6, startAngle: 90, endAngle: 90 - CGFloat(v) * 3.6,
-            clockwise: true)
-          NSColor(palette[i]).setStroke()
-          arc.lineWidth = 2.5
-          arc.lineCapStyle = .round
-          arc.stroke()
-        }
-        drawBadges(i, center.x + 10)
-        x += badges[i].count > 1 ? 53 : 41
-      }
-      return true
+    let report = exterior.reading.flatMap { $0.pin == pin ? $0:nil }
+    let active = report?.current(at:now) == true
+    let mode = prefs.integer(forKey:"menuIcon")
+    let style = QuotaPaint.style(prefs.integer(forKey:"quotaPalette"))
+    let percent = prefs.bool(forKey:"menuPercent")
+    let logos = mode == 4 || (mode == 0 && prefs.bool(forKey:"rings"))
+    let marks = logos ? MenuQuota.selected(report,meter:data.meter,pin:pin,prefs:prefs,now:now):[]
+    var lines = [report?.host ?? pin.label]
+    if let report {
+      lines.append(report.status(at:now) + " · " + report.age(at:now))
+      if active { lines += [report.title,report.detail] }
     }
-    image.accessibilityDescription = title
-    status.button?.image = image
+    lines += marks.map(\.explanation)
+    let title = lines.filter { !$0.isEmpty }.joined(separator:"\n")
+    button.toolTip = title
+    button.setAccessibilityLabel("AgentMeter")
+    button.setAccessibilityValue(title)
+    var fields = [String]()
+    if !pin.local {
+      let scope = pin.fleet ? "Fleet" : report?.host ?? pin.label
+      fields.append(scope.count > 15 ? String(scope.prefix(14))+"…" : scope)
+    }
+    if active,let report,prefs.bool(forKey:"menuCaption") || (!pin.local && marks.isEmpty) {
+      fields.append(report.compact)
+    } else if pin.local,ExecutionSnapshot.state(data.meter.updated,now:now) == "fresh" {
+      fields += Glance.selection("bar").map { Glance.short[$0] + " " + Glance.reading($0,data) }
+    } else if !pin.local && !active {
+      fields.append(report?.status(at:now) ?? "—")
+    }
+    if fields.isEmpty && marks.isEmpty && ![1,2].contains(mode) {
+      fields.append(active ? report?.compact ?? "AgentMeter":"AgentMeter")
+    }
+    let caption = fields.filter { !$0.isEmpty }.joined(separator:"  ")
+    if button.title != caption { button.title = caption }
+    let signature = [String(mode),String(style),String(percent)] + marks.map { "\($0.kind)-\($0.left.bitPattern)-\($0.window)" }
+    let key = signature.joined(separator:"/")
+    guard key != ringState else { return }
+    ringState = key
+    button.imagePosition = .imageLeading
+    if mode == 1 {
+      let logo = NSApp.applicationIconImage.copy() as? NSImage
+      logo?.size = NSSize(width:19,height:19)
+      button.image = logo
+    } else if mode == 2 {
+      button.image = NSImage(systemSymbolName:"waveform.path.ecg",accessibilityDescription:"AgentMeter")
+    } else {
+      button.image = MenuQuota.strip(marks,style:style,percent:percent,rings:mode == 0)
+    }
   }
 }

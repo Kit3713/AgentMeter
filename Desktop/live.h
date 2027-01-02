@@ -44,15 +44,20 @@ inline bool serve(QLocalServer &server, const Snapshot &data, const QString &nam
                 const auto span = request["minutes"].toInt();
                 if (group=="showDashboard" && reveal) {
                     reveal();
-                    socket->write(TestProfile::interactive() ? R"({"shown":true,"testProfile":true})" : R"({"shown":true})");
+                    socket->write(TestProfile::active() ? R"({"shown":true,"testProfile":true})" : R"({"shown":true})");
+                } else if (!Engine::accessCheck({"summary"},true)) {
+                    // This socket is also callable independently of the CLI.
+                    socket->disconnectFromServer();
+                    return;
                 } else if (!TestProfile::interactive() && (group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
                     data.sampleSeconds>0 && data.sampleSeconds<=95 && data.now>0) {
-                    const auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"),true);
+                    auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"),true);
+                    if (TestProfile::active()) report["testProfile"] = true;
                     socket->write(QJsonDocument(report).toJson(QJsonDocument::Compact));
                 } else if ((validGroup(group) || group=="attention") && span >= 0 && span <= 1500 && data.now) {
                     auto rows = data.json(group,request["filter"].toString(),span);
                     rows["liveDashboard"] = true;
-                    if (TestProfile::interactive()) rows["testProfile"] = true;
+                    if (TestProfile::active()) rows["testProfile"] = true;
                     socket->write(QJsonDocument(rows).toJson(QJsonDocument::Compact));
                 }
                 socket->disconnectFromServer();

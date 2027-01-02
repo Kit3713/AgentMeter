@@ -1,0 +1,4 @@
+.agentmeter-panel { spacing: 0.34em; }
+.agentmeter-mark { width: 1.4em; height: 1.4em; }
+.agentmeter-panel StLabel { max-width: 22em; font-weight: 600; }
+.agentmeter-reading { max-width: 36em; }

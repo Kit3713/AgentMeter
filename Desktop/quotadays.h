@@ -1,6 +1,7 @@
 #pragma once
 #include "dashboardtheme.h"
 #include "quotapace.h"
+#include "quotaforecast.h"
 #include <QtWidgets>
 
 namespace PlanAllowance {
@@ -12,6 +13,7 @@ class DayHistory final : public QWidget {
     QLabel *title = new QLabel, *note = new QLabel;
     QTabBar *mode = new QTabBar;
     QTableWidget *table = new QTableWidget;
+    Forecast::Panel *outlook=new Forecast::Panel;
     QJsonObject data;
     QTimer clock;
     qint64 expires=0;
@@ -21,6 +23,15 @@ class DayHistory final : public QWidget {
         const auto ms=QDateTime::currentMSecsSinceEpoch();
         if (expires>0 && ms/1000>=expires) {
             clear(tr("This reading expired. Open history again for updated observations."));
+            return;
+        }
+        if (expires>0) clock.start(int(qMin<qint64>(expires-ms/1000,3600)*1000-ms%1000));
+        const bool forecast=mode->currentIndex()==2;
+        table->setVisible(!forecast);
+        note->setVisible(!forecast);
+        outlook->setVisible(forecast);
+        if (forecast) {
+            if (!outlook->widget()) outlook->display(data);
             return;
         }
         const bool weekly=mode->currentIndex()==1;
@@ -39,7 +50,6 @@ class DayHistory final : public QWidget {
             table->setItem(i,1,value);
         }
         table->setUpdatesEnabled(true);
-        if (expires>0) clock.start(int(qMin<qint64>(expires-ms/1000,3600)*1000-ms%1000));
     }
 public:
     explicit DayHistory(QWidget *parent=nullptr) : QWidget(parent) {
@@ -57,6 +67,8 @@ public:
         mode->setAccessibleName(tr("Allowance history grouping"));
         mode->addTab(tr("Dates"));
         mode->addTab(tr("Weekday averages"));
+        mode->addTab(tr("Forecast"));
+        mode->setFocusPolicy(Qt::StrongFocus);
         mode->setUsesScrollButtons(true);
         table->setObjectName("planDayRows");
         table->setAccessibleName(tr("Daily allowance use and coverage"));
@@ -75,6 +87,7 @@ public:
         layout->addWidget(title);
         layout->addWidget(mode);
         layout->addWidget(table,1);
+        layout->addWidget(outlook,1);
         layout->addWidget(note);
         clock.setTimerType(Qt::PreciseTimer);
         clock.setSingleShot(true);
@@ -101,16 +114,22 @@ public:
         title->setToolTip({});
         table->setRowCount(0);
         table->hide();
+        outlook->hide();
+        outlook->clear();
         mode->hide();
         note->clear();
     }
     void display(const QJsonObject &days,qint64 until=0) {
         if (days.isEmpty()) { clear(tr("No recorded daily history for this allowance yet.")); return; }
+        if (data!=days) {
+            outlook->clear();
+            table->setRowCount(0);
+        }
         data=days;
         expires=days.value("validUntil").toInteger();
         if (until>0 && (!expires || until<expires)) expires=until;
         title->setText(days.value("title").toString(tr("Daily allowance history")));
-        title->setToolTip(title->text());
+        title->setToolTip(Qt::convertFromPlainText(title->text()));
         note->setText(days.value("detail").toString());
         mode->show();
         table->show();

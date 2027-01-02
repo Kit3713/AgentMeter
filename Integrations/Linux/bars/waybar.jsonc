@@ -1,0 +1,10 @@
+{
+    "custom/agentmeter": {
+        "exec": "agentmeter glance --preset attention --format waybar --watch --interval 15",
+        "return-type": "json",
+        "format": "{}",
+        "tooltip": true,
+        "restart-interval": 30,
+        "max-length": 46
+    }
+}

@@ -78,6 +78,7 @@ void checkSession() {
     CHECK(pairing.ok() && pairing.data.size() == 384);
     const auto modulus = pairing.data;
     CHECK(pair(0, once()).data == modulus);
+    CHECK(existingPublicKey() == modulus);
     const QByteArray review("demo\0event", 10);
     auto sealed = seal(modulus, review);
     auto approval = once();
@@ -103,6 +104,7 @@ void checkSession() {
     CHECK(next.ok() && next.data != modulus);
     rejected(open(0, next.data, sealed, once()));
     forget();
+    CHECK(existingPublicKey().isEmpty());
     std::puts("PASS session recipient, single-use approvals, bounded OAEP and rotation");
 }
 #endif

@@ -1,0 +1,304 @@
+name: AgentMeter companion QA
+on:
+  # Dispatch this workflow for standalone companions. Dispatch check.yml for
+  # the Windows companions that need the matching desktop and CLI build.
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      windows:
+        type: boolean
+        required: true
+  push:
+    paths:
+      - '.github/workflows/companions.yml'
+      - 'Integrations/Apple/**'
+      - 'src/AppleWidgetBridge.swift'
+      - 'Integrations/Terminal/**'
+      - 'Integrations/Linux/**'
+      - 'Integrations/Raycast/**'
+      - 'Integrations/StreamDeck/**'
+      - 'Integrations/VSCode/**'
+      - 'Tests/glance_linux*'
+      - 'Tests/glance_linux_qml/**'
+      - 'src/Engine/Glance*'
+      - 'SharedCore/Quota*'
+      - 'SharedCore/include/QuotaMark.h'
+      - 'Packaging/AgentMeter.png'
+      - 'Logos/**'
+      - 'LICENSE'
+  pull_request:
+    paths:
+      - '.github/workflows/companions.yml'
+      - 'Integrations/Apple/**'
+      - 'src/AppleWidgetBridge.swift'
+      - 'Integrations/Terminal/**'
+      - 'Integrations/Linux/**'
+      - 'Integrations/Raycast/**'
+      - 'Integrations/StreamDeck/**'
+      - 'Integrations/VSCode/**'
+      - 'Tests/glance_linux*'
+      - 'Tests/glance_linux_qml/**'
+      - 'src/Engine/Glance*'
+      - 'SharedCore/Quota*'
+      - 'SharedCore/include/QuotaMark.h'
+      - 'Packaging/AgentMeter.png'
+      - 'Logos/**'
+      - 'LICENSE'
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    if: ${{ !inputs.windows }}
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise Apple widget rendering and unsigned installer fixtures
+        run: bash Integrations/Apple/check.sh
+
+  terminal:
+    if: ${{ !inputs.windows }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install terminal test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux lua5.4
+      - name: Check private subscriptions, scope, revocation and status bars
+        run: python3 -IB Integrations/Terminal/check.py
+      - name: Package the terminal integrations
+        run: |
+          python3 -IB Integrations/Terminal/package.py --output "$RUNNER_TEMP/terminal"
+          cd "$RUNNER_TEMP/terminal"
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Companion-QA-Terminal
+          path: ${{ runner.temp }}/terminal/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  mac:
+    if: ${{ !inputs.windows }}
+    runs-on: macos-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: [Raycast, VSCode, StreamDeck]
+    defaults:
+      run:
+        shell: bash
+        working-directory: Integrations/${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check and package the Raycast development build
+        if: matrix.extension == 'Raycast'
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+          mkdir "$RUNNER_TEMP/qa"
+          cp ../../LICENSE README.md dist/
+          cd dist
+          zip -q -MM "$RUNNER_TEMP/qa/AgentMeter-Raycast-development.zip" \
+            attention.js menu-bar.js package.json plugin.json assets/agentmeter.png LICENSE README.md
+          cd "$RUNNER_TEMP/qa"
+          unzip -tq AgentMeter-Raycast-development.zip
+          shasum -a 256 AgentMeter-Raycast-development.zip > SHA256SUMS
+      - name: Compile, test and verify the VSIX payload
+        if: matrix.extension == 'VSCode'
+        run: |
+          npm run package
+          mkdir "$RUNNER_TEMP/qa"
+          cp agentmeter-status-*.vsix "$RUNNER_TEMP/qa/"
+          cd "$RUNNER_TEMP/qa"
+          unzip -tq agentmeter-status-*.vsix
+          shasum -a 256 ./*.vsix > SHA256SUMS
+      - name: Test and package the Mac-only Stream Deck plugin
+        if: matrix.extension == 'StreamDeck'
+        run: |
+          npm test
+          npm run build -- --output "$RUNNER_TEMP/qa"
+          cd "$RUNNER_TEMP/qa"
+          shasum -a 256 -c ./*.sha256
+          unzip -tq ./*.streamDeckPlugin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Companion-QA-${{ matrix.extension }}-macOS-build
+          path: ${{ runner.temp }}/qa/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  linux:
+    if: ${{ !inputs.windows }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Ubuntu build and offscreen test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake python3 \
+            libglib2.0-bin dbus-daemon gjs weston qt6-base-dev qt6-qpa-plugins qt6-wayland \
+            qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtqml-models qml6-module-qtquick \
+            qml6-module-qtquick-window qml6-module-qtquick-layouts qml6-module-qtquick-controls \
+            qml6-module-qtquick-templates qml6-module-qtqml qml6-module-qtqml-workerscript
+          test -x /usr/lib/qt6/bin/qmltestrunner
+          test -x /usr/lib/qt6/bin/qmllint
+      - name: Test panels with synthetic reports, private D-Bus and headless Weston
+        run: bash Integrations/Linux/check-ubuntu.sh
+      - name: Verify all six Linux add-on archives
+        run: |
+          python3 -IB Integrations/Linux/package.py --output "$RUNNER_TEMP/linux-panels"
+          cd "$RUNNER_TEMP/linux-panels"
+          test "$(wc -l < SHA256SUMS)" -eq 6
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Companion-QA-Linux
+          path: ${{ runner.temp }}/linux-panels/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  windows:
+    if: inputs.windows
+    # The widget provider targets Windows build 22621+. Server 2025 runs
+    # the isolated interface tests without installing Widgets Board.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Both inputs are immutable, same-run outputs of desktop-qt. There is
+      # no cross-run token, user-selected download, signing or installation.
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgentMeter-Windows-x64
+          path: ${{ runner.temp }}/desktop-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgentMeter-Windows-QA
+          path: ${{ runner.temp }}/companions/qt-stage
+      - name: Restore the matching CLI beside the desktop payload
+        id: stage
+        shell: pwsh
+        run: |
+          $archive = @(Get-ChildItem "$env:RUNNER_TEMP/desktop-download/*-CLI.zip" -File)
+          if ($archive.Count -ne 1) { throw 'Expected one packaged AgentMeter CLI.' }
+          $stage = Join-Path $env:RUNNER_TEMP 'companions'
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $stage
+          $cli = Join-Path $stage 'AgentMeter-CLI'
+          foreach ($name in 'agentmeter.exe','AgentMeterEngine.dll','Qt6Core.dll','Qt6Network.dll','swiftCore.dll') {
+            if ((Get-FileHash -LiteralPath "$cli/$name").Hash -ne
+                (Get-FileHash -LiteralPath "$stage/qt-stage/$name").Hash) {
+              throw "CLI and desktop disagree on $name"
+            }
+          }
+          "COMPANION_CLI=$cli" >> $env:GITHUB_ENV
+      - uses: actions/setup-dotnet@v4
+        id: dotnet
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise the PowerToys provider and build an unsigned MSIX
+        id: powertoys
+        shell: pwsh
+        run: ./Integrations/Windows/PowerToys/Build.ps1 -CliDirectory $env:COMPANION_CLI -OutputDirectory "$env:RUNNER_TEMP/powertoys"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Companion-QA-PowerToys-unsigned
+          path: ${{ runner.temp }}/powertoys/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+      - name: Exercise the Windows widget provider and build an unsigned MSIX
+        if: ${{ !cancelled() && steps.dotnet.outcome == 'success' }}
+        id: widgets
+        shell: pwsh
+        run: ./Integrations/Windows/Widgets/Build.ps1 -CliDirectory $env:COMPANION_CLI -OutputDirectory "$env:RUNNER_TEMP/widgets"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.widgets.outcome == 'success' }}
+        with:
+          name: Companion-QA-Widgets-unsigned
+          path: ${{ runner.temp }}/widgets/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+      - name: Test and archive the Rainmeter skin with the restored .NET runtime
+        if: ${{ !cancelled() && (steps.powertoys.outcome == 'success' || steps.widgets.outcome == 'success') }}
+        id: rainmeter
+        shell: pwsh
+        run: ./Integrations/Windows/Rainmeter/Build.ps1 -CliDirectory $env:COMPANION_CLI -OutputDirectory "$env:RUNNER_TEMP/rainmeter"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.rainmeter.outcome == 'success' }}
+        with:
+          name: Companion-QA-Rainmeter
+          path: ${{ runner.temp }}/rainmeter/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
+        id: node
+        with:
+          node-version: 24
+      - name: Verify and package Stream Deck for both Windows and Mac
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        id: streamdeck
+        working-directory: Integrations/StreamDeck
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build -- --windows-stage $env:COMPANION_CLI --output "$env:RUNNER_TEMP/streamdeck"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $plugin = Get-Item "$env:RUNNER_TEMP/streamdeck/io.github.kit3713.agentmeter.streamDeckPlugin"
+          if ((Get-FileHash -LiteralPath $plugin.FullName).Hash -ne
+              (Get-Content -LiteralPath "$($plugin.FullName).sha256").Split(' ')[0]) {
+            throw 'Stream Deck package checksum mismatch.'
+          }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.streamdeck.outcome == 'success' }}
+        with:
+          name: Companion-QA-StreamDeck-Windows-macOS
+          path: ${{ runner.temp }}/streamdeck/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+      - name: Compare the VS Code stream with the packaged CLI in a synthetic profile
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        working-directory: Integrations/VSCode
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B test/live.py "$env:COMPANION_CLI/agentmeter.exe"

@@ -117,14 +117,15 @@ struct FleetPeer: Codable, Identifiable, Equatable {
   func request(setup:String?=nil, control:FleetRequest?=nil, controlTimeout:TimeInterval?=nil) -> Result<Data, Failure> {
     let seconds:TimeInterval
     if let controlTimeout {
-      let privateRead = control?.kind == .privateReview && control?.valid == true
+      let privateRead = (control?.kind == .privateReview || control?.kind == .notice) && control?.valid == true
       guard privateRead || control?.tool?.quotaWait == true || control?.tool?.name == .timers,
             controlTimeout > 0, controlTimeout <= (privateRead ? 8 : 55) else {
         return .failure(.rejected)
       }
       seconds = controlTimeout
     } else { seconds = control != nil ? 55 : setup == nil ? 22 : 210 }
-    let maximum = control?.kind == .privateReview ? 4096 : (hub == true || control != nil ? FleetBundle.limit : 524288)
+    let maximum = (control?.kind == .privateReview || control?.kind == .notice) ? 4096 :
+      (hub == true || control != nil ? FleetBundle.limit : 524288)
     guard var args=arguments else { return .failure(.unavailable) }
     if let setup { args[args.count-1]=setup }
     if let control {
@@ -517,6 +518,10 @@ enum FleetHub {
   agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST]
   agentmeter fleet watch [--history] [--once]
   agentmeter fleet watch [--history] --private-alerts FINGERPRINT [--sensitive-access] [--ai-connections]
+  agentmeter fleet watch --history --notify-controller CONTROLLER_ID [--sensitive-access] [--ai-connections]
+  --notify-controller allows generic desktop reminders to one administrator with an
+  existing insights and ai-privacy grant. It grants no detail access. Use only one
+  watch mode. Changing the grant or reaching its deadline stops notifications.
   --private-alerts requires a separate manage approve-alerts authorization on this machine.
   Optional scopes must exactly match the approval. --sensitive-access checks selected
   file access notices on Linux or pre-audited Windows systems. --ai-connections uses
@@ -529,11 +534,16 @@ enum FleetHub {
   --once ends after one watch cycle. Neither option enables sharing or grants access.
   Diagnostics include stale machines. Other detail queries require fresh samples. Use machines --json for full cached reports.
   """
-  private static func validateWatch(_ args:[String]) throws {
+  static func validateWatch(_ args:[String]) throws {
+    guard args.first == "watch" else { throw EngineFailure(guide) }
     var options = Array(args.dropFirst())
-    if let index = options.firstIndex(of:"--private-alerts") {
-      guard !options.contains("--once"),index+1 < options.count,GuardPublicKey.validPin(options[index+1])
-        else { throw EngineFailure(guide) }
+    let notice = options.contains("--notify-controller")
+    if let index = options.firstIndex(of:notice ? "--notify-controller" : "--private-alerts") {
+      guard !options.contains("--once"), index+1 < options.count else { throw EngineFailure(guide) }
+      let id = options[index+1]
+      if notice {
+        guard options.contains("--history"), FleetID.valid(id) else { throw EngineFailure(guide) }
+      } else if !GuardPublicKey.validPin(id) { throw EngineFailure(guide) }
       options.removeSubrange(index...index+1)
       let scope = GuardOptions(options)
       guard Set(options).count == options.count,scope.supportedLocally,
@@ -570,7 +580,9 @@ enum FleetHub {
           done.wait()
         }
         #endif
-        if json || ["export", "hub", "setup"].contains(arguments.first ?? "") { Report.json(output) }
+        if watch && !AgentAccess.collectorOutput() {
+          // Keep the background collector alive without streaming readings.
+        } else if json || ["export", "hub", "setup"].contains(arguments.first ?? "") { Report.json(output) }
         else {
           let data = try JSONSerialization.data(withJSONObject:output,options:[.prettyPrinted,.sortedKeys])
           print(String(decoding:data,as:UTF8.self))

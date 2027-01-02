@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(AgentMeterLinuxPanels LANGUAGES C CXX)
+include(GNUInstallDirs)
+enable_testing()
+add_subdirectory(krunner)
+add_subdirectory(cosmic)

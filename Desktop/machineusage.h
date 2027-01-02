@@ -2,6 +2,7 @@
 
 #include <QtWidgets>
 #include "dashboardtheme.h"
+#include "glancemark.h"
 #include "planpace.h"
 #include "quotadays.h"
 #include <functional>
@@ -85,7 +86,8 @@ public:
 };
 
 class Chart final : public QWidget {
-    QJsonArray points, cells, columns, series;
+    QJsonArray points, cells, columns, series, providers;
+    bool quota=false;
     QJsonArray hours, days;
     int selected = -1, selectedSlot = -1;
     double maximum = 1;
@@ -203,10 +205,17 @@ protected:
             for (int j=0;j<series.size();++j) {
                 const auto n=row.at(j);
                 if (!n.isDouble() || n.toDouble()<0 || !std::isfinite(n.toDouble())) continue;
-                const double h=qMax(1.5,bottom*qMin(1.,n.toDouble()/maximum));
-                auto color=shade(j);
-                color.setAlpha(i==selected ? 255:205);
-                painter.setBrush(color);
+                if (quota && (n.toDouble()==0 || n.toDouble()>100)) continue;
+                const double h=qMax(quota ? 0. : 1.5,bottom*qMin(1.,n.toDouble()/maximum));
+                if (quota) {
+                    QLinearGradient gradient(0,bottom,0,bottom-h);
+                    gradient.setStops(Glance::stops(providers.at(i).toInt(-1),0));
+                    painter.setBrush(gradient);
+                } else {
+                    auto color=shade(j);
+                    color.setAlpha(i==selected ? 255:205);
+                    painter.setBrush(color);
+                }
                 const double corner=qMin(2.,bar/4.);
                 painter.drawRoundedRect(QRectF(start+j*bar,bottom-h,qMax(0.5,bar*0.9),h),corner,corner);
             }
@@ -236,7 +245,9 @@ public:
         double high = 0;
         for (const auto &row : points) for (const auto &n : row.toArray())
             if (n.isDouble() && std::isfinite(n.toDouble())) high=qMax(high,n.toDouble());
-        maximum = mode=="percent" ? 100 : high>0 ? high : 1;
+        quota=mode=="percent";
+        providers=section["providers"].toArray();
+        maximum = quota ? 100 : high>0 ? high : 1;
         focusRow(mode=="time" ? int(cells.size()-1) : 0);
     }
     void focusRow(int index) {

@@ -13,7 +13,8 @@ enum QuotaCommand {
       seconds) to judge freshness. Only explicit weekly plan evidence can show
       no 5h cap. Usage in the last 300 complete minutes is a separate measurement.
       Pace uses recorded percentages for this account and reset cycle. A rate
-      needs at least 15 minutes of comparable readings. remainingSeconds is
+      needs at least 15 minutes of comparable readings. A labeled early estimate
+      can appear sooner with a comparable pair. remainingSeconds is
       measured from pace.asOf. A reset-first estimate would outlast the window.
       Omit --window to see the first constraint on each individual account.
       With repeated observations, pace.pattern compares the same weekday and
@@ -22,7 +23,8 @@ enum QuotaCommand {
       --explain compares the change with local responses after the first reading
       through the last one. Anonymous rankings cannot establish quota charges.
       Add --account KEY for up to 84 days of measured allowance changes and
-      weekday averages. Use --window 5h or 7d to choose one allowance.
+      weekday averages, plus the forecast, hourly habits and replay error.
+      Use --window 5h or 7d to choose one allowance.
     """
 
   static func run(_ args: [String], now: Int) throws -> ObjectMap {
@@ -157,6 +159,19 @@ enum QuotaCommand {
     if let history = result["days"] as? ObjectMap, let title = history["title"] as? String,
        let detail = history["detail"] as? String {
       output += "\n\n" + title + "\n" + detail
+      if let outlook = history["forecast"] as? ObjectMap {
+        for key in ["title","detail","trend","accuracy","method"] {
+          if let line = outlook[key] as? String { output += "\n" + line }
+        }
+        for (key,heading) in [("days","Daily outlook"),("hours","Usual hours"),("checks","Forecast check")] {
+          guard let rows = outlook[key] as? [ObjectMap],!rows.isEmpty else { continue }
+          output += "\n" + heading
+          for row in rows {
+            if let date = row["label"] as? String,let value = row["value"] as? String,
+               let evidence = row["detail"] as? String { output += "\n  " + date + " · " + value + " · " + evidence }
+          }
+        }
+      }
       for (key,heading) in [("weekdays","Weekday averages"),("dates","Daily changes")] {
         output += "\n" + heading
         for row in history[key] as? [ObjectMap] ?? [] {

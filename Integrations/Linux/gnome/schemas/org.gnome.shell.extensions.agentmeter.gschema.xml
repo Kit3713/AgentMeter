@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.agentmeter" path="/org/gnome/shell/extensions/agentmeter/">
+    <key name="target" type="s"><default>'@local'</default><summary>Computer or Fleet nickname</summary></key>
+    <key name="preset" type="u"><range min="0" max="4"/><default>0</default><summary>Reading preset</summary></key>
+    <key name="provider" type="u"><range min="0" max="4"/><default>0</default><summary>Preferred plan</summary></key>
+    <key name="window" type="u"><range min="0" max="2"/><default>0</default><summary>Quota window</summary></key>
+    <key name="palette" type="u"><range min="0" max="5"/><default>0</default><summary>Logo palette</summary></key>
+    <key name="percentage" type="b"><default>true</default><summary>Show percentage</summary></key>
+    <key name="reset" type="b"><default>false</default><summary>Show plan reset times</summary></key>
+    <key name="hide-idle" type="b"><default>false</default><summary>Hide when all sources report idle</summary></key>
+    <key name="summary-only" type="b"><default>false</default><summary>Only display text in the panel</summary></key>
+  </schema>
+</schemalist>

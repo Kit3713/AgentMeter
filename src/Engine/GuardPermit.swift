@@ -34,9 +34,10 @@ struct GuardPublicKey: Equatable {
 
   /// A person can copy this fixed, non-applying preview to the reporter.
   /// No alias, path, shell syntax, PIN or plan revision comes from a peer.
-  func preview(controller:String,reporter:String) throws -> String {
+  func preview(controller:String,reporter:String,notifications:Bool = true) throws -> String {
     guard FleetID.valid(controller),FleetID.valid(reporter),controller != reporter else { throw Self.invalid }
-    return "agentmeter manage approve-alerts \(controller) --expected-id \(reporter) --recipient \(encoded) --hours 1"
+    return "agentmeter manage approve-alerts \(controller) --expected-id \(reporter) --recipient \(encoded) --hours 1" +
+      (notifications ? " --notifications" : "")
   }
 
   func seal(_ data:Data) throws -> Data {
@@ -58,13 +59,16 @@ struct GuardReviewPermit: Codable, Equatable {
   let actor:String, target:String, parent:String, revision:String, recipient:String
   let issued:Int, expires:Int
   var additional:Int? = nil
+  // Older approvals omit this field and never authorize the generic channel.
+  var notifications:Bool? = nil
   var scope:GuardOptions { GuardOptions(rawValue:additional ?? 0) }
 
   static let unavailable = EngineFailure("Private review needs a running watch, a matching recipient and a current, separate administrator approval on this reporter.",2)
   static let requirement = "Use a connected AgentMeter 0.9.5 or newer reporter and an administrator enrollment with separate private review approval."
 
   func valid(for policy:FleetPolicy) -> Bool {
-    guard scope.valid,[actor,target,parent,revision].allSatisfy(FleetID.valid), actor != target, target == policy.machineID,
+    guard scope.valid, notifications != false,
+          [actor,target,parent,revision].allSatisfy(FleetID.valid), actor != target, target == policy.machineID,
           (1...4_102_444_800).contains(issued), expires > issued, expires-issued <= 86_400,
           policy.enabled != false, let grant = policy.grants[actor],
           grant.role == .administrator, grant.revision == parent, grant.expires >= expires,
@@ -93,8 +97,9 @@ struct GuardReviewPermit: Codable, Equatable {
       policy.privateReview = nil
       return ["controller":actor,"effect":"Withdraw private review. The collector will discard the in-memory watch. Existing Fleet permissions stay unchanged."]
     }
-    try options.check(1,Set(["--recipient","--hours","--pin","--expected-id"] + GuardOptions.flagNames),change:true)
+    try options.check(1,Set(["--recipient","--hours","--pin","--expected-id","--notifications"] + GuardOptions.flagNames),change:true)
     let flags = options.values
+    let notify = flags["--notifications"] != nil
     if let reporter = flags["--expected-id"], reporter != policy.machineID { throw FleetOperator.changed }
     let scope = GuardOptions(Array(flags.keys))
     guard scope.supportedLocally else {
@@ -122,21 +127,26 @@ struct GuardReviewPermit: Codable, Equatable {
       start = time
     } else { start = now }
     let end = min(grant.expires,start+hours*3600)
-    let fields = ["AgentMeter/alert-approval/1",policy.machineID,policy.revision,actor,grant.revision,
+    var fields = ["AgentMeter/alert-approval/1",policy.machineID,policy.revision,actor,grant.revision,
                   key.pin,String(scope.rawValue),String(hours),String(start),String(end)]
+    if notify { fields.append("notifications") }
     let revision = String(start) + "." + (try AppUpdate.checksum(Data(fields.joined(separator:"/").utf8)))
     guard expected == nil || expected == revision else { throw FleetOperator.changed }
     // Validate the actual provider with non-sensitive data before saving.
     _ = try key.seal(Data("AgentMeter recipient check v1".utf8))
     let permit = Self(actor:actor,target:policy.machineID,parent:grant.revision,revision:FleetID.make(),
                       recipient:raw,issued:now,expires:end,
-                      additional:scope.isEmpty ? nil : scope.rawValue)
+                      additional:scope.isEmpty ? nil : scope.rawValue,notifications:notify ? true : nil)
     policy.privateReview = permit
+    let notification = notify
+      ? " This controller can also check for a generic important reminder without an identity prompt. Omit --notifications from both preview and apply to disable it."
+      : " Generic notifications are off."
     return ["controller":actor,"pin":key.pin,"expires":permit.expires,
             "revision":revision,"reviewUntil":min(end,start+300),
             "verify":"Only approve a fingerprint you checked directly in your trusted desktop. The reporter cannot verify who controls a supplied key.",
             "replacesApproval":prior != nil,"scope":scope.description,
+            "notifications":notify,
             "launchOptions":GuardOptions.flagNames.filter { flags[$0] != nil },
-            "effect":"Allow one viewer to request encrypted notices and coverage. This replaces any earlier viewer. Start the single watcher separately with --private-alerts and the verified fingerprint. No event details can be read by CLI."]
+            "effect":"Allow one viewer to request encrypted notices and coverage. This replaces any earlier viewer. Start the single watcher separately with --private-alerts and the verified fingerprint. No event details can be read by CLI." + notification]
   }
 }

@@ -16,7 +16,7 @@ struct GuardRemote {
     try FleetExchange.send(channel,request,timeout:8)
   }
 
-  fileprivate static func current(_ name:String,identity:String,now:Int) throws -> FleetExchange.Destination {
+  static func current(_ name:String,identity:String,now:Int) throws -> FleetExchange.Destination {
     guard MachineReport.validName(name), FleetID.valid(identity) else { throw unavailable }
     let place = try FleetExchange.Destination(name,now:now,mutation:false)
     guard !place.suspended, place.role == .administrator, let device = place.device,
@@ -33,8 +33,10 @@ struct GuardRemote {
                                transport:FleetExchange.Transport) throws -> GuardEnvelope {
     let now = epoch(), start = ProcessInfo.processInfo.systemUptime
     guard let device = place.device, let origin = place.report else { throw unavailable }
-    let request = FleetRequest(kind:.privateReview,id:FleetID.make(),actor:place.actor,target:place.target,
+    var request = FleetRequest(kind:.privateReview,id:FleetID.make(),actor:place.actor,target:place.target,
                                at:now,alertPin:pin,alertCheck:check,alertBasis:true,alertFollow:follow)
+    if check == nil, follow == nil, let version = origin.agentMeterVersion,
+       let order = ReleaseVersion.compare(version,"0.9.7"), order >= 0 { request.alertHistory = true }
     guard request.valid else { throw unavailable }
     let result = try transport(device.channel,request)
     let finished = epoch(), elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -182,6 +184,14 @@ enum GuardDesktop {
     let hasID = FleetID.valid(session)
     guard bytes.count <= 300, recipient.count <= 384 else { throw GuardMonitor.unavailable }
     switch operation {
+    case "monitor","monitor-access","monitor-network","monitor-both","monitor-stop","monitor-open",
+         "monitor-controllers","monitor-share","monitor-unshare","signal":
+      guard session.isEmpty,recipient.isEmpty,bytes.isEmpty else { throw GuardMonitor.unavailable }
+      if operation == "signal" && !here {
+        return try GuardNotice.check(host:host,identity:identity)
+      }
+      guard host.isEmpty else { throw GuardMonitor.unavailable }
+      return try GuardBackground.request(operation,controller:identity)
     case "stop" where here && hasID && bytes.isEmpty && recipient.isEmpty:
       lookup(session,remove:true)?.local?.stop()
       return ["stopped":true]

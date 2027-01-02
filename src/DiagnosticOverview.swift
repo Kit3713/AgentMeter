@@ -152,7 +152,7 @@ private struct SecurityWorkspace:View {
       "Compare saved reports in memory every 30 seconds. Use Recheck to request a fresh report."
   }
   private var watch:some View {
-    Toggle("Watch changes",isOn:Binding(get:{ watching },set:checks.watch))
+    Toggle("Compare snapshots",isOn:Binding(get:{ watching },set:checks.watch))
       .toggleStyle(.switch).tint(accent)
       .disabled(checks.busy || checks.review != nil)
       .help(help)
@@ -161,8 +161,9 @@ private struct SecurityWorkspace:View {
   }
   var body:some View {
     VStack(alignment:.leading,spacing:10) {
+      PrivateAlertButton(store:store,checks:checks)
+      AgentAccessSettings(store:store)
       HStack(spacing:14) {
-        PrivateAlertButton(store:store,checks:checks)
         watch.fixedSize()
         Spacer(minLength:4)
         DiagnosticActions(checks:checks)

@@ -117,6 +117,15 @@ struct FleetDashboard {
     return rows.sorted { ($0["host"] as? String ?? "").lowercased() < ($1["host"] as? String ?? "").lowercased() }
   }
 
+  // Controller-side compatibility hints only. The private transport still
+  // verifies current enrollment, identity, role and operator approval.
+  static func alertSupport(version:String?) -> (manual:Bool,background:Bool) {
+    guard let version, FleetID.validVersion(version),
+          let manual = ReleaseVersion.compare(version,"0.9.5"),
+          let background = ReleaseVersion.compare(version,"0.9.7") else { return (false,false) }
+    return (manual >= 0,background >= 0)
+  }
+
   private func machine(_ host:Host, name:String, report:MachineReport?, binding:FleetTools.Binding?,
                        selected:Bool) -> ObjectMap {
     let route = Self.route(host.route)
@@ -149,6 +158,7 @@ struct FleetDashboard {
     let metrics = preview.metrics
     let waiting = FleetWaiting.remote(report,now:now,fresh:fresh,partial:partial)
     let controllable = active && binding?.report?.partial == false
+    let alerts = Self.alertSupport(version:active && binding?.report?.agentMeterVersion == version ? version : nil)
     var row:ObjectMap = [
       "host":name,"label":name,"local":false,"machineID":host.machineID as Any? ?? NSNull(),
       "waiting":waiting,
@@ -156,6 +166,7 @@ struct FleetDashboard {
       "connection":route,"state":state,"timestamp":stamp as Any? ?? NSNull(),"ageSeconds":age as Any? ?? NSNull(),
       "fresh":fresh,"partial":partial,"enrolled":binding != nil,"controlRoute":controllable,
       "readRoute":active,"canPreview":controllable && binding?.device.role != .observer,
+      "privateAlertsSupported":alerts.manual,"backgroundAlertsSupported":alerts.background,
       "freshUntil":stamp.map { paused ? min(now,$0+151) : $0+151 } as Any? ?? NSNull(),
       "role":binding?.device.role.rawValue ?? "observer","mode":mode,"detail":detail.joined(separator:" · "),
       "overview":preview.overview(metrics)
@@ -168,6 +179,7 @@ struct FleetDashboard {
     // The switcher may show 64 computers at once. Build chart points, check
     // per-tool receipts and prepare page data only for the selected machine.
     guard selected else { return row }
+    row["agentAccess"] = AgentAccess.remoteRequirement(version:version,fresh:fresh)
     row["quotaRevision"] = FleetQuotaFreshness.revision(binding?.report ?? report,at:now)
     let access = binding.flatMap { try? FleetToolCache.access($0,now:now) }
     let sharedReport = preview.sharedReport(metrics)

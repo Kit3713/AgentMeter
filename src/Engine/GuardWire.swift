@@ -11,12 +11,17 @@ enum GuardFrame {
   private static let secondLength = 4 + 4*32 + 1 + (6 + GuardObservation.areas.count)*4
 
   static func encode(_ sample:GuardObservation,actor:String,target:String,permit:String,id:String,
-                     includeBasis:Bool = true) throws -> Data {
+                     includeBasis:Bool = true,includeHistory:Bool = false) throws -> Data {
+    let history = sample.background && includeHistory
+    // Older readers validate exactly fifteen minutes of history. Do not
+    // extend their scope or cause the whole packet to become unreadable.
+    let visible = history ? sample.last : sample.last.map { $0 <= sample.asOf - GuardObservation.retention ? 0 : $0 }
     let ids = [actor,target,permit,id]
     guard ids.allSatisfy(FleetID.valid), actor != target,
           GuardObservation(platform:sample.platform,began:sample.began,asOf:sample.asOf,active:sample.active,
-                           lost:sample.lost,last:sample.last,options:sample.options,
-                           connectionCheck:sample.connectionCheck,basis:sample.basis) != nil else { throw FleetOperator.denied }
+                           lost:sample.lost,last:visible,options:sample.options,
+                           connectionCheck:sample.connectionCheck,basis:sample.basis,
+                           history:history ? sample.incidents : nil) != nil else { throw FleetOperator.denied }
     let basic = sample.options.isEmpty
     let basis = includeBasis ? sample.basis : nil
     var bytes = Data(basic ? original : basis == nil ? expanded : withBasis)
@@ -24,21 +29,26 @@ enum GuardFrame {
     bytes.append(sample.platform.rawValue)
     var values = [sample.began,sample.asOf,sample.active,sample.lost]
     if !basic { values += [sample.options.rawValue,sample.connectionCheck] }
-    values += sample.last.prefix(basic ? GuardOptions.accessOffset : sample.last.count)
+    values += visible.prefix(basic ? GuardOptions.accessOffset : visible.count)
     if let basis { values += [basis.source.rawValue,basis.sampleAt,basis.linked,basis.checked] }
     for value in values {
       var word = UInt32(value).bigEndian
       withUnsafeBytes(of:&word) { bytes.append(contentsOf:$0) }
     }
     guard bytes.count == (basic ? firstLength : secondLength + (basis == nil ? 0 : 16)), bytes.count <= 300 else { throw FleetOperator.denied }
+    if history {
+      bytes = sample.incidents.encoded() + bytes
+      guard bytes.count <= 300 else { throw FleetOperator.denied }
+    }
     return bytes
   }
 
   static func decode(_ bytes:Data,envelope:GuardEnvelope,platform:String) throws -> GuardObservation {
-    let basic = bytes.count == firstLength
-    let extra = bytes.count == secondLength + 16
-    guard basic || extra || bytes.count == secondLength else { throw FleetOperator.denied }
-    var data = bytes[...]
+    let extended = bytes.starts(with:GuardIncidents.marker)
+    var data = bytes.dropFirst(extended ? GuardIncidents.length : 0)
+    let basic = data.count == firstLength
+    let extra = data.count == secondLength + 16
+    guard basic || extra || data.count == secondLength else { throw FleetOperator.denied }
     func consume(_ count:Int) -> Data {
       defer { data = data.dropFirst(count) }
       return data.prefix(count)
@@ -58,9 +68,11 @@ enum GuardFrame {
       guard let source = GuardConnections.Basis.Source(rawValue:number()) else { throw FleetOperator.denied }
       basis = GuardConnections.Basis(source:source,sampleAt:number(),linked:number(),checked:number())
     }
+    let history = extended ? try GuardIncidents.decode(bytes.prefix(GuardIncidents.length),began:start,
+      at:asOf,mask:options.mask,last:last) : nil
     guard basic == options.isEmpty,
           let sample = GuardObservation(platform:os,began:start,asOf:asOf,active:active,lost:lost,
-                                        last:last,options:options,connectionCheck:checked,basis:basis),
+                                        last:last,options:options,connectionCheck:checked,basis:basis,history:history),
           sample.asOf == envelope.observed, data.isEmpty else { throw FleetOperator.denied }
     return sample
   }

@@ -1,0 +1,5 @@
+bin/
+obj/
+artifacts/
+*.msix
+*.msix.sha256

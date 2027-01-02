@@ -43,6 +43,36 @@ inline bool canNotify() {
     return QSystemTrayIcon::isSystemTrayAvailable() && QSystemTrayIcon::supportsMessages();
 }
 
+// Passive glances never consume timer events. A fresh empty reading arms a
+// transition. An already-waiting first sample, old host or coverage gap
+// cannot produce an immediate notification. No task or host text leaves Qt.
+class WaitingReminder {
+    qint64 observed=0,sent=0;
+    int previous=-1;
+    bool announced=false;
+public:
+    static constexpr int cooldown=15*60, reminder=30*60;
+    void reset() {observed=0;previous=-1;announced=false;}
+    QString update(int waiting,qint64 time,bool repeat) {
+        if (waiting<0 || time<=0) {reset();return {};}
+        if (previous<0 || time<observed || time-observed>150) {
+            announced=false;
+            previous=waiting;
+            observed=time;
+            return {};
+        }
+        const bool newWait=previous==0 && waiting>0;
+        const bool again=repeat && announced && previous>0 && waiting>0 && time-sent>=reminder;
+        observed=time;
+        previous=waiting;
+        if (waiting==0) announced=false;
+        if ((!newWait && !again) || (sent && time-sent<cooldown)) return {};
+        sent=time;
+        announced=true;
+        return QObject::tr("Input may be needed. Open AgentMeter to review.");
+    }
+};
+
 inline QCheckBox *notifications(bool enabled) {
     auto *box=new QCheckBox(QObject::tr("Show desktop notifications for expired timers"));
     box->setObjectName("notifyTimers");

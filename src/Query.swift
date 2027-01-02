@@ -171,6 +171,7 @@ struct Report {
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter days [--days 7|28|84] [--fleet|--machine HOST]    date and weekday comparison
       agentmeter timer --help          countdowns, heartbeats and usage watchdogs
+      agentmeter glance --help         cached local, selected or Fleet readings for widgets and status bars
       agentmeter mcp                  local stdio server for the Claude Code and Codex plugins
       Display accessibility settings follow the viewer on this computer and across Fleet views.
       agentmeter timer set --watch quota-used --provider claude --window 7d --at-least 80 --wait --json
@@ -295,6 +296,7 @@ struct Report {
         "manageWait":FleetQuotaWait.help,
         "manageTimerWait":FleetTimerWait.help,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
+        "glance":GlanceCommand.help,
         "agents":"--view recent|running|attention|waiting, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "prices":"effective standard USD rates and overrides, --json",

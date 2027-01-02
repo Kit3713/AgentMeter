@@ -20,5 +20,14 @@ work/
 !/plugins/agentmeter/.mcp.json
 !/plugins/agentmeter/.claude-plugin/plugin.json
 !/plugins/agentmeter/.codex-plugin/plugin.json
+!/Integrations/StreamDeck/package.json
+!/Integrations/StreamDeck/package-lock.json
+!/Integrations/Raycast/package.json
+!/Integrations/Raycast/package-lock.json
+!/Integrations/Raycast/tsconfig.json
+!/Integrations/VSCode/package.json
+!/Integrations/VSCode/package-lock.json
+!/Integrations/VSCode/tsconfig.json
+node_modules/
 
 /build-desktop/

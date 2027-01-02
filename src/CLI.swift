@@ -16,6 +16,9 @@ public struct Command {
     if fixture != nil && !allowsFixture(args) {
       Report.fail("This action is disabled in an isolated test profile.", 2)
     }
+    do { try AgentAccess.cli(args) }
+    catch let error as EngineFailure { Report.fail(error.message,error.code) }
+    catch { Report.fail(AgentAccess.unavailable.message,2) }
     EngineContext.$active.withValue(fixture) { dispatch(args, isolated:fixture != nil) }
   }
 

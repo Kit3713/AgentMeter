@@ -129,11 +129,14 @@ enum MachineHourCell {
 private struct MachineUsageChart:View {
   @Environment(\.agentMeterQuietUpdates) private var quiet
   @Environment(\.agentMeterReducedMotion) private var reduced
+  @Environment(\.colorSchemeContrast) private var contrast
+  @AppStorage("quotaPalette") private var style = 0
   let columns:[String]
   let cells:[[String]]
   let series:[String]
   let points:[[Double?]]
   let mode:String
+  let providers:[Int?]
   let slots:[Int]
   let days:[String]
   @Binding var selected:Int?
@@ -176,8 +179,21 @@ private struct MachineUsageChart:View {
             context.fill(Path(band),with:.color(.white.opacity(0.055)))
           }
           for (index,reading) in row.enumerated() {
-            guard let h = ChartGeometry.height(reading,peak:peak,extent:floor) else { continue }
             let center = mid + (CGFloat(index)+0.5-CGFloat(series.count)/2)*bar
+            if mode == "percent" {
+              guard let fraction = QuotaPaint.fraction(reading),fraction > 0 else { continue }
+              let h = CGFloat(fraction)*floor
+              let rect = CGRect(x:center-bar*0.45,y:floor-h,width:bar*0.9,height:h)
+              // Old reporters may omit the product. Never infer it from an
+              // account label or the order of the controller's local accounts.
+              let kind = providers.indices.contains(slot) ? providers[slot] ?? -1:-1
+              let colors = QuotaPaint.colors(kind:kind,style:style,contrast:contrast)
+              context.fill(Path(roundedRect:rect,cornerRadius:min(h/2,2,bar/4)),
+                           with:.linearGradient(Gradient(colors:colors),
+                             startPoint:CGPoint(x:center,y:floor),endPoint:CGPoint(x:center,y:rect.minY)))
+              continue
+            }
+            guard let h = ChartGeometry.height(reading,peak:peak,extent:floor) else { continue }
             let rect = CGRect(x:center-bar*0.45,y:floor-h,width:bar*0.9,height:h+1)
             context.fill(Path(roundedRect:rect,cornerRadius:min(2,bar/4)),
                          with:.color(palette[index % palette.count].opacity(slot == focus ? 1:0.80)))
@@ -368,7 +384,7 @@ private struct MachineUsageSection:View {
         Spacer(minLength:0)
         Button("History & changes…") { explain(account,minutes) }
           .accessibilityLabel("History and changes for " + profile + (minutes == 300 ? ", five hours" : ", seven days"))
-          .help("Review a read of recorded usage for this account on the selected computer.")
+          .help("Review recorded usage and the daily forecast for this account on the selected computer.")
       }
     }
     if let summary {
@@ -401,7 +417,9 @@ private struct MachineUsageSection:View {
     VStack(alignment:.leading,spacing:10) {
       if !series.isEmpty, !rows.isEmpty, values.count == rows.count {
         MachineUsageChart(columns:columns,cells:rows,series:series,points:values,
-                          mode:section["mode"] as? String ?? "",slots:section["slots"] as? [Int] ?? [],
+                          mode:section["mode"] as? String ?? "",
+                          providers:QuotaPaint.providers(section["providers"],count:rows.count),
+                          slots:section["slots"] as? [Int] ?? [],
                           days:section["days"] as? [String] ?? [],selected:$selected)
       }
       if rows.isEmpty {
@@ -422,7 +440,7 @@ private struct MachineUsageSection:View {
               Divider()
               QuotaChangeEvidence(value:value)
             } else if let minutes = window["minutes"] as? Int,
-                      let days = PlanDayTable(allowanceDays,minutes:minutes,reading:nil,at:now) {
+                      let days = PlanDayTable(allowanceDays,minutes:minutes,reading:data.readings[focus],at:now) {
               Divider()
               QuotaChangeEvidence(history:days)
             }

@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{"Name": "AgentMeter contributors"}],
+        "Category": "System Information",
+        "Description": "Read saved AI activity, plan limits, build activity and machine summaries from AgentMeter.",
+        "Icon": "utilities-system-monitor",
+        "Id": "io.github.kit3713.agentmeter",
+        "License": "MIT",
+        "Name": "AgentMeter",
+        "Version": "0.9.7",
+        "Website": "https://github.com/Kit3713/AgentMeter"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

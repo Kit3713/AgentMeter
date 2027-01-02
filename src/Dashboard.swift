@@ -7,11 +7,10 @@ let palette: [Color] = (0..<32).map { i in
     .yellow, .pink, .mint,
   ][i % 8]
 }
-func left(_ m: Meter, _ p: Int) -> Int? {
-  m.tightest(p)?.remaining
-}
 final class Store: ObservableObject {
   weak var retentionCollector: Collector?
+  weak var exterior:MacGlanceFeed?
+  @Published var glanceTimers:DashboardReportScope?
   let inventory = MachineState()
   @Published var machines = DashboardMachines()
   @Published var dashboardVisible = false
@@ -361,22 +360,29 @@ struct Panel: ViewModifier {
 struct RingCard: View {
   let i: Int, m: Meter
   let now:Int
+  @AppStorage("menuIcon") private var mode = 4
+  private var useMark:Bool { mode != 0 && (0...4).contains(sources[i].kind) }
   var body: some View {
     let tight = m.tightest(i,at:now)
     let n = tight?.leftPct
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
-        ZStack {
-          Circle().stroke(.white.opacity(0.15), lineWidth: 4)
-          Circle().trim(from: 0, to: CGFloat(n ?? 0) / 100).stroke(
-            palette[i], style: StrokeStyle(lineWidth: 4, lineCap: .round)
-          ).rotationEffect(.degrees(-90))
-          Text(ChartGeometry.allowanceLabel(n)).font(.system(size: 12, weight: .bold, design: .rounded))
-        }.frame(width: 44, height: 44)
+        if useMark {
+          let stale = m.limits.contains { $0.provider == i && m.matchesQuotaBinding($0) }
+          QuotaLogo(kind:sources[i].kind,left:n ?? (stale ? -2:-1),size:44)
+        } else {
+          ZStack {
+            Circle().stroke(.white.opacity(0.15), lineWidth: 4)
+            Circle().trim(from: 0, to: CGFloat(n ?? 0) / 100).stroke(
+              palette[i], style: StrokeStyle(lineWidth: 4, lineCap: .round)
+            ).rotationEffect(.degrees(-90))
+            Text(ChartGeometry.allowanceLabel(n)).font(.system(size: 12, weight: .bold, design: .rounded))
+          }.frame(width: 44, height: 44)
+        }
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 4) {
-            Brand(index: i)
-            Text(i == 2 ? "Gemini" : i == 3 ? "Claude/GPT" : providers[i]).font(
+            if !useMark { Brand(index:i) }
+            Text(verbatim:providers[i]).font(
               .system(size: 13, weight: .semibold)
             ).lineLimit(1).minimumScaleFactor(0.75)
           }
@@ -390,7 +396,8 @@ struct RingCard: View {
           .font(.caption2.monospacedDigit()).foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.7)
       }
       if let tight {
-        Text("Ring · " + tight.window + " allowance left").font(.caption.bold()).foregroundStyle(palette[i])
+        Text(ChartGeometry.allowanceLabel(tight.leftPct) + " left · " + tight.window + " window")
+          .font(.caption.bold()).foregroundStyle(tight.lowAllowance ? .orange:palette[i])
       } else {
         Text(!available.contains(i) && m.week[i].total == 0 ? "Check source folder" :
              m.week[i].total == 0 ? "Waiting for usage" : "No current quota")
@@ -409,6 +416,7 @@ struct RingCard: View {
               Text(verbatim:plan).foregroundStyle(palette[i])
             }
           }.lineLimit(1).minimumScaleFactor(0.74)
+          if let left = row.remaining { QuotaBar(kind:sources[i].kind,left:left) }
           if let pace = row.pace {
             if let usual = pace.pattern {
               Text(verbatim:usual.title).foregroundStyle(usual.tint).fixedSize(horizontal:false,vertical:true)
@@ -960,6 +968,7 @@ private struct Sidebar: View {
   let compactMode: Bool
   let canExpand: Bool
   @AppStorage("desktopPanel") private var desktopPanel = false
+  @AppStorage("menuIcon") private var menuMode = 4
 
   private var brand: some View {
     HStack(spacing:10) {
@@ -1017,7 +1026,7 @@ private struct Sidebar: View {
         .font(.system(size:11).monospacedDigit()).foregroundStyle(soft).lineLimit(1)
     }
     Spacer(minLength:0)
-    if let left = meter.tightest(i) {
+    if let left = meter.tightest(i,at:epoch()) {
       VStack(alignment:.trailing,spacing:3) {
         Text(ChartGeometry.allowanceLabel(left.leftPct)).font(.system(size:12,weight:.medium).monospacedDigit())
           .foregroundStyle(left.leftPct <= 10 ? Color.orange : primaryText)
@@ -1030,7 +1039,13 @@ private struct Sidebar: View {
     let selected = store.inspector?.pinnedSource == i
     return Button { store.openSource(i) } label: {
       HStack(spacing:8) {
-        Brand(index:i,compact:true).frame(width:21)
+        if menuMode != 0,(0...4).contains(sources[i].kind) {
+          let balance = meter.tightest(i,at:epoch())?.leftPct
+          let stale = meter.limits.contains { $0.provider == i && meter.matchesQuotaBinding($0) }
+          QuotaLogo(kind:sources[i].kind,left:balance ?? (stale ? -2:-1),size:20).frame(width:21)
+        } else {
+          Brand(index:i,compact:true).frame(width:21)
+        }
         if !compactMode { providerDetail(i,meter) }
       }
       .padding(.horizontal,compactMode ? 0:10).frame(maxWidth:.infinity,minHeight:compactMode ? 28:43)
@@ -1224,6 +1239,10 @@ struct Dashboard: View {
       }
     }.frame(minWidth:890,minHeight:610).background(ink)
       .modifier(DashboardMachineRefresh(store:store))
+      .sheet(item:$store.glanceTimers) { scope in WatchdogSheet(store:store,scope:scope) }
+      .onChange(of:DashboardReportScope(store)) { _,scope in
+        if store.glanceTimers != scope { store.glanceTimers = nil }
+      }
       .preferredColorScheme(.dark).tint(accent)
       .modifier(ViewerAccessibilityModifier())
       .sheet(isPresented:$store.accessibilityPresented) { ViewerAccessibilitySheet() }

@@ -2,6 +2,7 @@
 
 #include "dashboardtheme.h"
 #include "limits.h"
+#include "glancemark.h"
 #include "performance.h"
 #include <QtWidgets>
 #include <algorithm>
@@ -114,37 +115,62 @@ private:
 // Each logo is a packaged raster, read only when the source changes.
 class ProviderButton final : public QAbstractButton {
     Q_DISABLE_COPY_MOVE(ProviderButton)
-    QPixmap logo, secondary;
-    QString total, window;
+    QPixmap logo;
+    Dashboard::Glance::Style marks;
+    int provider=-1;
+    QString total,forecast;
+    qint64 forecastUntil=0;
+    QTimer forecastTimer;
     double remaining = -1;
 
 public:
     ProviderButton()
     {
+        forecastTimer.setSingleShot(true);
+        forecastTimer.setTimerType(Qt::PreciseTimer);
+        connect(&forecastTimer,&QTimer::timeout,this,[this] {
+            forecast.clear();
+            updateGeometry();
+            update();
+        });
         setCheckable(true);
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setCursor(Qt::PointingHandCursor);
     }
-    QSize sizeHint() const override { return {0,Dashboard::typeSize(47)}; }
+    QSize sizeHint() const override { return {0,Dashboard::typeSize(forecast.isEmpty() ? 47 : 64)}; }
 
-    void refresh(const QString &name, const QString &tokens, const QJsonObject &quotas, const QString &tip)
+    void refresh(const QString &name, const QString &tokens, const QJsonObject &quotas, const QString &tip,
+                 Dashboard::Glance::Style style={})
     {
         const int i = Limits::providers().indexOf(name);
-        if (text() != name) {
-            setText(name);
-            static const QStringList files = {"codex", "claude", "antigravity", "antigravity", "grok"};
-            const int j = name == "Grok" ? 4 : i >= 0 ? Accounts::all().at(i).kind : -1;
-            logo = j >= 0 ? QPixmap(":/icons/" + files.at(j) + ".png") : QPixmap();
-            secondary = (i == 2 || i == 3) ? QPixmap(i == 2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
-        }
+        if (text()!=name) setText(name);
         total = tokens;
         const auto quota=Limits::tightest(quotas,i);
+        const int kind=name=="Grok" ? 4 : i>=0 ? Accounts::all().at(i).kind : -1;
+        const int scheme=style.scheme();
+        const bool gauge=style.view==Dashboard::Glance::Style::Gauge;
+        if (provider!=kind || quota.left!=remaining || marks.palette!=scheme || marks.view!=style.view) {
+            provider=kind;
+            logo=QPixmap::fromImage(Dashboard::Glance::mark(kind,gauge ? 100 : quota.left,72,style));
+        }
+        marks=style;
+        marks.palette=scheme;
         remaining=quota.left;
-        window=quota.minutes ? Limits::gaugeNumber(remaining)+(quota.minutes==300 ? tr("% · 5h") : tr("% · 7d"))
-                             : QString();
+        const bool hadForecast=!forecast.isEmpty();
+        const auto plan=quota.minutes ? quotas.value(Limits::key(i,quota.minutes)).toObject() : QJsonObject{};
+        forecastTimer.stop();
+        forecastUntil=plan.value("forecastUntil").toInteger();
+        const auto time=QDateTime::currentMSecsSinceEpoch();
+        forecast=forecastUntil>time/1000 && forecastUntil<=plan.value("reset").toInteger() &&
+            forecastUntil<=4102444800LL ? plan.value("forecast").toString().left(64) : QString();
+        if (!forecast.isEmpty()) {
+            forecast=(quota.minutes==300 ? tr("5h · ") : tr("7d · "))+forecast;
+            forecastTimer.start(int(qMin(qint64(86400000),forecastUntil*1000-time)));
+        }
+        if (hadForecast!=!forecast.isEmpty()) updateGeometry();
         setAccessibleName(name + ", " + total + (total == "No logs" ? QString() : tr(" tokens today")));
-        setAccessibleDescription(tip);
+        setAccessibleDescription(tip+" "+Dashboard::Glance::caution(remaining));
         setToolTip(Qt::convertFromPlainText(tip));
         update();
     }
@@ -179,23 +205,43 @@ protected:
         } else {
             p.drawPixmap(mark, logo);
         }
-        if (!secondary.isNull()) p.drawPixmap(area(QRect(compact ? width()/2 + 2 : 22, mid, 12, 12)), secondary);
         if (compact) return;
         const auto title = Accounts::base(text()) != text() ? text().section(" / ", 1) :
                            text().startsWith("API / ") ? text().mid(6) : text();
-        const int free = (std::max)(0, width() - (remaining >= 0 ? 77 : 49));
+        const bool gauge=remaining>=0 && marks.view==Dashboard::Glance::Style::Gauge;
+        const bool number=remaining>=0 && marks.percent;
+        const int free = (std::max)(0, width() - (gauge ? 77 : 49));
+        const auto caution=Dashboard::Glance::caution(remaining);
+        const auto badge=(caution.isEmpty() ? QString() : QStringLiteral("! "))+
+            (number ? Dashboard::Glance::percentage(remaining) : QString());
+        const bool pace=!forecast.isEmpty() && forecastUntil>QDateTime::currentSecsSinceEpoch();
+        const int step=Dashboard::typeSize(19);
         p.setPen(isChecked() ? accent : Dashboard::labelColor());
-        p.drawText(area(QRect(41, 2, free, mid)), alignment, p.fontMetrics().elidedText(title, Qt::ElideRight, free));
+        p.drawText(area(QRect(41, 3, free, step)), alignment, p.fontMetrics().elidedText(title, Qt::ElideRight, free));
         font.setPixelSize(Dashboard::typeSize(12));
+        if (pace) {
+            p.setFont(font);
+            p.setPen(caution.isEmpty() ? accent : Dashboard::warning);
+            p.drawText(area(QRect(41,2+step,free,step)),alignment,
+                       p.fontMetrics().elidedText(forecast,Qt::ElideRight,free));
+        }
+        const auto badgeWidth=badge.isEmpty() ? 0 : QFontMetrics(font).horizontalAdvance(badge)+5;
+        const int row=pace ? 1+step*2 : 2+step;
+        if (!badge.isEmpty()) {
+            p.setFont(font);
+            p.setPen(caution.isEmpty() ? Dashboard::labelColor() : Dashboard::warning);
+            p.drawText(area(QRect(41+free-badgeWidth,row,badgeWidth,step)),
+                       QStyle::visualAlignment(layoutDirection(),Qt::AlignTrailing|Qt::AlignVCenter),badge);
+        }
         font.setWeight(QFont::Normal);
         p.setFont(font);
         p.setPen(Dashboard::detailColor());
         const auto usage = total == "No logs" ? total : total + tr(" tokens");
-        const auto summary = window.isEmpty() ? usage : total + "   ·   " + window;
-        p.drawText(area(QRect(41, mid - 2, free, mid - 1)), alignment,
-                   p.fontMetrics().horizontalAdvance(summary) <= free ? summary :
-                   p.fontMetrics().elidedText(usage, Qt::ElideRight, free));
-        if (remaining >= 0) {
+        const bool strip=remaining>=0 && marks.view==Dashboard::Glance::Style::LogoBar;
+        p.drawText(area(QRect(41,row,free-badgeWidth,step)),alignment,
+                   p.fontMetrics().elidedText(usage,Qt::ElideRight,free-badgeWidth));
+        if (strip) Dashboard::Glance::bar(p,area(QRect(41,height()-5,free,3)),provider,remaining,isRightToLeft(),marks.palette);
+        if (gauge) {
             const QRectF circle = area(QRect(width() - 29, mid - 10, 20, 20));
             p.setPen(QPen(Dashboard::accessibility.increaseContrast ? Dashboard::edgeColor() : QColor("#526477"), 3));
             p.setBrush(Qt::NoBrush);

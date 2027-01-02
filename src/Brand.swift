@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import AgentMeterCore
 
 let badges = sources.map {
   [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"], ["grok"], [], []][
@@ -20,6 +21,7 @@ private let images: [String: NSImage] = {
 struct Brand: View {
   let index: Int
   var compact = false
+  @Environment(\.colorScheme) private var scheme
   static func artwork(_ product:String) -> NSImage? {
     switch product {
     case "codex-desktop": return images["codex"]
@@ -31,6 +33,14 @@ struct Brand: View {
     compact ? Array(badges[index].prefix(1)) : badges[index]
   }
   var body: some View {
+    if [2,3].contains(sources[index].kind),
+       let mark = QuotaPaint.logo(kind:sources[index].kind,left:100,size:17,style:0,dark:scheme == .dark) {
+      Image(nsImage:mark).resizable().frame(width:17,height:17).accessibilityHidden(true)
+    } else {
+      ordinary
+    }
+  }
+  private var ordinary:some View {
     HStack(spacing: 2) {
       if marks.isEmpty || !marks.contains(where: { images[$0] != nil }) {
         Image(systemName:sources[index].kind == 6 ? "cpu" : marks.isEmpty ? "cloud" : "terminal")
@@ -50,16 +60,125 @@ struct Brand: View {
     }
   }
 }
-func drawBadges(_ i: Int, _ x: CGFloat) {
-  if badges[i].isEmpty {
-    (keys[i] as NSString).draw(
-      at: NSPoint(x: x, y: 4),
-      withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.labelColor])
+
+/// The same remaining percentage drives the renderer, labels and filled bars.
+/// A missing reading must not look like a depleted plan.
+enum QuotaPaint {
+  static let palettes = ["Color to black & white","Color to gray","Mint","Sky","Amber","High contrast"]
+  static func style(_ value:Int) -> Int { palettes.indices.contains(value) ? value : 0 }
+  static func stops(kind:Int,style:Int) -> [Int] {
+    switch style {
+    case 2: return [0x069975,0x3BD9AF,0x93F7D2]
+    case 3: return [0x2871D2,0x4AB4FC,0x9EDCFF]
+    case 4: return [0xD77919,0xFBB642,0xFFE68A]
+    case 5: return [0xFFFFFF,0xFFFFFF]
+    default: break
+    }
+    switch kind {
+    case 0: return [0x407CF6,0x80BFFF,0xD5EEFF,0x91BAFF,0x6D78FB]
+    case 1: return [0xC95F42,0xD97757,0xFFB688]
+    case 2,3: return [0x3186FF,0x00B95C,0xFBBC04,0xFC413D]
+    case 4: return [0x8796AE,0xCBD4E8,0xF1F4FA]
+    default: return [0x0D9D91,0x5CD7C7]
+    }
   }
-  for (j, name) in badges[i].enumerated() {
-    let width: CGFloat = j == 0 ? 17 : 13
-    let pos: CGFloat = x + (j == 0 ? 0 : 17)
-    images[name]?.draw(in: NSRect(x: pos, y: (20 - width) / 2, width: width, height: width))
+  static func fraction(_ left:Double?) -> Double? {
+    guard let left,(0...100).contains(left) else { return nil }
+    return left/100
+  }
+  static func providers(_ raw:Any?,count:Int) -> [Int?] {
+    guard let fields = raw as? [Any],fields.count == count else { return [] }
+    return fields.map { value in
+      guard let number = QuotaPolicy.number(value),let kind = Int(exactly:number.doubleValue),
+            (0...4).contains(kind) else { return nil }
+      return kind
+    }
+  }
+  static func colors(kind:Int,style:Int,contrast:ColorSchemeContrast) -> [Color] {
+    if contrast == .increased || style == 5 { return [.primary,.primary] }
+    return stops(kind:kind,style:style).map { rgb in
+      Color(.sRGB,red:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255)
+    }
+  }
+  static func precise(_ left:Double) -> String {
+    if left == -2 { return "Stale reading" }
+    guard fraction(left) != nil else { return "No current reading" }
+    if left > 0 && left < 0.0001 { return "<0.0001% left" }
+    if left < 100 && left > 99.9999 { return ">99.9999% left" }
+    return left.formatted(.number.precision(.fractionLength(0...4))) + "% left"
+  }
+  // The status item's appearance can differ from both the dashboard and
+  // system preferences. Keep the two backing resolutions and backgrounds apart.
+  private static let artwork:NSCache<NSString,NSImage> = {
+    let cache = NSCache<NSString,NSImage>()
+    cache.countLimit = 96
+    cache.totalCostLimit = 4*1024*1024
+    return cache
+  }()
+  static func logo(kind:Int,left:Double,size:Int,style:Int,dark:Bool) -> NSImage? {
+    guard (0...4).contains(kind),(12...128).contains(size),
+          fraction(left) != nil || left == -1 || left == -2 else { return nil }
+    let index = self.style(style)
+    let key = "\(kind)/\(left.bitPattern)/\(size)/\(index)/\(dark)" as NSString
+    if let image = artwork.object(forKey:key) { return image }
+    let points = NSSize(width:size,height:size)
+    let image = NSImage(size:points)
+    for scale in [1,2] {
+      let pixels = size*scale
+      var data = Data(count:pixels*pixels*4)
+      let ok = data.withUnsafeMutableBytes { buffer in
+        am_quota_mark(buffer.bindMemory(to:UInt8.self).baseAddress,Int32(pixels),
+                      Int32(kind),left,Int32(index),dark ? 1:0)
+      }
+      guard ok == 1, let provider = CGDataProvider(data:data as CFData),
+            let cg = CGImage(width:pixels,height:pixels,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:pixels*4,
+              space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue),
+              provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { return nil }
+      let rep = NSBitmapImageRep(cgImage:cg)
+      rep.size = points
+      image.addRepresentation(rep)
+    }
+    image.isTemplate = false
+    artwork.setObject(image,forKey:key,cost:size*size*20)
+    return image
+  }
+}
+
+struct QuotaLogo:View {
+  let kind:Int,left:Double,size:Int
+  @Environment(\.colorScheme) private var scheme
+  @AppStorage("quotaPalette") private var style = 0
+  var body:some View {
+    Group {
+      if let mark = QuotaPaint.logo(kind:kind,left:left,size:size,style:style,dark:scheme == .dark) {
+        Image(nsImage:mark).resizable().interpolation(.high)
+      } else {
+        Image(systemName:"questionmark.circle").resizable().scaledToFit().foregroundStyle(.secondary)
+      }
+    }.frame(width:CGFloat(size),height:CGFloat(size)).accessibilityHidden(true)
+  }
+}
+
+struct QuotaBar:View {
+  let kind:Int,left:Double
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @AppStorage("quotaPalette") private var style = 0
+  private var colorStops:[Color] {
+    QuotaPaint.colors(kind:kind,style:style,contrast:contrast)
+  }
+  var body:some View {
+    GeometryReader { box in
+      ZStack(alignment:.leading) {
+        Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.14:0.11))
+        if let fraction = QuotaPaint.fraction(left),fraction > 0 {
+          // Stretch all stops over the *filled* width, with no minimum
+          // visual balance. Empty windows show only the background track.
+          Capsule().fill(LinearGradient(colors:colorStops,startPoint:.leading,endPoint:.trailing))
+            .frame(width:box.size.width*CGFloat(fraction))
+        }
+      }
+    }.frame(height:6).help(QuotaPaint.precise(left)).accessibilityHidden(true)
   }
 }
 

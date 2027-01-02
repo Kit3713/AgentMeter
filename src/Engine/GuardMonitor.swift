@@ -13,6 +13,11 @@ struct GuardObservation: Equatable {
                       "SSH key files", "Cloud credential files", "Home environment file", "Browser cookie files",
                       "AI listener beyond loopback", "AI child connection beyond loopback"]
   static let retention = 15 * 60
+  static let backgroundRetention = 24 * 3600
+  let background:Bool
+  private var horizon:Int { background ? Self.backgroundRetention : Self.retention }
+  private(set) var incidents = GuardIncidents()
+  var importantID:String? { incidents.id }
   static let all = Int(AM_GUARD_ALL)
   enum Platform: UInt8 {
     case linux = 1, windows, mac
@@ -64,7 +69,8 @@ struct GuardObservation: Equatable {
   private(set) var lost = 0
   private(set) var last = Array(repeating:0,count:areas.count)
 
-  init(at time:Int, platform:Platform = .local, options:GuardOptions = []) {
+  init(at time:Int, platform:Platform = .local, options:GuardOptions = [], background:Bool = false) {
+    self.background = background
     self.options = options
     self.platform = platform
     began = time
@@ -72,7 +78,9 @@ struct GuardObservation: Equatable {
   }
 
   init?(platform:Platform,began:Int,asOf:Int,active:Int,lost:Int,last:[Int],
-        options:GuardOptions = [],connectionCheck:Int = 0,basis:GuardConnections.Basis? = nil) {
+        options:GuardOptions = [],connectionCheck:Int = 0,basis:GuardConnections.Basis? = nil,
+        history:GuardIncidents? = nil) {
+    let duration = history == nil ? Self.retention : Self.backgroundRetention
     if let basis {
       guard options.contains(.network),basis.valid(at:connectionCheck),
             (basis.checked > 0) == ((active & GuardOptions.networkMask) != 0) else { return nil }
@@ -83,10 +91,12 @@ struct GuardObservation: Equatable {
           options.contains(.network) ? (began...asOf).contains(connectionCheck) : connectionCheck == 0,
           last.count == Self.areas.count, last.indices.allSatisfy({ i in
             last[i] == 0 || (options.mask & (1 << i) != 0 &&
-              (max(began,asOf-Self.retention+1)...asOf).contains(last[i]) &&
+              (max(began,asOf-duration+1)...asOf).contains(last[i]) &&
               (i < GuardOptions.networkOffset || last[i] <= connectionCheck))
           }) else { return nil }
     self.options = options
+    background = history != nil
+    if let history { incidents = history }
     self.connectionCheck = connectionCheck
     self.basis = basis
     self.platform = platform
@@ -100,12 +110,16 @@ struct GuardObservation: Equatable {
   mutating func record(_ batch:AMLiveNotice,at time:Int) {
     let armed = Int(batch.active) & Self.all
     lost |= (active & Self.all & ~armed) | (Int(batch.lost) & Self.all)
-    if time - asOf > 5 { lost |= active | armed }
+    let interrupted = time - asOf > 5
+    if interrupted { lost |= active | armed }
     active = (active & ~Self.all) | armed
     asOf = time
     for index in last.indices {
       if Int(batch.changed) & Self.all & (1 << index) != 0 { last[index] = time }
-      if last[index] <= time - Self.retention { last[index] = 0 }
+      if last[index] <= time - horizon { last[index] = 0 }
+    }
+    if background {
+      incidents.observe(Int(batch.changed) & Self.all,at:time,interrupted:interrupted)
     }
   }
 
@@ -113,6 +127,9 @@ struct GuardObservation: Equatable {
     guard options.contains(.access) else { return }
     supplementary(offset:GuardOptions.accessOffset,mask:GuardOptions.accessMask,
                   armed:Int(access.active),noticed:Int(access.changed),partial:Int(access.lost))
+    if background {
+      incidents.observe((Int(access.changed) << GuardOptions.accessOffset) & GuardOptions.accessMask, at:asOf)
+    }
   }
 
   mutating func record(network:GuardConnections) {
@@ -121,6 +138,7 @@ struct GuardObservation: Equatable {
     basis = network.basis
     supplementary(offset:GuardOptions.networkOffset,mask:GuardOptions.networkMask,
                   armed:network.active,noticed:network.seen,partial:network.partial)
+    if background { incidents.observeConnections(active:network.active,seen:network.seen,at:asOf) }
   }
 
   private mutating func supplementary(offset:Int,mask:Int,armed:Int,noticed:Int,partial:Int) {
@@ -193,17 +211,20 @@ struct GuardObservation: Equatable {
       return row
     }
     let count = last.filter { $0 > 0 }.count
-    let span = min(Self.retention,asOf-began)
-    let period = span < 60 ? "\(span) seconds" : "\(span/60) min \(span%60) s"
+    let span = min(horizon,asOf-began)
+    let period = span < 60 ? "\(span) seconds" : span < 3600 ? "\(span/60) min \(span%60) s" : "\(span/3600) h \(span%3600/60) min"
+    let priority = incidents.reviewRows
+    let topline = priority.isEmpty ? "" : "\(priority.count) grouped warnings · "
+    let limit = incidents.truncated ? " Only the latest five warning groups are shown." : ""
     return ["title":"Private activity review","host":host,"fresh":true,"asOf":asOf,"expiresAt":expires,
-            "summary":"\(count) areas with recent notices · \(coverage) · \(platform.source)",
-            "note":"Latest observation per area over \(period) of this watch. File and settings notices can reflect routine activity by any program. TCP samples are separate. No causal link, content or transfer is established.",
-            "rows":rows]
+            "summary":topline + "\(count) areas with recent notices · \(coverage) · \(platform.source)",
+            "note":"Latest observation per area over \(period) of this watch.\(limit) File and settings notices can reflect routine activity by any program. TCP samples are separate. No causal link, content or transfer is established.",
+            "rows":priority + rows]
   }
 }
 
 /// User-started watch. This is independent of privacy report snapshots.
-/// Only masks and the latest per-area times live in RAM. No archive, system
+/// Only masks, grouped warnings and per-area times live in RAM. No archive, system
 /// notification text, remote destination, credential or command-line event.
 final class GuardMonitor: @unchecked Sendable {
   static let unavailable = EngineFailure("The private watch is unavailable or expired. Check local permissions and start a new watch.",2)
@@ -221,9 +242,12 @@ final class GuardMonitor: @unchecked Sendable {
   private var closed = false
   private var sink:((GuardObservation) -> Bool)?
 
-  init(expires:Int, options:GuardOptions = [], onTick:((GuardObservation) -> Bool)? = nil) throws {
+  init(expires:Int, options:GuardOptions = [], background:Bool = false, onTick:((GuardObservation) -> Bool)? = nil) throws {
     let now = epoch()
-    guard options.supportedLocally, expires > now, expires <= now + 86_400 else { throw Self.unavailable }
+    guard options.supportedLocally, expires > now,
+          expires <= now + 86_400 || (background && (expires == Int.max || expires <= 4_102_444_800)) else {
+      throw Self.unavailable
+    }
     self.expires = expires
     deadline = ProcessInfo.processInfo.systemUptime + Double(expires-now)
     root = home.path
@@ -233,7 +257,7 @@ final class GuardMonitor: @unchecked Sendable {
     live = !test
     mask = UInt32(test ? AM_GUARD_AI | AM_GUARD_POLICY : AM_GUARD_ALL)
     sink = onTick
-    state = GuardObservation(at:now,options:options)
+    state = GuardObservation(at:now,options:options,background:background)
     retry = now + 30
     handle = am_live_guard_start(root,storage,mask)
     guard handle != nil else { throw Self.unavailable }

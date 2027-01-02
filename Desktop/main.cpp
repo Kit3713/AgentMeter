@@ -8,6 +8,8 @@
 #include "reportersetup.h"
 #include "dayhistory.h"
 #include "timerpanel.h"
+#include "glanceoptions.h"
+#include "glancelayouts.h"
 #include "developerchecks.h"
 #include "claudeconnection.h"
 #include "priceeditor.h"
@@ -23,6 +25,8 @@
 #include "../Tests/InteractiveDesktop.h"
 #include "../Tests/ActivityPreview.h"
 #include "../Tests/QuotaPacePanels.h"
+#include "../Tests/GlanceQtPanels.h"
+#include "../Tests/GlanceQtForecast.h"
 #include "../Tests/ReporterSetupPanels.h"
 #include "../Tests/DayHistoryPanels.h"
 #include "../Tests/AccessibilityPanels.h"
@@ -35,6 +39,7 @@
 #include <optional>
 
 namespace {
+namespace Glance = Dashboard::Glance;
 QString compact(qint64 n)
 {
     const QStringList suffix{"","K","M","B","T"};
@@ -872,7 +877,10 @@ class Window : public QWidget {
         machineChoice->setToolTip(Qt::convertFromPlainText(hint));
         machineChoice->setAccessibleDescription(hint);
         machineInfo->setVisible(!collapsed && !localPage());
-        widgetAction->setVisible(localPage() || TestProfile::interactive());
+        widgetAction->setVisible(true);
+        widgetAction->setToolTip(localPage() ? tr("Show or hide the floating widget") :
+                                 tr("Show the widget for this dashboard"));
+        syncGlance();
     }
 
     void showMachineInfo() {
@@ -967,6 +975,7 @@ class Window : public QWidget {
         if ((waiting || privatePage) && currentPage!=Page::Machines) return;
         const bool settings=destination==MachineDestination::Last && (fleetSection() ? lastMachineSettings : machineSettings);
         const bool changed=!Dashboard::sameMachine(machine,requested);
+        if (changed) securityBar->closeReview();
         if (requested.value("local").toBool()) {
             if (waiting && (machineRows.isEmpty() || !Dashboard::activeWait(machineRows.first()["waiting"].toObject()))) return;
             machine={};
@@ -1122,6 +1131,7 @@ class Window : public QWidget {
             auto *checks=new Dashboard::DeveloperChecksPanel(nullptr,machine,
                 testing ? DeveloperChecksPanels::windowQuery(machine) : Dashboard::DeveloperChecksPanel::Query{});
             machineChecks=checks;
+            checks->monitor(&securityNotices);
             checks->setProperty("selectionKey",machine.value("selectionKey").toString());
             checks->actions.cacheOnly=visit.cachedOnly;
             checks->openTarget=[this,checks](const QString &target) {
@@ -1546,7 +1556,21 @@ class Window : public QWidget {
     qint64 lastSummary = 0;
     QSystemTrayIcon tray{icon()};
     QMenu popup;
+    Dashboard::PrivateReview::Notices securityNotices;
+    Dashboard::PrivateReview::NoticeBar *securityBar=new Dashboard::PrivateReview::NoticeBar(&securityNotices);
     QWidget panel;
+    Glance::Panel *readout=new Glance::Panel;
+    Glance::Menu glanceMenu;
+    Glance::Copies mirrors;
+    Glance::Reader glanceReader;
+    Glance::Settings glanceSettings;
+    Glance::Layouts savedLayouts;
+    QAction *presentation=new QAction(tr("Presentation mode"),this);
+    QMenu *layoutMenu=new QMenu(tr("Saved layouts"),&glanceMenu);
+    bool presenting=false;
+    Glance::Routine routine;
+    bool glanceReady=false;
+    QString localState,traySignature;
     QLabel *panelCosts = new QLabel;
     void updatePanelCosts() {
         const auto periods = data.widgetComparison.value("periods").toArray();
@@ -1578,6 +1602,13 @@ class Window : public QWidget {
     bool dense=false;
     void appearance() {
         Dashboard::setAccessibility(Dashboard::Accessibility::read(prefs));
+        routine.reset();
+        glanceSettings=Glance::Settings::read(prefs);
+        savedLayouts=Glance::Layouts::read(prefs);
+        presenting=!TestProfile::interactive() && prefs.value("glancePresentation",false).toBool();
+        presentation->setChecked(presenting);
+        if (TestProfile::interactive() || (testing && !prefs.contains("glancePreset")))
+            glanceSettings.chooseView("custom");
         const int color=prefs.value("accentIndex",0).toInt();
         accentColor=tint(color);
         dense=prefs.value("denseCards",false).toBool();
@@ -1595,12 +1626,293 @@ class Window : public QWidget {
             metricGrid->addWidget(widgets[i],i/columns,i%columns);
         }
     }
-    QIcon trayImage(int badge, const QString &color, bool ringOnly) const {
-        double percent=-1;
-        if (badge==1) percent=data.impact["cpuPct"].toDouble(-1);
-        if (badge==2) percent=data.all.json()["cachePct"].toDouble(-1);
-        if (badge>=3 && badge<=6) percent=Limits::tightest(data.quotas,badge-3).left;
-        return icon(percent,color,ringOnly);
+    Glance::Limit badgeLimit(int badge) const {
+        const int kind=badge>=3 && badge<=6 ? badge-3 : -1;
+        const auto time=Glance::now();
+        if (!glanceSettings.legacy() || kind<0)
+            return glanceReader.report.tightest(kind,time);
+        Glance::Limit result;
+        result.provider=kind;
+        // Custom slots retain the four original local account choices.
+        const auto q=Limits::tightest(data.quotas,kind);
+        if (!q.minutes) return result;
+        const auto row=data.quotas.value(Limits::key(kind,q.minutes)).toObject();
+        result.reset=row["reset"].toInteger();
+        result.minutes=q.minutes;
+        result.left=result.reset>time && row["validUntil"].toInteger()>time ? q.left : -2;
+        return result;
+    }
+    double badgeReading(int badge) const {
+        if (badge>=3) return badgeLimit(badge).left;
+        if (badge!=1 && badge!=2) return -1;
+        const auto &report=glanceReader.report;
+        if (report.target.scope=="local") {
+            if (!data.now || !data.collectionError.isEmpty() || data.now+150<=Glance::now()) return -1;
+            return badge==1 ? data.impact["cpuPct"].toDouble(-1) : data.all.json()["cachePct"].toDouble(-1);
+        }
+        if (badge==1 && report.current(Glance::now())) {
+            for (const auto &metric:report.metrics)
+                if (metric.id=="ai.cpu") return metric.value;
+        }
+        return -1;
+    }
+    QIcon trayImage(int badge,const QString &color,bool ringOnly) const {
+        const auto &style=glanceSettings.marks;
+        if (badge>=3 && !TestProfile::interactive() && style.view!=Glance::Style::Gauge) {
+            const auto limit=badgeLimit(badge);
+            const auto logo=Glance::trayLogo(limit.provider,limit.left,style);
+            if (!logo.isNull()) return logo;
+        }
+        return icon(badgeReading(badge),color,ringOnly);
+    }
+    void renderGlance() {
+        if (!glanceReady) return;
+        for (auto *action:glanceMenu.actions()) {
+            if (action==presentation || action==layoutMenu->menuAction() || action==glanceMenu.status) continue;
+            action->setVisible(!presenting);
+        }
+        if (presenting) {
+            mirrors.clear();
+            readout->set({},{});
+            readout->hide();
+            glanceMenu.set({},{});
+            glanceMenu.status->setText(tr("Presentation mode"));
+            glanceMenu.refresh->setVisible(false);
+            panel.setWindowTitle(tr("AgentMeter · Presentation mode"));
+            panelState->setText(tr("Presentation mode · Readings hidden"));
+            panelState->show();
+            panelCosts->clear();
+            panelCosts->hide();
+            for (int i=0;i<4;++i) {
+                widgets[i]->clear();
+                widgets[i]->setToolTip({});
+                widgets[i]->hide();
+                lines[i]->setText(!i ? tr("Presentation mode · Readings hidden") : QString());
+                lines[i]->setVisible(!i);
+            }
+            tray.setToolTip(tr("AgentMeter · Presentation mode"));
+            if (traySignature!="hidden") {traySignature="hidden";tray.setIcon(icon());}
+            return;
+        }
+        readout->setHidden(TestProfile::interactive());
+        const auto &report=glanceReader.report;
+        const auto time=Glance::now();
+        const auto custom=glanceSettings.legacy();
+        const auto target=report.target.title();
+        readout->set(report,glanceSettings);
+        glanceMenu.set(glanceSettings,report);
+        mirrors.sync(panel,*readout,report,glanceSettings);
+        if (!TestProfile::interactive()) panel.setWindowTitle("AgentMeter  ·  "+target);
+        panelState->setVisible(custom);
+        QStringList tooltip;
+        if (custom) {
+            panelState->setText((TestProfile::interactive() ? "AgentMeter test profile   /   " :
+                                 "This computer   /   ")+localState);
+            updatePanelCosts();
+            tooltip<<(TestProfile::interactive() ? "AgentMeter test profile  ·  " :
+                      "AgentMeter  ·  This computer  ·  ")+localState;
+            for (int i=0;i<4;++i) {
+                int k=slotId("widget",i);
+                widgets[i]->setText(widgetValue(k,panelLayout,accentColor));
+                widgets[i]->setVisible(k>=0);
+                k=slotId("tray",i);
+                lines[i]->setVisible(k>=0);
+                if (k<0) continue;
+                const auto text=fields[k]+"    "+reading(k,data);
+                lines[i]->setText(text);
+                tooltip<<text;
+            }
+        } else {
+            panelState->clear();
+            panelCosts->clear();
+            panelCosts->hide();
+            QStringList items{target+" · "+report.evidence(time)};
+            if (!report.current(time) || report.target.preset!="quota" || report.quotas.isEmpty())
+                items<<report.headline(time);
+            if (report.current(time)) {
+                if (report.target.preset=="quota") {
+                    for (const auto &limit:report.quotas) {
+                        items<<limit.label+" · "+limit.period()+"  "+Glance::percentage(limit.left)+
+                               (limit.forecast.isEmpty() ? QString() : " · "+limit.forecast);
+                        if (items.size()>=4) break;
+                    }
+                } else if (!report.detail.isEmpty()) items<<report.detail;
+            }
+            for (int i=0;i<4;++i) {
+                widgets[i]->clear();
+                widgets[i]->setToolTip({});
+                widgets[i]->hide();
+                lines[i]->setText(items.value(i).replace('&',"&&"));
+                lines[i]->setVisible(i<items.size());
+            }
+            tooltip=items;
+            tooltip.first().prepend("AgentMeter · ");
+        }
+        const auto badge=glanceSettings.badge;
+        if (badge>0 && !TestProfile::interactive()) {
+            const auto left=badgeReading(badge);
+            const auto quota=badge>=3 ? badgeLimit(badge) : Glance::Limit{};
+            QString label=quota.label.isEmpty() ? Glance::trayChoices.at(badge) :
+                quota.label+" · "+quota.period()+" left";
+            if (badge>=3 && !Glance::caution(left).isEmpty()) label+=" · "+Glance::caution(left);
+            const auto value=badge==2 && report.target.scope!="local" ? tr("This computer only") : Glance::percentage(left);
+            if (quota.label.isEmpty() || !std::any_of(tooltip.cbegin(),tooltip.cend(),[&](const QString &line){
+                return line.startsWith(quota.label+" · "+quota.period()+"  ");
+            })) tooltip.insert(1,label+"  "+value);
+        }
+        const auto text=tooltip.join("\n");
+        if (tray.toolTip()!=text) tray.setToolTip(text);
+        const auto &style=glanceSettings.marks;
+        const auto limit=badge>=3 ? badgeLimit(badge) : Glance::Limit{};
+        const auto signature=QString("%1/%2/%3/%4/%5/%6/%7/%8/%9").arg(badge)
+            .arg(badge>=3 ? limit.left : badgeReading(badge),0,'f',3).arg(limit.provider)
+            .arg(style.scheme()).arg(style.view).arg(style.dark()).arg(style.percent)
+            .arg(glanceSettings.ringOnly).arg(accentColor);
+        if (signature!=traySignature) {
+            traySignature=signature;
+            tray.setIcon(trayImage(badge,accentColor,glanceSettings.ringOnly));
+        }
+    }
+    void syncGlance() {
+        if (!glanceReady) return;
+        const auto target=presenting ? Glance::Selection{} :
+            Glance::Selection::forView(glanceSettings,machine,machineMissing,fleetSection());
+        const bool active=!presenting && !testing && !TestProfile::active() && !qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME") &&
+            (!glanceSettings.legacy() || glanceSettings.notify || glanceSettings.quiet || glanceSettings.badge==7) &&
+            (panel.isVisible() || (tray.isVisible() && QSystemTrayIcon::isSystemTrayAvailable()));
+        glanceReader.select(target,active);
+        renderGlance();
+    }
+    void applyGlance(const Glance::Settings &settings) {
+        if (TestProfile::interactive()) return;
+        glanceSettings=settings;
+        glanceSettings.save(prefs);
+        routine.reset();
+        syncGlance();
+        updateSources();
+    }
+    Glance::Layout captureLayout() const {
+        Glance::Layout result;
+        result.display=glanceSettings;
+        if (!result.pin(Glance::Selection::forView(glanceSettings,machine,machineMissing,fleetSection()))) {
+            result.display.scope="invalid";
+            return result;
+        }
+        result.arrangement=panelLayout;
+        result.opacity=qBound(60,prefs.value("panelOpacity",94).toInt(),100);
+        result.top=prefs.value("top",true).toBool();
+        result.savings=prefs.value("panelSavings",true).toBool();
+        for (int i=0;i<8;++i) result.fields[i]=slotId(i<4 ? "widget":"tray",i%4);
+        return result;
+    }
+    void applyLayout(const Glance::Layout &item) {
+        if (!item.id.isEmpty() && !item.valid()) return;
+        savedLayouts.active=item.id;
+        savedLayouts.save(prefs);
+        item.applyTo(glanceSettings).save(prefs);
+        prefs.setValue("panelLayout",item.arrangement);
+        prefs.setValue("panelOpacity",item.opacity);
+        prefs.setValue("top",item.top);
+        prefs.setValue("panelSavings",item.savings);
+        for (int i=0;i<8;++i)
+            prefs.setValue(QString(i<4 ? "widget":"tray")+QString::number(i%4),item.fields.at(i));
+        const bool visible=panel.isVisible();
+        panel.setWindowFlag(Qt::WindowStaysOnTopHint,item.top);
+        appearance();
+        syncGlance();
+        updateSources();
+        if (visible && !panel.isVisible()) panel.show();
+    }
+    void setPresentation(bool hidden) {
+        presenting=hidden;
+        presentation->setChecked(hidden);
+        prefs.setValue("glancePresentation",hidden);
+        routine.reset();
+        QToolTip::hideText();
+        layoutMenu->clear();
+        syncGlance();
+    }
+    void showLayouts() {
+        layoutMenu->clear();
+        for (int i=0;i<savedLayouts.entries.size();++i) {
+            const auto &item=savedLayouts.entries.at(i);
+            const auto label=savedLayouts.label(i,presenting).replace('&',"&&");
+            auto *choose=layoutMenu->addAction(label,this,[this,id=item.id] {
+                const auto index=savedLayouts.position(id);
+                if (index>=0) applyLayout(savedLayouts.entries.at(index));
+            });
+            choose->setCheckable(true);
+            choose->setChecked(item.id==savedLayouts.active);
+        }
+        if (!savedLayouts.entries.isEmpty()) layoutMenu->addSeparator();
+        if (!presenting) {
+            const bool selected=savedLayouts.position(savedLayouts.active)>=0;
+            for (bool update:{false,true}) {
+                auto *action=layoutMenu->addAction(update ? tr("Update layout") : tr("Save as…"),this,[this,update] {
+                    auto item=captureLayout();
+                    if (item.display.scope=="invalid") return;
+                    if (savedLayouts.store(panel.isVisible() ? &panel : nullptr,item,update))
+                        applyLayout(savedLayouts.entries.at(savedLayouts.position(savedLayouts.active)));
+                });
+                const auto source=Glance::Selection::forView(glanceSettings,machine,machineMissing,fleetSection());
+                const bool canPin=source.valid && (source.scope!="machine" || Glance::installationID(source.id));
+                action->setEnabled(canPin && (update ? selected : savedLayouts.entries.size()<Glance::Layouts::limit));
+                if (!canPin) action->setToolTip(tr("Saving a machine requires a verified installation identity."));
+            }
+            layoutMenu->addAction(tr("Delete…"),this,[this] {
+                if (savedLayouts.remove(panel.isVisible() ? &panel : nullptr)) savedLayouts.save(prefs);
+            })->setEnabled(selected);
+        }
+        layoutMenu->addAction(tr("Reset appearance"),this,[this]{applyLayout({});});
+    }
+    void setupGlance() {
+        presentation->setCheckable(true);
+        presentation->setChecked(presenting);
+        if (!TestProfile::interactive()) {
+            popup.addAction(presentation);
+            popup.addMenu(layoutMenu);
+            glanceMenu.insertAction(glanceMenu.status,presentation);
+            glanceMenu.insertMenu(glanceMenu.status,layoutMenu);
+            connect(presentation,&QAction::triggered,this,&Window::setPresentation);
+            connect(layoutMenu,&QMenu::aboutToShow,this,&Window::showLayouts);
+        }
+        glanceReader.changed=[this](const Glance::Report &report) {
+            renderGlance();
+            if (testing || TestProfile::active() || !tray.isVisible() || !Dashboard::Watchdogs::canNotify()) {
+                routine.reset();return;
+            }
+            const bool active=QGuiApplication::applicationState()==Qt::ApplicationActive;
+            const auto signal=routine.observe(glanceSettings,report,Glance::now(),active,presenting);
+            if (signal==Glance::Routine::Waiting)
+                tray.showMessage("AgentMeter",tr("Input may be needed. Open AgentMeter to review."),QSystemTrayIcon::Information);
+            if (signal==Glance::Routine::Quiet)
+                tray.showMessage(tr("Agent activity went quiet"),
+                    tr("No busy or waiting agents in the selected view. Completion is unconfirmed."),QSystemTrayIcon::Information);
+        };
+        readout->changeScope=[this](const QString &value) {
+            auto settings=glanceSettings;
+            settings.chooseScope(value);
+            applyGlance(settings);
+        };
+        readout->changeView=[this](const QString &value) {
+            auto settings=glanceSettings;
+            settings.chooseView(value);
+            applyGlance(settings);
+        };
+        glanceMenu.apply=[this](const Glance::Settings &s){applyGlance(s);};
+        glanceMenu.reload=[this]{glanceReader.refresh();};
+        panel.setAttribute(Qt::WA_ShowWithoutActivating);
+        panel.installEventFilter(this);
+        connect(&popup,&QMenu::aboutToShow,this,&Window::syncGlance);
+        connect(qApp,&QGuiApplication::screenAdded,this,&Window::syncGlance);
+        connect(qApp,&QGuiApplication::screenRemoved,this,&Window::syncGlance);
+        connect(QGuiApplication::styleHints(),&QStyleHints::colorSchemeChanged,this,&Window::syncGlance);
+        // The legacy geometry flag is written when the app quits. Remember
+        // this first choice now so a new install never flips to custom slots.
+        if (!testing && !TestProfile::active() && !prefs.contains("glancePreset"))
+            prefs.setValue("glancePreset",glanceSettings.preset);
+        glanceReady=true;
+        syncGlance();
     }
     QString widgetValue(int k,int layout,const QString &color) const {
         if (k<0) return {};
@@ -1645,6 +1957,9 @@ class Window : public QWidget {
         table->setColumnWidth(0, (std::max)(minimum, available));
     }
     bool eventFilter(QObject *obj,QEvent *event) override {
+        if (obj==&panel && (event->type()==QEvent::Show || event->type()==QEvent::Hide ||
+                            event->type()==QEvent::ScreenChangeInternal))
+            QTimer::singleShot(0,this,&Window::syncGlance);
         if (auto *button = qobject_cast<QAbstractButton *>(obj); button && rail->isAncestorOf(button)) {
             if (event->type() == QEvent::FocusIn && navigation->isAncestorOf(button))
                 navigation->ensureWidgetVisible(button,0,4);
@@ -1931,7 +2246,7 @@ class Window : public QWidget {
             const bool known=data.providers.contains(name);
             const QString hint = providerTip(name);
             sources->setItemData(j+1,Qt::convertFromPlainText(hint),Qt::ToolTipRole);
-            providers.at(j)->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint);
+            providers.at(j)->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint,glanceSettings.marks);
             providers.at(j)->setVisible(localPage());
         }
         sources->setCurrentIndex(source.isEmpty() ? 0 : names.indexOf(source)+1);
@@ -2008,7 +2323,11 @@ class Window : public QWidget {
         sections->addTab(sourcesPage,"Sources and pricing");
         auto displayPage=new QWidget;
         auto displayForm=new QFormLayout(displayPage);
-        sections->addTab(displayPage,"Widget and tray");
+        auto *glanceForm=new Glance::Options(glanceSettings);
+        auto *layoutEditor=new Glance::LayoutEditor(savedLayouts,presenting);
+        sections->addTab(glanceForm,"Widget and tray");
+        sections->addTab(layoutEditor,tr("Saved layouts"));
+        sections->addTab(displayPage,"Custom slots");
         auto children=new QCheckBox("Include tools launched by AI clients");
         children->setChecked(prefs.value("includeChildren",true).toBool());
         auto health=new QWidget;
@@ -2188,12 +2507,13 @@ class Window : public QWidget {
             refreshClaude();
         });
         auto badge = new QComboBox;
-        badge->addItems({"AgentMeter dial","AI CPU %","Cache hit %","Codex left","Claude left","AG Gemini left","AG Claude/GPT left"});
-        badge->setCurrentIndex(prefs.value("badge",0).toInt());
-        displayForm->addRow("Tray icon",badge);
-        auto ringOnly=new QCheckBox("Ring only for percentage icons");
+        badge->addItems(Glance::trayChoices);
+        badge->setCurrentIndex(glanceSettings.badge);
+        auto *glanceLayout=static_cast<QFormLayout *>(glanceForm->layout());
+        glanceLayout->insertRow(2,"Tray icon",badge);
+        auto ringOnly=new QCheckBox("Hide numbers in circular tray gauges");
         ringOnly->setChecked(prefs.value("ringOnly").toBool());
-        displayForm->addRow(ringOnly);
+        glanceLayout->insertRow(3,ringOnly);
         auto mode=new QComboBox;
         mode->addItems({"Grid","List","Compact"});
         mode->setCurrentIndex(panelLayout);
@@ -2205,7 +2525,7 @@ class Window : public QWidget {
         auto preview=new QGridLayout;
         auto iconPreview=new QLabel;
         auto menuPreview=new TrayPreviewLabel;
-        styleForm->addRow("Live widget and tray preview",iconPreview);
+        styleForm->addRow("Local custom slots preview",iconPreview);
         styleForm->addRow(preview);
         styleForm->addRow(menuPreview);
         auto reset=new QPushButton("Reset appearance");
@@ -2216,7 +2536,7 @@ class Window : public QWidget {
         form->addRow("Refresh",interval);
         auto top = new QCheckBox("Keep widget above windows");
         top->setChecked(prefs.value("top",true).toBool());
-        displayForm->addRow(top);
+        glanceLayout->insertRow(4,top);
         auto showSavings=new QCheckBox("Show local AI at Claude API prices when available");
         showSavings->setChecked(prefs.value("panelSavings",true).toBool());
         displayForm->addRow(showSavings);
@@ -2228,6 +2548,12 @@ class Window : public QWidget {
         }
         auto updatePreview=[&] {
             auto color=tint(colors->currentIndex());
+            if (layoutEditor->presentation->isChecked() || presenting) {
+                iconPreview->setPixmap(icon().pixmap(30,30));
+                for (auto *sample:samples) {sample->clear();sample->hide();}
+                menuPreview->setText(tr("Presentation mode · Readings hidden"));
+                return;
+            }
             iconPreview->setPixmap(trayImage(badge->currentIndex(),color,ringOnly->isChecked()).pixmap(30,30));
             int cols=mode->currentIndex()==0 ? 2 : 1;
             QStringList trayText;
@@ -2251,6 +2577,32 @@ class Window : public QWidget {
             menuPreview->setTextFormat(Qt::PlainText);
             menuPreview->setText(trayText.join("    ·    "));
         };
+        layoutEditor->capture=[&] {
+            Glance::Layout choice;
+            choice.display=glanceForm->value();
+            const auto target=Glance::Selection::forView(choice.display,machine,machineMissing,fleetSection());
+            if (!choice.pin(target)) {choice.display.scope="invalid";return choice;}
+            choice.display.badge=badge->currentIndex();
+            choice.display.ringOnly=ringOnly->isChecked();
+            choice.arrangement=mode->currentIndex();
+            choice.opacity=opacity->value();
+            choice.top=top->isChecked();
+            choice.savings=showSavings->isChecked();
+            for (int i=0;i<8;++i) choice.fields[i]=picks.at(i)->currentIndex()-1;
+            return choice;
+        };
+        layoutEditor->choose=[&](const Glance::Layout &choice) {
+            glanceForm->displayOnly(choice.applyTo(glanceForm->value()));
+            badge->setCurrentIndex(choice.display.badge);
+            ringOnly->setChecked(choice.display.ringOnly);
+            mode->setCurrentIndex(choice.arrangement);
+            opacity->setValue(choice.opacity);
+            top->setChecked(choice.top);
+            showSavings->setChecked(choice.savings);
+            for (int i=0;i<8;++i) picks.at(i)->setCurrentIndex(choice.fields.at(i)+1);
+            updatePreview();
+        };
+        connect(layoutEditor->presentation,&QCheckBox::toggled,&dialog,updatePreview);
         for (auto combo:picks) connect(combo,&QComboBox::currentIndexChanged,&dialog,updatePreview);
         for (auto combo:{colors,mode,badge}) connect(combo,&QComboBox::currentIndexChanged,&dialog,updatePreview);
         connect(ringOnly,&QCheckBox::toggled,&dialog,updatePreview);
@@ -2332,7 +2684,14 @@ class Window : public QWidget {
         prefs.setValue("denseCards",compact->isChecked());
         prefs.setValue("hideTraffic",hideTraffic->isChecked());
         prefs.setValue("hideCPU",hideCPU->isChecked());
-        prefs.setValue("ringOnly",ringOnly->isChecked());
+        layoutEditor->layouts.save(prefs);
+        prefs.setValue("glancePresentation",layoutEditor->presentation->isChecked());
+        layoutMenu->clear();
+        QToolTip::hideText();
+        auto selectedGlance=glanceForm->value();
+        selectedGlance.badge=badge->currentIndex();
+        selectedGlance.ringOnly=ringOnly->isChecked();
+        selectedGlance.save(prefs);
         accessibility->choices().save(prefs);
         appearance();
         arrangeDashboard();
@@ -2353,7 +2712,6 @@ class Window : public QWidget {
         updateCheck("checkClaude",1,checkClaude->isChecked());
         updateCheck("checkAgy",2,checkAgy->isChecked());
         checkLimits();
-        prefs.setValue("badge",badge->currentIndex());
         prefs.setValue("interval",interval->currentData());
         prefs.setValue("includeChildren",children->isChecked());
         prefs.setValue("warnCPU",cpuLimit->value());
@@ -2739,6 +3097,7 @@ class Window : public QWidget {
     }
     void toggleWidget() {
         panel.setVisible(!panel.isVisible());
+        syncGlance();
         prefs.setValue("shown",panel.isVisible());
     }
     void closeEvent(QCloseEvent *e) override {
@@ -2885,14 +3244,27 @@ public:
             arrangeDashboard();
         });
         side->addLayout(actions);
-        connect(widget,&QPushButton::clicked,this,&Window::toggleWidget);
+        connect(widget,&QPushButton::clicked,this,[this] {
+            if (!TestProfile::interactive() && !localPage() && glanceSettings.scope!="dashboard") {
+                auto settings=glanceSettings;
+                settings.chooseScope("dashboard");
+                applyGlance(settings);
+                if (panel.isVisible()) return;
+            }
+            toggleWidget();
+        });
         connect(settings,&QPushButton::clicked,this,&Window::openSettings);
         auto page=new QWidget;
         workspace->setObjectName("dashboardScroll");
         workspace->setWidgetResizable(true);
         workspace->setFrameShape(QFrame::NoFrame);
         workspace->setWidget(page);
-        shell->addWidget(workspace,1);
+        auto *dashboardArea=new QVBoxLayout;
+        dashboardArea->setContentsMargins(0,0,0,0);
+        dashboardArea->setSpacing(0);
+        dashboardArea->addWidget(securityBar);
+        dashboardArea->addWidget(workspace,1);
+        shell->addLayout(dashboardArea,1);
         auto layout = new QVBoxLayout(page);
         layout->setContentsMargins(20,16,20,14);
         layout->setSpacing(12);
@@ -3528,6 +3900,8 @@ public:
         panel.setWindowIcon(icon());
         panel.setWindowFlag(Qt::WindowStaysOnTopHint,prefs.value("top",true).toBool());
         panel.setMinimumWidth(250);
+        tiles->addWidget(readout);
+        readout->setHidden(TestProfile::interactive());
         tiles->addWidget(panelState);
         tiles->addLayout(metricGrid);
         panelCosts->setTextFormat(Qt::RichText);
@@ -3535,6 +3909,7 @@ public:
         tiles->addWidget(panelCosts);
         tiles->setSizeConstraint(QLayout::SetFixedSize);
         popup.addAction(TestProfile::interactive() ? "Open AgentMeter test profile" : "Open AgentMeter",this,&Window::reveal);
+        if (!TestProfile::interactive()) popup.addAction(securityBar->trayAction);
         popup.addSeparator();
         for (int i=0;i<4;++i) {
             auto label = new QLabel;
@@ -3548,9 +3923,19 @@ public:
         }
         auto open = new QPushButton("Open dashboard");
         connect(open,&QPushButton::clicked,this,&Window::reveal);
-        tiles->addWidget(open);
+        auto *controls=new QHBoxLayout;
+        controls->addWidget(open,1);
+        if (!TestProfile::interactive()) {
+            auto *options=new QPushButton(tr("Options"));
+            options->setAccessibleName(tr("Widget and tray options"));
+            options->setMenu(&glanceMenu);
+            controls->addWidget(options);
+        }
+        tiles->addLayout(controls);
         appearance();
+        setupGlance();
         popup.addSeparator();
+        if (!TestProfile::interactive()) popup.addMenu(&glanceMenu);
         popup.addAction("Show / hide widget",this,&Window::toggleWidget);
         if (!TestProfile::interactive()) popup.addAction("Customize…",this,&Window::customize);
         popup.addAction(TestProfile::interactive() ? "Quit test profile" : "Quit",qApp,&QApplication::quit);
@@ -3567,7 +3952,29 @@ public:
         }
         tray.setContextMenu(&popup);
         tray.show();
+        if (!testing && !TestProfile::active()) {
+            securityBar->reveal=[this]{reveal();};
+            securityNotices.announce=[this](bool sound) {
+                if (testing || TestProfile::active() || !tray.isVisible() || !Dashboard::Watchdogs::canNotify()) return false;
+                tray.showMessage(tr("AgentMeter · Security"),tr("A security notice needs your attention. Open AgentMeter to review."),
+                                 QSystemTrayIcon::Warning);
+                if (sound) QApplication::beep();
+                return true;
+            };
+            securityNotices.changed=[this] {
+                securityBar->display();
+                security->syncNotices();
+                if (machineChecks) machineChecks->syncNotices();
+            };
+            securityNotices.start(prefs);
+            security->monitor(&securityNotices);
+        }
         connect(qApp,&QCoreApplication::aboutToQuit,this,[this]{
+            securityBar->closeReview();
+            securityNotices.stop();
+            glanceReady=false;
+            glanceReader.stop();
+            mirrors.clear();
             planSchedule.stop();
             prefs.setValue("geometry",saveGeometry());
             prefs.setValue("widgetGeometry",panel.saveGeometry());
@@ -3580,6 +3987,7 @@ public:
         panel.restoreGeometry(prefs.value("widgetGeometry").toByteArray());
         table->horizontalHeader()->restoreState(prefs.value("columns").toByteArray());
         if (prefs.value("shown",false).toBool()) panel.show();
+        syncGlance();
         timer.setSingleShot(true);
         connect(&timer,&QTimer::timeout,this,&Window::scan);
         connect(&watcher,&QFutureWatcher<Snapshot>::finished,this,[this]{
@@ -3590,7 +3998,7 @@ public:
             schedule();
             if (!alert.isEmpty() && !TestProfile::interactive() && prefs.value("notifyTimers",false).toBool() &&
                 tray.isVisible() && Dashboard::Watchdogs::canNotify())
-                tray.showMessage(tr("AgentMeter · Timers"),alert,QSystemTrayIcon::Information);
+                tray.showMessage(tr("AgentMeter · Timers"),presenting ? tr("Open AgentMeter to review timers.") : alert,QSystemTrayIcon::Information);
         });
         status->setText(TestProfile::interactive() ? "Reading test profile…" : "Reading local logs…");
         scan();
@@ -3660,28 +4068,11 @@ public:
         for (QJsonValue note:data.diagnostics()) if (note["severity"]=="warning") ++flags;
         warningCount = flags;
         diagnosticsBadge();
-        panelState->setText((TestProfile::interactive() ? "AgentMeter test profile   /   " : "AgentMeter   /   ") + state);
-        updatePanelCosts();
-        QStringList tooltip{(TestProfile::interactive() ? "AgentMeter test profile  ·  " : "AgentMeter  ·  ")+state};
-        for (int i=0;i<4;++i) {
-            int k = slotId("widget",i);
-            widgets[i]->setText(widgetValue(k,panelLayout,accentColor));
-            widgets[i]->setVisible(k>=0);
-            k = slotId("tray",i);
-            lines[i]->setVisible(k>=0);
-            if (k>=0) {
-                const auto text = fields[k]+"    "+reading(k,data);
-                lines[i]->setText(text);
-                tooltip << text;
-            }
-        }
-        tray.setToolTip(tooltip.join("\n"));
-        const auto badge = prefs.value("badge",0).toInt();
-        tray.setIcon(trayImage(badge,accentColor,prefs.value("ringOnly").toBool()));
-
+        localState=state;
+        syncGlance();
         const auto impact = data.impact;
         updateCards();
-        noteCoverage(impact);
+        if (glanceSettings.legacy() && !presenting) noteCoverage(impact);
         fill();
     }
     void updateCards() {
@@ -4087,6 +4478,8 @@ int selfTest()
 {
     if (!DayHistoryPanels::run()) return 62;
     if (!QuotaPacePanels::run()) return 58;
+    if (!GlanceQtPanels::run()) return 73;
+    if (!GlanceQtForecast::run()) return 74;
     if (am_usage_percentage("12")>=0 || am_usage_percentage("1%2")>=0 ||
         am_usage_percentage(" 4.5 % ")!=4.5 || am_usage_percentage("0%")!=0) return 48;
     QJsonArray processes{
@@ -4350,13 +4743,37 @@ int main(int argc, char **argv)
         if (exercise) QTextStream(stderr) << "Isolated dashboard startup failed at " << stage << Qt::endl;
         return 2;
     };
-    if (argc > 1 && !exercise && QByteArray(argv[1]) != "--ipc-test" && QByteArray(argv[1]) != "--self-test")
+    const bool ipc=argc==2 && QByteArray(argv[1])=="--ipc-test";
+    if (argc > 1 && !exercise && !ipc && QByteArray(argv[1]) != "--self-test")
         return runQuery(argc,argv);
-    if (!TestProfile::initialize(true)) return startupFailure("profile-validation");
+    // Live socket requests check the local data-access policy. Keep the
+    // fixture independent of installed settings, even if the user has
+    // enabled access recording. Swift sees the marker from process startup.
+    if (ipc && !qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME")) {
+        QCoreApplication app(argc,argv);
+        QTemporaryDir home;
+        if (!home.isValid()) return 2;
+        QFile marker(home.filePath(".agentmeter-test"));
+        if (!marker.open(QIODevice::NewOnly|QIODevice::WriteOnly)) return 2;
+        marker.close();
+        auto env=QProcessEnvironment::systemEnvironment();
+        for (const auto *key:{"HOME","CFFIXED_USER_HOME","XDG_CONFIG_HOME","XDG_DATA_HOME","AGENTMETER_TEST_HOME"})
+            env.insert(key,home.path());
+        env.remove("CODEX_HOME");
+        env.remove("CLAUDE_CONFIG_DIR");
+        QProcess child;
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::ForwardedChannels);
+        child.start(QCoreApplication::applicationFilePath(),{"--ipc-test"});
+        if (!child.waitForFinished(30000) || child.exitStatus()!=QProcess::NormalExit) return 2;
+        return child.exitCode();
+    }
+    if (!TestProfile::initialize(!ipc)) return startupFailure("profile-validation");
     if (exercise && (!TestProfile::interactive() || qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen"))
         return startupFailure("offscreen-request");
     if (TestProfile::interactive() && argc > 1 && !exercise) return 2;
-    if (argc>1 && QByteArray(argv[1])=="--ipc-test") {
+    if (ipc) {
+        if (!TestProfile::active()) return 2;
         QCoreApplication app(argc,argv);
         return ipcTest();
     }

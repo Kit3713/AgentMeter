@@ -23,6 +23,7 @@ enum EngineRouter {
     "manage": FleetControlCommand.help,
     "analytics": AnalyticsCommand.help,
     "days": ActivityDays.help,
+    "glance": GlanceCommand.help,
     "mcp": AgentPlugin.help,
     "query": Report.queryGuide,
     "models": "agentmeter models [--json]   Today's archived model profiles by account.",
@@ -108,6 +109,7 @@ enum EngineRouter {
     case "manage": return try FleetControlCommand.run(flags, now:now, payload:payload)
     case "analytics": return try AnalyticsCommand.run(flags, now:now)
     case "days": return try ActivityDays.run(args,now:now)
+    case "glance": return try GlanceCommand.query(flags,now:now)
     case "doctor": return try DeveloperDiagnostics.run(flags,now:now)
     case "privacy": return try PrivacyMonitor.query(flags,now:now)
     case "update":
@@ -187,6 +189,10 @@ enum EngineRouter {
   /// Stale cached summaries still carry useful data on stdout. Preserve that
   /// distinction from a failed request, which only has an error on stderr.
   static func command(_ args:[String], now:Int = epoch(), desktop:Bool = false) throws -> (String,Int32) {
+    if args.first == "glance", args.contains("--watch"), !args.contains("--help"), !args.contains("-h") {
+      try GlanceCommand.watch(Array(args.dropFirst()),check:{ try AgentAccess.cli(args,repeatSample:true) })
+      return ("",0)
+    }
     if args.first == "privacy",args.contains("--watch"),!args.contains("--help"),!args.contains("-h") {
       try PrivacyMonitor.watch(Array(args.dropFirst()))
       return ("",0)
@@ -201,6 +207,13 @@ enum EngineRouter {
         try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
       }
     }
+    // A wait can outlive the approval under which it began. The timer itself
+    // continues to run if command access is disabled while waiting.
+    if !helpRequest, !args.contains("--help"), !args.contains("-h"),
+       args.first == "wait" || (args.first == "timer" && (args.contains("wait") || args.contains("--wait"))) ||
+       (args.first == "manage" && (args.contains("wait") || args.contains("timer-wait"))) {
+      try AgentAccess.cli(args,repeatSample:true)
+    }
     let stale = MonitorCommand.help[args.first ?? ""] != nil && result["stale"] as? Bool == true
     if args.first == "timer" || (args.first == "manage" && result["action"] as? String == "timer-wait") {
       return (try output(args,result:result),TimerCommand.exitCode(result))
@@ -213,6 +226,7 @@ enum EngineRouter {
     let name = args.first
     if !args.contains("--json") {
       if let guide = result["help"] as? String { return guide }
+      if name == "glance" { return try GlanceCommand.output(Array(args.dropFirst()),result:result) }
       if let name, MonitorCommand.help[name] != nil, let text = result["text"] as? String { return text }
       if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
       if name == "savings" { return SavingsCommand.table(result) }

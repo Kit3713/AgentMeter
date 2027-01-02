@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Service
+Name=AgentMeter
+Comment=Review saved AgentMeter readings for this computer, a Fleet machine or all machines
+Icon=utilities-system-monitor
+X-KDE-ServiceTypes=Plasma/Runner
+X-KDE-PluginInfo-Name=agentmeter
+X-KDE-PluginInfo-License=MIT
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=io.github.kit3713.AgentMeter.Runner
+X-Plasma-DBusRunner-Path=/runner
+X-Plasma-Request-Actions-Once=true
+X-Plasma-Runner-Min-Letter-Count=10
+X-Plasma-Runner-Match-Regex=^agentmeter( |$)
+X-Plasma-Runner-Syntaxes=agentmeter,agentmeter quota,agentmeter build :q:,agentmeter local,agentmeter fleet
+X-Plasma-Runner-Syntax-Descriptions=Saved activity,Plan limits,Build activity on a saved computer,Local AI,Fleet overview

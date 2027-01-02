@@ -82,7 +82,7 @@ public:
         scroll->setWidget(page);
         auto *tabs=new QTabWidget;
         tabs->setObjectName("planHistoryTabs");
-        tabs->addTab(days,tr("Day history"));
+        tabs->addTab(days,tr("Day history and forecast"));
         tabs->addTab(scroll,tr("Explain change"));
         body->addWidget(tabs,1);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);
@@ -92,7 +92,7 @@ public:
         clock.setTimerType(Qt::PreciseTimer);
         connect(&clock,&QTimer::timeout,this,&Explanation::render);
         render();
-        resize(QSize(Dashboard::typeSize(630),Dashboard::typeSize(540)).boundedTo(screen()->availableGeometry().size()-QSize(30,60)));
+        resize(QSize(Dashboard::typeSize(690),Dashboard::typeSize(680)).boundedTo(screen()->availableGeometry().size()-QSize(30,60)));
     }
     quint64 revision() const { return generation; }
     bool observe(const QString &account,const QJsonObject &five,const QJsonObject &week) {

@@ -475,15 +475,7 @@ struct DashboardFleetView:View {
           .controlSize(.small).tint(.orange).help("Show waiting sessions on " + title)
           .accessibilityLabel(title + " · " + waiting.summary)
       }
-      Button {
-        store.showSecurity(on:host?.id)
-      } label: {
-        Image(systemName:"lock.shield").frame(width:32,height:32).contentShape(Rectangle())
-      }
-      .buttonStyle(.borderless)
-      .help("Open Security & Privacy for " + title + ". Review private alerts there.")
-      .accessibilityLabel("Security and privacy for " + title)
-      .accessibilityIdentifier("fleet.openSecurity")
+      FleetSecurityButton(store:store,host:host)
     }.modifier(Panel())
   }
   private func localSummary(_ data:ViewData, now:Int) -> String {

@@ -257,6 +257,25 @@ bool supported() {
 #endif
 }
 
+QByteArray existingPublicKey() {
+#if defined(Q_OS_WIN) || defined(AM_SESSION_RECIPIENT)
+    std::unique_lock<std::mutex> single(operation, std::try_to_lock);
+    if (!single.owns_lock()) return {};
+#endif
+#ifdef Q_OS_WIN
+    Handles handles;
+    if (NCryptOpenStorageProvider(&handles.provider, MS_KEY_STORAGE_PROVIDER, 0) != ERROR_SUCCESS ||
+        NCryptOpenKey(handles.provider, &handles.key, keyName, 0, NCRYPT_SILENT_FLAG) != ERROR_SUCCESS ||
+        !protectedKey(handles.key)) return {};
+    return publicPart(handles.key);
+#elif defined(AM_SESSION_RECIPIENT)
+    std::lock_guard<std::mutex> guard(state);
+    return session ? publicPart(session.get()) : QByteArray{};
+#else
+    return {};
+#endif
+}
+
 Result pair(quintptr window, const Approval &approval) {
     return request(window, approval, nullptr, nullptr);
 }

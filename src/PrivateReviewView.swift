@@ -19,6 +19,7 @@ struct PrivateAlertRequest {
   let enroll:(Bool) async throws -> Data
   let open:(Data,Data) async throws -> Data
   var awaitingOwner:() -> Bool = { false }
+  var existing:() async throws -> Data? = { nil }
 
   private static let queue = DispatchQueue(label:"AgentMeter.private-review",qos:.userInitiated)
   static var desktop:Self {
@@ -40,7 +41,12 @@ struct PrivateAlertRequest {
          return try await PrivateReviewApple.enrollSession()
        },
        open:{ try await PrivateReviewApple.open($0,modulus:$1) },
-       awaitingOwner:{ PrivateReviewApple.awaitingOwner })
+       awaitingOwner:{ PrivateReviewApple.awaitingOwner },
+       existing:{
+         if let active = try? PrivateReviewApple.sessionPublicModulus() { return active }
+         guard PrivateReviewApple.persistentSupported else { return nil }
+         return try? await PrivateReviewApple.publicModulus()
+       })
   }
 }
 
@@ -167,6 +173,10 @@ struct PrivateAlertRequest {
   @Published private(set) var recipient:PublicKey?
   @Published private(set) var warning = ""
   @Published var presented = false
+  private var quick = false
+  private var quickBackground = false
+  var afterReview:((String?) -> Void)?
+  var pendingToken:(() -> String?)?
   var busy:Bool { operation != nil }
   // A sealed packet is available for every manual check, even on a
   // quiet server. Announce only a verified follow-up or a local notice.
@@ -218,6 +228,7 @@ struct PrivateAlertRequest {
   func leave() {
     stop()
     recipient = nil
+    quick = false
     presented = false
   }
   func conceal() {
@@ -239,10 +250,69 @@ struct PrivateAlertRequest {
     if !inSystemPrompt { conceal() }
   }
   func dismiss() {
+    quick = false
     presented = false
     conceal()
   }
   func hideDetails() { clear() }
+
+  /// Only explicit user actions can request this flow. Require the sheet
+  /// to be on-screen before touching a live route or starting an OS prompt.
+  func showReview(background:Bool) {
+    guard !presented,!busy,current() else { return }
+    quick = background || peer != nil
+    quickBackground = background
+    presented = true
+  }
+  func startWhenVisible() async {
+    guard quick else { return }
+    quick = false
+    for _ in 0..<30 {
+      guard presented,current(),!Task.isCancelled else { return }
+      if ready { reviewNow(background:quickBackground); return }
+      do { try await Task.sleep(for:.milliseconds(25)) } catch { return }
+    }
+  }
+
+  func reviewNow(background:Bool) {
+    guard ready,!busy,detail == nil else { return }
+    if status != nil { reveal(); return }
+    let shown = pendingToken?()
+    if let peer {
+      guard canFetch else {
+        warning = "A current administrator connection is needed to review this computer."
+        return
+      }
+      stop()
+      begin(.reveal) { [self] ticket in
+        let key:Data?
+        if let selected = recipient { key = selected.modulus }
+        else { key = try await client.existing() }
+        guard accepts(ticket),canFetch else { throw CancellationError() }
+        guard let key, (try? GuardPublicKey(key)) != nil else {
+          warning = "No paired key is available. Use Manage access for detailed review. Background warnings work separately."
+          return
+        }
+        let raw = try await client.request(PrivateAlertRequest(operation:"fetch",host:peer.host,
+          identity:peer.identity,recipient:key))
+        guard accepts(ticket),canFetch,let next = Status(raw,remote:true,now:clock()),next.sealed != nil else {
+          if let id = raw["session"] as? String { release(id) }
+          throw CancellationError()
+        }
+        status = next
+        try await openReport(next,ticket:ticket,key:key,shown:shown)
+      }
+    } else if background {
+      begin(.reveal) { [self] ticket in
+        try await client.verify()
+        guard accepts(ticket) else { throw CancellationError() }
+        let raw = try await client.request(PrivateAlertRequest(operation:"monitor-open"))
+        let now = clock()
+        guard accepts(ticket),let report = Detail(raw,peer:nil,now:now,limit:now+45) else { throw CancellationError() }
+        display(report,at:now,shown:shown)
+      }
+    }
+  }
 
   /// The follow handle authorizes pending/not-pending only. It cannot be
   /// used in place of a sealed receipt or a new identity check.
@@ -382,16 +452,24 @@ struct PrivateAlertRequest {
 
   func reveal() {
     guard ready,!busy,detail == nil,let status,status.expiry > clock() else { return }
-    let requestWindow = requested
+    let shown = pendingToken?()
     begin(.reveal) { [self] ticket in
+      var key = recipient?.modulus
+      if peer != nil && key == nil { key = try await client.existing() }
+      guard accepts(ticket) else { throw CancellationError() }
+      try await openReport(status,ticket:ticket,key:key,shown:shown)
+    }
+  }
+  private func openReport(_ status:Status,ticket:Int,key:Data?,shown:String?) async throws {
+      let requestWindow = requested
       let raw:ObjectMap
       if let peer = self.peer {
-        guard self.canFetch,let recipient = self.recipient,let sealed = status.sealed else { throw CancellationError() }
-        var clear = try await self.client.open(sealed,recipient.modulus)
+        guard self.canFetch,let key,let sealed = status.sealed else { throw CancellationError() }
+        var clear = try await self.client.open(sealed,key)
         defer { clear.resetBytes(in:clear.indices) }
         guard self.accepts(ticket),self.canFetch,status.expiry > self.clock() else { throw CancellationError() }
         raw = try await self.client.request(PrivateAlertRequest(operation:"open",host:peer.host,
-          identity:peer.identity,session:status.id,recipient:recipient.modulus,bytes:clear))
+          identity:peer.identity,session:status.id,recipient:key,bytes:clear))
       } else {
         try await self.client.verify()
         guard self.accepts(ticket),status.expiry > self.clock() else { throw CancellationError() }
@@ -422,12 +500,15 @@ struct PrivateAlertRequest {
           }
         }
       }
-      self.detail = report
-      let lifetime = report.expiry-now
-      self.deadline = Task { [weak self] in
-        do { try await Task.sleep(for:.seconds(lifetime)) } catch { return }
-        self?.clear()
-      }
+      display(report,at:now,shown:shown)
+  }
+  private func display(_ report:Detail,at now:Int,shown:String?) {
+    detail = report
+    afterReview?(shown)
+    let lifetime = report.expiry-now
+    deadline = Task { [weak self] in
+      do { try await Task.sleep(for:.seconds(lifetime)) } catch { return }
+      self?.clear()
     }
   }
 }
@@ -454,21 +535,167 @@ struct PrivateAlertRequest {
       }))
   }
 
-  private var title:String {
-    if model.pending { return "Private alerts · Review" }
-    if model.peer != nil { return model.followUntil == nil ? "Private alerts" : "Private alerts · On" }
-    return model.status == nil ? "Private alerts" : "Private alerts · On"
+  @ObservedObject private var alerts = SecurityAlerts.shared
+  @State private var monitorNetwork = false
+  @State private var options = false
+  @State private var stopConfirmation = false
+  @State private var shareCandidate:String?
+  @AppStorage("securityBannerMute") private var muted = false
+  @AppStorage("securityBannerName") private var includeName = false
+  private var target:SecurityDestination { SecurityDestination(model.peer) }
+  private var indicator:SecurityIndicator? { alerts.indicators[target] }
+  private var active:Bool { indicator != nil }
+  private var older:Bool {
+    !target.local && (ReleaseVersion.compare(store.machines.active?.version ?? "","0.9.7") ?? -1) < 0
+  }
+  private var eligible:Bool { target.local || (model.canFetch && !older) }
+  private var warning:Bool { indicator?.pending != nil || model.pending }
+  private var signalOnly:Bool { indicator?.signal?.canReview == false }
+  private var stateLine:String {
+    if let value = indicator {
+      if value.interrupted { return target.local ? "Monitoring interrupted · Check settings" : "Check connection and warning approval" }
+      if let info = value.signal {
+        let time = dateAt(info.asOf).formatted(date:.omitted,time:.standard)
+        return (info.partial ? "Partial coverage · ":"") + "Checked " + time
+      }
+      return "Connecting…"
+    }
+    if target.local { return "Follow related changes while AgentMeter is running." }
+    if !model.canFetch { return "A live administrator connection is required." }
+    if older { return "Update this reporter to 0.9.7 for background alerts." }
+    return "Requires separate approval on this reporter."
+  }
+  private var headline:String {
+    if warning { return indicator?.past == true ? "Earlier warning" : "Security activity to review" }
+    if indicator?.interrupted == true { return "Monitoring interrupted" }
+    return "Background alerts"
+  }
+  private var switchValue:Binding<Bool> {
+    Binding(get:{ active },set:{ on in
+      if !on && target.local { stopConfirmation = true }
+      else { alerts.configure(target,on:on,network:target.local && monitorNetwork) }
+    })
+  }
+  private func review() {
+    guard !signalOnly && (target.local || model.canFetch) else { return }
+    model.showReview(background:target.local && active)
+  }
+  private var header:some View {
+    HStack(spacing:12) {
+      Image(systemName:warning ? "exclamationmark.shield.fill" : active ? "checkmark.shield" : "shield")
+        .font(.title2).foregroundStyle(warning || indicator?.interrupted == true ? Color.orange:accent)
+        .accessibilityHidden(true)
+      VStack(alignment:.leading,spacing:4) {
+        Text(headline).font(.headline)
+        Text(verbatim:target.title + " · " + stateLine).foregroundStyle(soft).font(.callout)
+          .fixedSize(horizontal:false,vertical:true)
+      }.accessibilityElement(children:.combine)
+      Spacer(minLength:5)
+      if signalOnly {
+        Text("Warnings only").font(.callout).foregroundStyle(soft)
+        if let token = indicator?.pending {
+          Button("Dismiss") { alerts.dismiss(target,shown:token) }
+        }
+      } else if !target.local || active || model.status != nil {
+        Button(warning ? "Review warning":"Review alerts",action:review)
+          .buttonStyle(.borderedProminent).tint(warning ? .orange:accent)
+          .disabled(model.busy || (!target.local && !model.canFetch))
+          .help("Open details with one Mac identity check. Monitoring continues when the sheet closes.")
+          .accessibilityIdentifier("security.privateAlerts")
+      }
+      Toggle("Background alerts for " + target.title,isOn:switchValue)
+        .labelsHidden().toggleStyle(.switch).tint(accent).disabled(!eligible && !active)
+        .accessibilityIdentifier("security.background")
+      Button { options.toggle() } label: {
+        Image(systemName:"slider.horizontal.3").frame(width:32,height:32).contentShape(Rectangle())
+      }.accessibilityLabel(options ? "Close alert settings" : "Alert settings")
+        .help("Alert settings, coverage and access").accessibilityIdentifier("security.settings")
+    }
+  }
+  @ViewBuilder private var sharing:some View {
+    if let expiry = indicator?.sharedUntil {
+      HStack {
+        Text("Sharing generic warnings until \(dateAt(expiry).formatted()).").font(.callout)
+        Button("Stop sharing") { alerts.share("monitor-unshare") }
+      }
+    } else {
+      HStack {
+        Button("Share warnings…") { alerts.share("monitor-controllers") }
+        ForEach(alerts.controllers,id:\.id) { item in
+          Button(item.name) { shareCandidate = item.id }
+        }
+      }.disabled(alerts.checkingShare)
+      .confirmationDialog("Share warnings with this controller?",
+        isPresented:Binding(get:{ shareCandidate != nil },set:{ if !$0 { shareCandidate = nil } }),
+        presenting:shareCandidate) { id in
+          Button("Share with " + (alerts.controllers.first { $0.id == id }?.name ?? "controller")) {
+            alerts.share("monitor-share",controller:id)
+          }
+        } message:{ _ in
+          Text("Allows this administrator to see that a warning exists. No details or signing keys are shared. Sharing ends on stop, exit or approval expiry.")
+        }
+    }
+    if !alerts.shareNote.isEmpty { Text(verbatim:alerts.shareNote).font(.callout).foregroundStyle(soft) }
+  }
+  @ViewBuilder private var preferences:some View {
+    Divider()
+    Text("Related signals can trigger one warning. Ordinary changes stay quiet. Checks can miss activity and cannot establish intent.")
+    if target.local {
+      Toggle("Include AI connection checks",isOn:$monitorNetwork).disabled(active)
+      Text(active ? "Stop monitoring to change coverage. Stopping clears this Mac’s in-memory history." :
+           "Checks settings, startup, trust, hosts and AgentMeter policy. Optional connection checks sample every 30 seconds. File access notices need a supported Linux or Windows reporter.")
+        .foregroundStyle(soft)
+      if active { sharing }
+      else {
+        Button("Start a temporary watch…") { model.presented = true }
+          .accessibilityIdentifier("security.privateAlerts")
+      }
+    } else {
+      HStack {
+        Button("Manage access…") { model.presented = true }.disabled(model.busy || !model.canFetch)
+          .accessibilityIdentifier("security.manage")
+        if let until = indicator?.signal?.until {
+          Text("Approved until " + dateAt(until).formatted()).foregroundStyle(soft)
+        }
+      }
+      Text("A reporter administrator approves generic warnings and protected details separately. Turning this switch off stops this Mac’s checks and leaves the reporter unchanged.")
+        .foregroundStyle(soft)
+    }
+    Text("Recent categories can be reviewed for up to 24 hours in memory on 0.9.7. Quitting the collector clears them.")
+      .foregroundStyle(soft)
+    Divider()
+    Text("On this Mac · All security warnings").fontWeight(.semibold)
+    Toggle("Play a sound",isOn:Binding(get:{ !muted },set:{ muted = !$0 }))
+    Toggle("Include computer names in notifications",isOn:$includeName)
+    if active {
+      Button("Check connection") { alerts.updatePermission(ask:false); alerts.check(force:true) }
+    }
   }
   var body:some View {
-    Button { model.presented = true } label: {
-      Label(title,systemImage:model.pending ? "exclamationmark.shield":"lock.shield")
-        .foregroundStyle(model.pending ? Color.orange:accent)
-        .frame(minHeight:28).padding(.horizontal,6).contentShape(Rectangle())
+    VStack(alignment:.leading,spacing:10) {
+      header
+      if active && alerts.bannersDenied {
+        Label("Banners are off. Allow AgentMeter in System Settings → Notifications.",systemImage:"bell.slash")
+          .foregroundStyle(.orange).font(.callout)
+      }
+      if signalOnly && warning {
+        Text("Open the reporter to review the activity or request separate approval for protected details.")
+          .font(.callout).foregroundStyle(soft)
+      }
+      if options { preferences.font(.callout).fixedSize(horizontal:false,vertical:true) }
+    }.modifier(Panel())
+    .onAppear { [alerts] in
+      let destination = target
+      model.pendingToken = { [weak alerts] in alerts?.indicators[destination]?.pending }
+      model.afterReview = { [weak alerts] in alerts?.dismiss(destination,shown:$0) }
+      if destination.local { monitorNetwork = alerts.includesNetwork }
+      if alerts.takeJump(destination),indicator?.pending != nil { review() }
     }
-    .accessibilityIdentifier("security.privateAlerts")
-    .help("Review private configuration notices for the selected computer.")
+    .confirmationDialog("Stop monitoring on this Mac?",isPresented:$stopConfirmation) {
+      Button("Stop and clear",role:.destructive) { alerts.configure(target,on:false) }
+    } message:{ Text("This clears recent private history on this Mac and stops its warning feed to paired controllers.") }
     .sheet(isPresented:$model.presented,onDismiss:model.dismiss) {
-      PrivateAlertSheet(model:model)
+      PrivateAlertSheet(model:model,background:target.local && active,modern:!older)
     }
     .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { date in
       if model.status != nil || model.detail != nil || model.busy || model.followUntil != nil || model.newNotice {
@@ -515,6 +742,9 @@ private struct PrivateAlertWindow:NSViewRepresentable {
 
 @MainActor private struct PrivateAlertSheet:View {
   @ObservedObject var model:PrivateAlertModel
+  let background:Bool
+  let modern:Bool
+  @State private var includeWarnings = true
   @State private var copied = false
   @State private var copiedPreview = false
   @State private var checkNetwork = false
@@ -560,6 +790,11 @@ private struct PrivateAlertWindow:NSViewRepresentable {
         Label(key.persistent ? "Keychain recipient":"Session recipient",systemImage:"key")
           .font(.headline)
         Text("1. Preview on \(model.label)").font(.callout.bold())
+        if modern {
+          Toggle("Include approval for background warnings",isOn:$includeWarnings)
+            .onChange(of:includeWarnings) { _,_ in copiedPreview = false }
+          Text("After approval, enable Background alerts on the controller. A warning carries no report details.").font(.callout).foregroundStyle(soft)
+        }
         Text("The preview command includes both installation IDs and the public key. Run it on the reporter to see a one-hour proposal. It grants no access.")
           .font(.callout).foregroundStyle(soft)
         Button(copiedPreview ? "Copied preview command":"Copy preview command") {
@@ -567,7 +802,9 @@ private struct PrivateAlertWindow:NSViewRepresentable {
           let board = NSPasteboard.general
           board.clearContents()
           copied = false
-          copiedPreview = board.setString(key.preview,forType:.string)
+          guard let preview = try? GuardPublicKey(key.modulus).preview(controller:key.controller,
+            reporter:key.reporter,notifications:modern && includeWarnings) else { return }
+          copiedPreview = board.setString(preview,forType:.string)
         }.disabled(model.busy || !model.canFetch).accessibilityIdentifier("security.copyPrivatePreview")
         DisclosureGroup("Public key") {
           Text(verbatim:key.key).font(.caption.monospaced()).fixedSize(horizontal:false,vertical:true)
@@ -692,8 +929,19 @@ private struct PrivateAlertWindow:NSViewRepresentable {
             Button("Check again") { model.fetch() }.disabled(model.busy || !model.canFetch)
           } else {
             if let status = model.status { self.status(status) }
-            else if model.peer == nil { local }
-            else { setup }
+            else if model.peer == nil && !background { local }
+            else {
+              Text("Details hide after 45 seconds or when you leave the window. Background checks continue independently.")
+                .font(.callout).foregroundStyle(soft)
+              Button("Review now") { model.reviewNow(background:background) }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.busy || (model.peer != nil && !model.canFetch))
+              if model.peer != nil {
+                DisclosureGroup("Manage access") {
+                  VStack(alignment:.leading,spacing:12) { setup }.frame(maxWidth:.infinity,alignment:.leading)
+                }
+              }
+            }
           }
         }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,8)
       }
@@ -715,6 +963,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
       }
     }.padding(20).textSelection(.disabled).privacySensitive().background(ink)
       .background(PrivateAlertWindow(model:model))
+      .task { await model.startWhenVisible() }
       .transaction { $0.disablesAnimations = true }
       .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)) { event in
         if let sheet = model.window,event.object as? NSWindow === sheet { model.lostFocus() }

@@ -18,6 +18,9 @@ struct Result {
 };
 
 bool supported();
+// Lookup only the public half of an existing protected key on explicit Review.
+// This never creates a key, prompts, signs or opens a report.
+QByteArray existingPublicKey();
 // Big-endian RSA-3072 public modulus. The exponent is always 65537.
 Result pair(quintptr window, const Approval &consumeApproval);
 // One OAEP SHA-256 / MGF1 SHA-256 ciphertext, empty label. Plaintext is

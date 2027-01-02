@@ -5,6 +5,7 @@ import SwiftUI
 // Extra reads happen only while it is visible: machine report files every 30 seconds, saved local usage every
 // minute and, when the user has entered an address, a speed monitor every 4 seconds.
 final class PanelState: ObservableObject {
+  @Published var pinned:MacGlance?
   @Published var data: ViewData?
   @Published var machines = [MachineReport]()
   @Published var savings: Savings?
@@ -27,8 +28,9 @@ enum Glance {
   static let names = ["Mint","Sky","Iris","Amber","Rose"]
   static func tint(_ n: Int) -> Color { colors[colors.indices.contains(n) ? n : 0] }
   static func reset(_ prefs: UserDefaults) {
+    prefs.removeObject(forKey:GlanceLayout.selectedKey)
     for k in ["accentIndex","denseCards","panelLayout","panelOpacity","panelFloat","menuIcon","rings","ringCount","hideTraffic","hideCPU"] +
-      keys.map({ "hideRing." + $0 }) { prefs.removeObject(forKey:k) }
+      MacPin.resetKeys + keys.map({ "hideRing." + $0 }) { prefs.removeObject(forKey:k) }
     for area in ["dashboard","bar","widget"] {
       for i in 0..<(area == "bar" ? 2 : 4) { prefs.removeObject(forKey:area+"Slot"+String(i)) }
     }
@@ -85,8 +87,8 @@ struct MetricTiles: View {
       LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:layout == 0 ? 2 : 1),spacing:6) {
         ForEach(fields,id:\.self) { i in
           HStack {
-            let value = Text(Glance.reading(i,d)).font(.system(size:layout == 2 ? 13 : 16,weight:.semibold,design:.rounded)).foregroundStyle(accent)
-            let name = Text(Glance.labels[i]).font(.caption).foregroundStyle(soft)
+            let value = Text(Glance.reading(i,d)).font(.system(size:layout == 2 ? 13 : 16,weight:.semibold,design:.rounded)).foregroundStyle(Color.primary)
+            let name = Text(Glance.labels[i]).font(.caption).foregroundStyle(.secondary)
             if layout == 0 { VStack(alignment:.leading, spacing:3) { name; value }; Spacer(minLength:0) }
             else { name; Spacer(); value }
           }.lineLimit(1).minimumScaleFactor(0.72).padding(layout == 2 ? 4 : 8)
@@ -100,6 +102,14 @@ struct MetricTiles: View {
 }
 
 struct DesktopPanelView: View {
+  @Environment(\.colorScheme) private var scheme
+  @AppStorage("panelTheme") private var theme = 0
+  @AppStorage("panelReport") private var report = false
+  @AppStorage("glanceTarget") private var target = "@local"
+  @AppStorage("glancePreset") private var preset = "attention"
+  @AppStorage("panelNames") private var names = false
+  @AppStorage("hidePanelForecast") private var hideForecast = false
+  @AppStorage("hidePanelQuotaValues") private var hideBalances = false
   @AppStorage("panelOpacity") var opacity = 94
   @AppStorage("panelLayout") var layout = 0
   @ObservedObject var state: PanelState
@@ -113,10 +123,22 @@ struct DesktopPanelView: View {
   @AppStorage("panelMachines") var machines = true
   var open: () -> Void = {}
   var snapshot: () -> Void = {}
+  private var pinned:Bool { report || target != "@local" }
+  private var dark:Bool { theme == 2 || (theme == 0 && scheme == .dark) }
+  private var soft:Color { .secondary }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
-      if let d = state.data {
+      if pinned {
+        HStack {
+          Label("AgentMeter",systemImage:"waveform.path.ecg").fontWeight(.semibold)
+          Spacer()
+          Text(verbatim:MacPin.presets.first { $0.0 == preset }?.1 ?? "Attention").foregroundStyle(soft)
+        }
+        TimelineView(.periodic(from:.now,by:5)) { clock in
+          MacGlanceReadout(report:state.pinned,pin:MacPin(target,preset:preset),now:stamp(clock.date),compact:true)
+        }
+      } else if let d = state.data {
         header(d)
         MetricTiles(d:d)
         if usage { usageRows(d.meter) }
@@ -139,19 +161,29 @@ struct DesktopPanelView: View {
     .font(.system(size: 11)).monospacedDigit().lineLimit(1)
     .padding(layout == 2 ? 9 : 13).frame(width: layout == 2 ? 280 : 320, alignment: .leading)
     .background(
-      Color(red: 0.07, green: 0.085, blue: 0.115).opacity(Double(max(60,min(100,opacity)))/100),
+      (dark ? Color(red:0.07,green:0.085,blue:0.115):Color(red:0.98,green:0.985,blue:1))
+        .opacity(Double(max(60,min(100,opacity)))/100),
       in: RoundedRectangle(cornerRadius: 16, style: .continuous)
     )
-    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.09)))
-    .foregroundStyle(.white).environment(\.colorScheme, .dark)
+    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.12)))
+    .foregroundStyle(Color.primary).environment(\.colorScheme,dark ? .dark:.light)
     .contextMenu {
       Button("Open AgentMeter", action: open)
       Divider()
-      Toggle("Limits and tokens", isOn: $usage)
-      Toggle("Active agents and titles", isOn: $agents)
-      if SpeedReport.address(monitor) != nil { Toggle("Local model speeds", isOn: $speeds) }
-      Toggle("Local and fleet API estimates", isOn: $savings)
-      Toggle("Machines", isOn: $machines)
+      if target == "@local" { Toggle("Use pinned preset",isOn:$report) }
+      if !pinned {
+        Toggle("Limits and tokens", isOn: $usage)
+        Toggle("Active agents", isOn: $agents)
+        if agents { Toggle("Include session titles",isOn:$names) }
+        if SpeedReport.address(monitor) != nil { Toggle("Local model speeds", isOn: $speeds) }
+        Toggle("Local and fleet API estimates", isOn: $savings)
+        Toggle("Machines", isOn: $machines)
+      }
+      Menu("Preset") {
+        ForEach(MacPin.presets,id:\.0) { key,title in
+          Button(title) { preset = key; report = true }
+        }
+      }
       Divider()
       Toggle("Float above windows", isOn: $float)
       Button("Save PNG snapshot", action: snapshot)
@@ -167,51 +199,61 @@ struct DesktopPanelView: View {
   }
   private func section(_ title: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Divider().overlay(.white.opacity(0.12))
+      Divider()
       Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(soft)
     }
   }
   @ViewBuilder private func usageRows(_ m: Meter) -> some View {
+    let now = epoch()
     let list = m.visible.filter { i in
-      m.today[i].total > 0 || m.limits.contains { $0.provider == i && $0.valid(m.updated) }
+      m.today[i].total > 0 || m.tightest(i,at:now) != nil
     }
     if !list.isEmpty {
       section("Limits and tokens")
       ForEach(list, id: \.self) { i in
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
-            Circle().fill(palette[i]).frame(width: 7, height: 7)
+            let n = m.tightest(i,at:now)?.leftPct
+            if (0...4).contains(sources[i].kind) {
+              QuotaLogo(kind:sources[i].kind,left:n ?? -1,size:17)
+            } else {
+              Brand(index:i,compact:true)
+            }
             Text(providers[i]).fontWeight(.medium)
+            if !hideForecast, let outlook = GlanceForecast(m.planGuidance(i,at:now),at:now) {
+              Text(verbatim:outlook.label).font(.caption.weight(.medium))
+                .foregroundStyle(outlook.warning ? .orange : soft)
+                .lineLimit(1).minimumScaleFactor(0.85).help(outlook.evidence)
+            }
             Spacer()
             Text(compact(m.today[i].total)).foregroundStyle(soft)
           }
-          if let plan = m.noFiveHourCap(i,at:m.updated) {
+          if let plan = m.noFiveHourCap(i,at:now) {
             Text(plan + " · Unlimited 5h").font(.caption).foregroundStyle(soft)
           }
           ForEach([300, 10080], id: \.self) { w in
-            if let l = m.limit(i, w), l.valid(m.updated) { limitRow(l, m) }
+            if let l = m.limit(i,w),l.valid(now),m.matchesQuotaBinding(l) { limitRow(l,m,now) }
           }
         }
       }
     }
   }
-  private func limitRow(_ l: Sample, _ m: Meter) -> some View {
-    let early = m.risk(l.provider, l.minutes).map { m.updated < $0 && $0 < l.reset } ?? false
+  private func limitRow(_ l: Sample, _ m: Meter,_ now:Int) -> some View {
+    let early = m.risk(l.provider, l.minutes).map { now < $0 && $0 < l.reset } ?? false
     let warn = early || l.lowAllowance
     return HStack(spacing: 6) {
       Text(l.minutes == 300 ? "5h" : "7d").foregroundStyle(soft).frame(width: 18, alignment: .leading)
-      GeometryReader { g in
-        ZStack(alignment: .leading) {
-          Capsule().fill(.white.opacity(0.13))
-          Capsule().fill(warn ? Color.orange : palette[l.provider])
-            .frame(width: g.size.width * CGFloat(l.leftPct) / 100)
-        }
-      }.frame(height: 5)
-      Text(ChartGeometry.allowanceLabel(l.leftPct) + " left").foregroundStyle(warn ? .orange : .white)
-        .lineLimit(1).minimumScaleFactor(0.85).frame(width: 62, alignment: .trailing)
-      Text(duration(l.reset - m.updated)).foregroundStyle(soft).frame(width: 48, alignment: .trailing)
+        .accessibilityValue(hideBalances ? QuotaPaint.precise(l.leftPct) : "")
+      QuotaBar(kind:sources[l.provider].kind,left:l.leftPct)
+      if warn { Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+        .accessibilityLabel(early ? "May run out before reset":"Low allowance") }
+      if !hideBalances {
+        Text(ChartGeometry.allowanceLabel(l.leftPct) + " left").foregroundStyle(warn ? .orange : .primary)
+          .lineLimit(1).minimumScaleFactor(0.85).frame(width: 62, alignment: .trailing)
+      }
+      Text(duration(l.reset-now)).foregroundStyle(soft).frame(width: 48, alignment: .trailing)
     }
-    .padding(.leading, 13)
+    .padding(.leading, 13).accessibilityElement(children:.combine)
     .help(early ? "May run out before it resets, at the current pace." : "Time until this limit resets.")
   }
   @ViewBuilder private func agentRows(_ d: ViewData) -> some View {
@@ -219,12 +261,12 @@ struct DesktopPanelView: View {
     section(list.isEmpty ? "No active agents" : "Active agents · \(list.count)")
     ForEach(list.prefix(5)) { a in
       HStack(spacing: 6) {
-        Circle().fill(a.running ? Color.green : .white.opacity(0.3)).frame(width: 7, height: 7)
-        Text(d.names[a.id] ?? a.model).truncationMode(.tail)
+        Circle().fill(a.running ? Color.green : Color.primary.opacity(0.3)).frame(width: 7, height: 7)
+        Text(verbatim:names ? d.names[a.id] ?? a.model : providers[a.provider]).truncationMode(.tail)
         Spacer(minLength: 8)
         Text(a.running ? "busy" : duration(d.meter.updated - a.last) + " ago").foregroundStyle(soft)
           .fixedSize()
-      }.help(providers[a.provider] + " · " + a.model)
+      }.help(names ? providers[a.provider] + " · " + a.model : providers[a.provider])
     }
     if list.count > 5 { Text("\(list.count - 5) more").foregroundStyle(soft).padding(.leading, 13) }
   }
@@ -249,7 +291,7 @@ struct DesktopPanelView: View {
     let basis = h.liveSpeed != nil ? "Live output rate." :
       h.speed != nil ? "Last reply rate. Reply time unknown." : "No confirmed output rate."
     return HStack(alignment:.firstTextBaseline,spacing:6) {
-      Circle().fill(h.busy ? Color.green : .white.opacity(0.3)).frame(width:7,height:7)
+      Circle().fill(h.busy ? Color.green : Color.primary.opacity(0.3)).frame(width:7,height:7)
         .accessibilityHidden(true)
       VStack(alignment:.leading,spacing:1) {
         Text(verbatim:h.name)
@@ -262,7 +304,7 @@ struct DesktopPanelView: View {
         Text(String(format:"%.1f °C",t)).foregroundStyle(h.hotNow ? .orange : soft).fixedSize()
       }
       Text(verbatim:h.rateLabel).font(.system(size:12,weight:.semibold,design:.rounded))
-        .foregroundStyle(h.liveSpeed != nil ? .white : soft).minimumScaleFactor(0.8).layoutPriority(1)
+        .foregroundStyle(h.liveSpeed != nil ? .primary : soft).minimumScaleFactor(0.8).layoutPriority(1)
     }
     .accessibilityElement(children:.combine)
     .accessibilityHint(Text(status + " " + basis))
@@ -397,31 +439,42 @@ final class DesktopPanel {
   }
   func update(_ d: ViewData) {
     latest = d
-    guard let window, window.occlusionState.contains(.visible) else { return }
+    guard !showingPin,let window, window.occlusionState.contains(.visible) else { return }
     refresh()
   }
+  private var showingPin:Bool {
+    let settings = UserDefaults.standard
+    return settings.bool(forKey:"panelReport") || !MacPin(settings).local
+  }
+  func display(_ value:MacGlance?) {
+    state.pinned = value
+    guard showingPin,window != nil else { return }
+    DispatchQueue.main.async { [weak self] in self?.fit() }
+  }
   private func refresh() {
-    state.data = latest
-    scan()
-    addUp()
+    state.data = showingPin ? nil:latest
+    if !showingPin { scan(); addUp() }
     DispatchQueue.main.async { [weak self] in self?.fit() }
   }
   private func apply() {
     let settings = UserDefaults.standard
-    guard settings.bool(forKey: "desktopPanel") else {
+    guard settings.bool(forKey: "desktopPanel"),!GlanceLayout.concealed(settings) else {
       timer?.invalidate()
       timer = nil
       window?.orderOut(nil)
       window = nil
+      dragStart = nil
       state.data = nil
       return
     }
     let fresh = window == nil
     let panel = window ?? make()
     window = panel
-    if fresh {
-      spot = settings.data(forKey: PanelSpot.key).flatMap { try? JSONDecoder().decode(PanelSpot.self, from: $0) }
-      if spot == nil {
+    let savedSpot = settings.data(forKey:PanelSpot.key).flatMap { try? JSONDecoder().decode(PanelSpot.self,from:$0) }
+    if fresh || savedSpot != spot {
+      dragStart = nil
+      spot = savedSpot
+      if fresh && spot == nil && settings.object(forKey:GlanceLayout.selectedKey) == nil {
         remember(PanelSpot.earlier(settings.string(forKey: "NSWindow Frame AgentMeterDesktopPanel"), on: PanelSpot.displays))
       }
       place()
@@ -434,7 +487,8 @@ final class DesktopPanel {
       panel.orderFrontRegardless()
     }
     watchSpeeds()
-    if fresh { refresh() } else {
+    if fresh || (!showingPin && state.data == nil) { refresh() } else {
+      if showingPin { state.data = nil }
       state.objectWillChange.send()
       DispatchQueue.main.async { [weak self] in self?.fit() }
     }
@@ -468,7 +522,8 @@ final class DesktopPanel {
   }
   /// Save the panel as it looks now to Pictures/AgentMeter and show the file in Finder.
   func snapshot() {
-    guard let view = window?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+    guard !GlanceLayout.concealed(UserDefaults.standard),let view = window?.contentView,
+          let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
     else { return }
     view.cacheDisplay(in: view.bounds, to: image)
     let format = DateFormatter()
@@ -545,7 +600,7 @@ final class DesktopPanel {
       state.speeds = nil
       state.speedFailed = false
     }
-    guard settings.bool(forKey: "panelSpeeds"), SpeedReport.address(text) != nil else {
+    guard !showingPin,settings.bool(forKey: "panelSpeeds"), SpeedReport.address(text) != nil else {
       timer?.invalidate()
       timer = nil
       return

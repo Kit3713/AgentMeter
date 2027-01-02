@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws://127.0.0.1:*">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentMeter reading</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <output id="status" aria-live="polite">Select a reading from the saved AgentMeter cache.</output>
+  <form id="controls">
+    <label>Computer
+      <select id="scope"><option value="local">This computer</option><option value="machine">Managed computer</option><option value="fleet">Fleet</option></select>
+    </label>
+    <label id="hostRow" hidden>Nickname
+      <input id="machine" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="builder" aria-describedby="help">
+    </label>
+    <label>Preset<select id="preset"></select></label>
+    <label>Reading<select id="metric"></select></label>
+    <fieldset id="quota" hidden>
+      <legend>Lowest remaining matching allowance</legend>
+      <label>Provider<select id="provider"><option value="any">All providers</option></select></label>
+      <label>Period<select id="minutes"><option value="any">Any period</option><option value="300">Five hours</option><option value="10080">Seven days</option></select></label>
+      <label>Palette<select id="palette"></select></label>
+      <label id="percentRow">Percentage<input id="percent" type="checkbox" checked></label>
+    </fieldset>
+    <label>On press
+      <select id="press">
+        <option value="refresh">Read cache again</option>
+        <option value="cycle">Cycle presets</option>
+        <option value="none">Do nothing</option>
+      </select>
+    </label>
+    <p id="help">Use a saved Fleet nickname. Cycling keeps the computer and returns to the default reading for each preset. No command is sent to a machine.</p>
+    <button type="submit" disabled>Apply to key</button>
+  </form>
+  <script src="panel.js"></script>
+</body>
+</html>

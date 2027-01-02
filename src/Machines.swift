@@ -908,6 +908,7 @@ enum MachineCommand {
     _ = probe.sample(epoch(),children:true)
     Thread.sleep(forTimeInterval:1)
     repeat {
+      try AgentAccess.cli(["report"],repeatSample:true)
       let sample = probe.sample(epoch(),children:true)
       if let bytes = try reporter.encode(sample,platform:platform) {
         if let folder = options.folder {

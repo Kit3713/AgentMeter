@@ -132,7 +132,9 @@ struct MachineUsagePanel {
       var windows = [Row](), labels = [String](), models = [Row](), modelNames = [String]()
       for (name,account) in zip(names,accounts) {
         for row in account["windows"] as? [Row] ?? [] {
-          windows.append(row)
+          var window = row
+          window["provider"] = account["provider"]
+          windows.append(window)
           labels.append(name)
         }
         for model in account["models"] as? [Row] ?? [] {
@@ -155,7 +157,7 @@ struct MachineUsagePanel {
       panel.quotas(windows,labels:windows.map { item in
         if claude { return "Claude primary" }
         return masked(item["account"],family(item["provider"]) ?? "Account")
-      },now:now,explain:query.name == .quotas && explain)
+      },now:now,explain:query.name == .quotas && explain,claudeOnly:claude)
       if query.name != .quotas { panel.link("All windows","quotas","all") }
       if query.name != .resets { panel.link("Upcoming resets","resets") }
       if !claude { panel.link("Claude usage","claude") }
@@ -194,6 +196,7 @@ struct MachineUsagePanel {
         if let known = record["cacheKnown"] { fields["cacheKnown"] = known }
         if let count = record["records"] { fields["records"] = count }
         if group == "quotas" {
+          fields["provider"] = provider
           fields["source"] = "Shared report"
           fields["pace"] = record["pace"]
           fields["paceValidUntil"] = report["freshUntil"]
@@ -294,7 +297,22 @@ private extension MachineUsagePanel {
     if !notes.contains(hint) { notes.append(hint) }
   }
 
-  mutating func quotas(_ windows:[Row],labels:[String],now:Int,explain:Bool = false) {
+  /// Never infer a product from a displayed account name or the viewer’s
+  /// profile order. Old anonymized windows can legitimately omit the kind.
+  static func markKind(_ row:Row) -> Int? {
+    switch (row["provider"] as? String)?.lowercased() {
+    case "codex": return 0
+    case "claude","claude code": return 1
+    case "antigravity":
+      guard let index = numeric(row["sourceIndex"]).flatMap({ Int(exactly:$0) }),
+            index == 2 || index == 3 else { return nil }
+      return index
+    case "grok": return 4
+    default: return nil
+    }
+  }
+
+  mutating func quotas(_ windows:[Row],labels:[String],now:Int,explain:Bool = false,claudeOnly:Bool = false) {
     guard windows.count == labels.count else { return }
     var cells = [[String]](), points = [[Any?]]()
     var estimates = [Row]()
@@ -333,8 +351,13 @@ private extension MachineUsagePanel {
     let columns = ["Account · Window","Remaining","Used","State","Observed","Resets"] +
       (includesTokens ? ["Tokens · last 300 min"] : [])
     table(title,columns,cells,series:["Remaining at capture · %"],bars:points,mode:"percent")
-    if let index = sections.indices.last, estimates.contains(where:{ !$0.isEmpty }) {
-      sections[index]["paceRows"] = estimates
+    if !cells.isEmpty, let index = sections.indices.last {
+      sections[index]["providers"] = windows.map { row -> Any in
+        if claudeOnly { return 1 }
+        guard let kind = Self.markKind(row) else { return NSNull() }
+        return kind
+      }
+      if estimates.contains(where:{ !$0.isEmpty }) { sections[index]["paceRows"] = estimates }
     }
     if includesTokens { notes.append("Tokens during the last 300 complete minutes are independent of plan limits.") }
   }

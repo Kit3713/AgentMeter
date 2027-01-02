@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DebugType>none</DebugType>
+    <Version>0.9.7</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs;Projection.cs;../PowerToys/PackagedCli.cs;../PowerToys/Readings.cs;../Widgets/Core/Snapshot.cs" />
+  </ItemGroup>
+</Project>

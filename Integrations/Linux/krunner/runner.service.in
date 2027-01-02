@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.kit3713.AgentMeter.Runner
+Exec="@CMAKE_INSTALL_FULL_LIBEXECDIR@/agentmeter-krunner"

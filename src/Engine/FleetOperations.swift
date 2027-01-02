@@ -362,6 +362,9 @@ enum FleetOperator {
     if request.kind == .privateReview {
       return try GuardMailbox.answer(request,now:now,current:current)
     }
+    if request.kind == .notice {
+      return try GuardNotice.answer(request,now:now,current:current)
+    }
     // The lease survives the full local precondition/apply/readback sequence.
     // It is never held by a controller while waiting on an SSH connection.
     return try IndexLease.withLock(FleetPolicy.file) {
@@ -387,7 +390,7 @@ enum FleetOperator {
         guard let grant = policy.grants[boundActor], grant.expires > now else { throw denied }
         var response = FleetResponse(request, now:now)
         switch request.kind {
-        case .privateReview: throw denied // Only the isolated mailbox above may respond.
+        case .privateReview,.notice: throw denied // Only the isolated mailboxes above may respond.
         case .inspect:
           guard let tool = request.tool, tool.permitted(by:grant,now:now) else { throw denied }
           response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)

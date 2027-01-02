@@ -6,6 +6,7 @@ extension FleetToolQuery {
   /// requests pace with its existing, separately authorized plan windows.
   var supportsQuotaPace:Bool { (name == .quotas && quotaWait == nil) || name == .accounts || planWindows }
   var explainQuota:Bool { name == .quotas && selections?["--explain"] != nil }
+  var supportsQuotaHours:Bool { explainQuota && selections?["--account"].map(FleetID.valid) == true }
 }
 
 /// The reporter computes pace once. The controller accepts only that bounded
@@ -43,8 +44,9 @@ enum FleetQuotaPace {
     return value.json
   }
 
-  /// Day-level activity requires the explicit one-account selector. Numeric
-  /// history cannot supply a fresh percentage or revive an expired forecast.
+  /// Daily observations and aggregate hours require one selected account.
+  /// The reporter's formatted forecast is never a wire field. Rebuild it
+  /// below only after checking the receipt and its selected window.
   static func days(_ raw:ObjectMap,query:FleetToolQuery,windows:[ObjectMap],at now:Int) throws -> ObjectMap? {
     guard query.explainQuota, let account = query.selections?["--account"], FleetID.valid(account),
           let days = QuotaDays.project(raw,at:now),

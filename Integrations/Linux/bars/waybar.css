@@ -1,0 +1,10 @@
+#custom-agentmeter {
+    padding: 0 0.65em;
+    font-weight: 600;
+}
+#custom-agentmeter.partial {
+    border-bottom: 2px dotted currentColor;
+}
+#custom-agentmeter.stale, #custom-agentmeter.denied, #custom-agentmeter.unavailable {
+    opacity: 0.8;
+}

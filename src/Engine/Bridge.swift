@@ -36,6 +36,16 @@ enum EngineBridge {
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
+    // Local library calls only. Neither path is a registered CLI, Fleet,
+    // socket or MCP operation. Policy reads never need a usage archive.
+    if args == ["agent-access"] || args == ["agent-access-check"] {
+      guard request["cli"] as? Bool == false, projection == nil else { throw AgentAccess.denied }
+      if args == ["agent-access"] { return try AgentAccess.desktop(payload) }
+      if payload["service"] as? Bool == true { return ["allowed":AgentAccess.collectorOutput()] }
+      guard let arguments = payload["arguments"] as? [String] else { throw AgentAccess.unavailable }
+      try AgentAccess.cli(arguments,repeatSample:payload["continued"] as? Bool == true)
+      return ["allowed":true]
+    }
     // A one-off resource report never needs usage feeds. Explicit token
     // totals need the configured folders, but no connection to the index.
     var report: MachineCommand.Options?
@@ -44,12 +54,14 @@ enum EngineBridge {
             values.first == "report", values.count <= 16 else { throw EngineFailure(MachineCommand.guide) }
       report = try MachineCommand.Options(values)
     }
-    let metadataOnly = (report.map { !$0.details && !$0.tokens } ?? false) ||
+    let glance = args.first == "glance"
+    let metadataOnly = glance || (report.map { !$0.details && !$0.tokens } ?? false) ||
       args.first == "quota-bridge" || args.first == "account-catalog" || args.first == "storage" ||
       fleetMetadataOnly(args,payload:payload,folder:spec["fleetFolder"] != nil) ||
       (args.first == "resource-bridge" && ["findings", "prepare", "dashboard"].contains(args.dropFirst().first ?? ""))
     let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly,
-      skipUsageArchive:report?.details == false || payload["fleetAction"] as? String == "machines")
+      skipUsageArchive:report?.details == false || payload["fleetAction"] as? String == "machines",
+      keepFleetFolder:glance)
     return try EngineContext.$active.withValue(context) {
       let command = request["cli"] as? Bool == true
       if command && (!payload.isEmpty || !EngineRouter.handles(args)) {

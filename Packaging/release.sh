@@ -1,5 +1,55 @@
 #!/bin/bash
 # An unsigned local installer by default. Use --notarize only with configured Developer ID credentials.
+
+agentmeter_widget_mode() {
+  case "$1:$2" in
+    local:0|--notarize:0|--notarize:1) return 0 ;;
+    local:1) echo 'Apple widgets require the Developer ID release workflow.' >&2 ;;
+    *) echo 'Set AGENTMETER_APPLE_WIDGETS to 0 or 1.' >&2 ;;
+  esac
+  return 1
+}
+
+# pkgbuild assigns the staged files to root. Restore public read/execute
+# permissions after a private umask, and only on the validated scratch tree.
+agentmeter_install_modes() {
+  local root="$1" widgets="$2"
+  local contents="$root/Applications/AgentMeter.app/Contents"
+  find "$root" -type d -exec chmod 0755 {} +
+  find "$root" -type f -exec chmod 0644 {} +
+  chmod 0755 "$contents/MacOS/AgentMeter" "$contents/Helpers/agentmeter"
+  if [[ "$widgets" == 1 ]]; then
+    chmod 0755 "$contents/PlugIns/AgentMeterWidgets.appex/Contents/MacOS/AgentMeterWidgets"
+  fi
+}
+
+# Verify the actual installer bill of materials. Reading the expanded files
+# as the builder would miss an app, helper or extension accessible only to root.
+agentmeter_check_bom() {
+  awk -F '\t' -v widgets="$1" '
+    BEGIN {
+      base="./Applications/AgentMeter.app/Contents/"
+      programs[base "MacOS/AgentMeter"]=1
+      programs[base "Helpers/agentmeter"]=1
+      if (widgets == 1) programs[base "PlugIns/AgentMeterWidgets.appex/Contents/MacOS/AgentMeterWidgets"]=1
+    }
+    /\/\._/ { next }
+    $2 ~ /^4/ { if ($2 != "40755") bad=1; next }
+    $1 in programs {
+      if ($2 != "100755" || ++seen[$1] != 1) bad=1
+      next
+    }
+    $2 != "100644" { bad=1 }
+    END {
+      for (path in programs) if (seen[path] != 1) bad=1
+      if (bad) exit 1
+    }
+  '
+}
+
+# Offline checks source the same mode and BOM rules without running a release.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=AgentMeter.app
@@ -18,6 +68,8 @@ case "$mode" in
   local) unset APP_IDENTITY AGENTMETER_REVIEW_PROFILE ;;
   *) echo 'Usage: bash Packaging/release.sh [--notarize]' >&2; exit 1 ;;
 esac
+widgets=${AGENTMETER_APPLE_WIDGETS:-0}
+agentmeter_widget_mode "$mode" "$widgets"
 bash test.sh
 bash build.sh
 scratch=$(mktemp -d)
@@ -59,13 +111,11 @@ if [[ -n "${AGENTMETER_REVIEW_PROFILE:-}" ]]; then
     LC_ALL=C sort "$scratch/expected" | diff -u - "$scratch/files"
   )
 fi
-# pkgbuild assigns these files to root. A private build umask must not
-# prevent other accounts from launching the installed app or its helper.
-# Normalize only the checked distribution tree inside the private scratch dir.
-find "$scratch/root" -type d -exec chmod 0755 {} +
-find "$scratch/root" -type f -exec chmod 0644 {} +
-chmod 0755 "$scratch/root/Applications/$app/Contents/MacOS/AgentMeter" \
-  "$scratch/root/Applications/$app/Contents/Helpers/agentmeter"
+if [[ "$widgets" == 1 ]]; then
+  # Keep the verified host's optional review identity and leave the CLI alone.
+  python3 -B Integrations/Apple/stage.py "$scratch"
+fi
+agentmeter_install_modes "$scratch/root" "$widgets"
 bash Tests/fresh.sh "$scratch/root/Applications/$app/Contents/Helpers/agentmeter"
 cd "$scratch"
 if [[ "$mode" == --notarize ]]; then
@@ -98,20 +148,7 @@ if [[ "$mode" == --notarize ]]; then
   spctl --assess --type install "$base.pkg"
 fi
 pkgutil --expand-full "$base.pkg" unpacked
-# Reading the expanded files as the builder alone cannot catch an installer
-# that would grant access only to root. Check actual install modes in the BOM.
-lsbom unpacked/Bom | awk -F '\t' '
-  /\/\._/ { next }
-  $2 ~ /^4/ { if ($2 != "40755") bad=1; next }
-  $1 == "./Applications/AgentMeter.app/Contents/MacOS/AgentMeter" ||
-  $1 == "./Applications/AgentMeter.app/Contents/Helpers/agentmeter" {
-    if ($2 != "100755") bad=1
-    programs++
-    next
-  }
-  $2 != "100644" { bad=1 }
-  END { if (bad || programs != 2) exit 1 }
-' || { echo "Incorrect package permissions" >&2; exit 1; }
+lsbom unpacked/Bom | agentmeter_check_bom "$widgets" || { echo "Incorrect package permissions" >&2; exit 1; }
 codesign --verify --deep --strict "unpacked/Payload/Applications/$app"
 diff -qr "root/Applications/$app" "unpacked/Payload/Applications/$app"
 shasum -a 256 "$base.pkg" "$base.zip" > SHA256SUMS

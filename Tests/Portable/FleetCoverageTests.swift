@@ -73,7 +73,14 @@ final class FleetCoverageTests: XCTestCase {
       }
       // Controller operations never fan out via a second reporter. CLI
       // aliases, profile setup and terminal integration still need a route.
-      let controller = Set(["fleet","machines","report","manage","days","mcp"])
+      let controller = Set(["fleet","machines","report","manage","days","mcp","glance"])
+      // Glance reads already-approved summaries on the controller. It must
+      // offer both selected and aggregate forms, never another remote hop.
+      for (args,scope) in [(["--machine","studio"],"machine"),(["--fleet"],"fleet")] {
+        let result = try EngineRouter.query(["glance","--json"] + args,now:now)
+        XCTAssertEqual(result["scope"] as? String,scope)
+        XCTAssertEqual(result["source"] as? String,"cached")
+      }
       let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas",
                      "timer":"timers","watchdog":"timers","privacy":"doctor","power":"impact"]
       let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",

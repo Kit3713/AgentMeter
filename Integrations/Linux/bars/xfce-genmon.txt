@@ -1,0 +1,1 @@
+agentmeter glance --preset attention --format genmon

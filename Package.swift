@@ -4,6 +4,7 @@ import PackageDescription
 // Keep the SwiftUI front end out of the library used by Qt and headless hosts.
 var appFiles = [
   "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift", "DesktopPanel.swift",
+  "GlanceView.swift", "GlanceLayouts.swift", "AppleWidgetBridge.swift", "SecurityAlerts.swift", "AgentAccessView.swift",
   "ProviderView.swift", "Views.swift", "LocalView.swift", "DirectFleet.swift",
   "PhoneView.swift", "Setup.swift", "AnalyticsView.swift", "ExecutionView.swift",
   "FinanceView.swift", "FleetControlView.swift", "IncidentsView.swift", "LabView.swift", "OperationsView.swift",
@@ -30,6 +31,7 @@ var targets: [Target] = [
             .linkedLibrary("dl", .when(platforms: [.linux])),
             .linkedLibrary("advapi32", .when(platforms: [.windows])),
             .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+            .linkedLibrary("crypt32", .when(platforms: [.windows])),
             .linkedLibrary("cfgmgr32", .when(platforms: [.windows])),
             .linkedLibrary("pdh", .when(platforms: [.windows])),
             .linkedLibrary("iphlpapi", .when(platforms: [.windows])),

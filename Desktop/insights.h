@@ -567,6 +567,11 @@ class Insights final : public QWidget {
                 const auto field = [](const QString &s){ return s.isEmpty() ? QStringLiteral("—") : s; };
                 row({names.at(p),m==300 ? tr("5 hours") : tr("Weekly"),field(plan.left),plan.title,field(plan.reset),
                     field(plan.used),field(plan.source),field(plan.checked)});
+                if (plan.measured) {
+                    auto *left=rows->item(rows->rowCount()-1,2);
+                    left->setData(Dashboard::Glance::AllowanceDelegate::PercentRole,q["remainingPct"].toDouble());
+                    left->setData(Dashboard::Glance::AllowanceDelegate::KindRole,Accounts::all().at(p).kind);
+                }
                 auto *pace = rows->item(rows->rowCount()-1,3);
                 pace->setForeground(plan.tint());
                 pace->setToolTip(Qt::convertFromPlainText(plan.summary()+"\n"+plan.detail));
@@ -734,6 +739,7 @@ public:
     }
     std::function<void()> compareAll;
     Insights() {
+        rows->setItemDelegateForColumn(2,new Dashboard::Glance::AllowanceDelegate(rows));
         auto *layout = content;
         layout->setContentsMargins(0,0,0,0);
         layout->setSpacing(10);

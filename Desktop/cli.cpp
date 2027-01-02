@@ -35,6 +35,7 @@ static int machineCommand(const QStringList &args)
     reader.warmUp();
     QThread::sleep(1);
     do {
+        if (!Engine::accessCheck(args,true)) return 2;
         const auto sample = reader.scan(QDir::homePath(),QSettings().value("local").toString(),false,true);
         if (!sample.collectionError.isEmpty())
             return Engine::printResult({{"error",sample.collectionError}},2);
@@ -65,6 +66,12 @@ int runQuery(int argc, char **argv)
     const auto requested = app.arguments().mid(1);
     if (!TestProfile::allowCommand(requested)) {
         QTextStream(stderr) << "This action is disabled in an isolated test profile." << Qt::endl;
+        return 2;
+    }
+    // Includes Qt-only legacy flags, live socket fallbacks, native scans and
+    // machine reports. MCP instead checks each tool call on the open stream.
+    if (!Engine::accessCheck(requested)) {
+        QTextStream(stderr)<<"AgentMeter CLI access is restricted or unavailable. Check Security & Privacy on this computer."<<Qt::endl;
         return 2;
     }
     if (QStringList{"impact","disk","diagnose"}.contains(requested.value(0))) return resourceQuery(requested);
@@ -98,7 +105,7 @@ int runQuery(int argc, char **argv)
     if (Engine::handles(requested)) return Engine::command(requested);
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Use glance --help for cached widget and status bar readings. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Legacy detailed Fleet report. Use report --name HOST for resources alone. See report --help.","host"});
@@ -236,6 +243,7 @@ int runQuery(int argc, char **argv)
         reader.warmUp();
         QThread::sleep(1);
         do {
+            if (!Engine::accessCheck(requested,true)) return 2;
             auto s=scan();
             auto elapsed=s.sampleSeconds;
             auto report=Fleet::report(s,name,elapsed,parser.isSet("models"),snapshot);

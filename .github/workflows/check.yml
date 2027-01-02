@@ -1,5 +1,5 @@
 name: AgentMeter desktop and CLI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -67,6 +67,7 @@ jobs:
       - run: python3 Tests/fleet_coverage.py "$PACKAGED_CLI"
       - run: python3 Tests/privacy_cli.py "$PACKAGED_CLI"
       - run: python3 Tests/quota_pace.py "$PACKAGED_CLI"
+      - run: python3 -IB Tests/glance.py "$PACKAGED_CLI"
       - run: python3 Tests/watchdog_timers.py "$PACKAGED_CLI"
       - run: python3 Tests/power_history.py "$PACKAGED_CLI"
       - run: python3 Tests/agent_plugins.py "$PACKAGED_CLI"
@@ -328,6 +329,7 @@ jobs:
         run: python Tests/engine.py build-desktop/Release/agentmeter.exe
       - name: Verify Windows fleet controls with an isolated profile
         if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
+        shell: pwsh
         run: |
           python Tests/fleet_management.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -338,6 +340,8 @@ jobs:
           python Tests/fleet_coverage.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/quota_pace.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -IB Tests/glance.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/watchdog_timers.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -422,6 +426,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           python3 Tests/quota_pace.py .build/release/agentmeter build-desktop/agentmeter
+          python3 -IB Tests/glance.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/watchdog_timers.py build-desktop/agentmeter
           python3 Tests/power_history.py build-desktop/agentmeter
           python3 Tests/agent_plugins.py build-desktop/agentmeter
@@ -570,3 +575,10 @@ jobs:
           path: dist/*
           compression-level: 0
           if-no-files-found: error
+  windows-companions:
+    # Consume the Windows artifacts from this run only. Keep optional packages
+    # off the desktop matrix's time budget and out of its release directory.
+    needs: desktop-qt
+    uses: ./.github/workflows/companions.yml
+    with:
+      windows: true

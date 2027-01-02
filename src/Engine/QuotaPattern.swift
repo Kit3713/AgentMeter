@@ -161,17 +161,6 @@ struct QuotaPattern:Codable,Sendable,Equatable {
     let cells:[Cell?]
   }
 
-  /// Give each date one vote. On five or more dates, temper isolated spikes
-  /// without erasing low-frequency usage or converting a missing hour to zero.
-  private static func typical(_ observations:[Double]) -> Double {
-    let mean = observations.reduce(0,+)/Double(observations.count)
-    guard observations.count >= 5 else { return mean }
-    let sorted = observations.sorted()
-    let trim = max(1,sorted.count/6)
-    let central = sorted.dropFirst(trim).dropLast(trim)
-    return 0.75*central.reduce(0,+)/Double(central.count) + 0.25*mean
-  }
-
   private static func train(_ samples:[Sample],through sample:Sample,calendar:Calendar) -> Model? {
     guard samples.count >= minimumDays else { return nil }
     let today = stamp(calendar.startOfDay(for:dateAt(sample.time)))
@@ -185,9 +174,11 @@ struct QuotaPattern:Codable,Sendable,Equatable {
       groups[key][interval.day,default:Exposure()].points += interval.points
       first = min(first,interval.from)
     }
-    var hours = Array(repeating:[Double](),count:24)
-    var matched = Array(repeating:[Double](),count:168)
+    typealias Rate = (day:Int,value:Double)
+    var hours = Array(repeating:[Rate](),count:24)
+    var matched = Array(repeating:[Rate](),count:168)
     var days = Set<Int>(), seconds = 0, points = 0.0
+    var age = [Int:Int]()
     for (key,dates) in groups.enumerated() {
       // Partial hours count only when there is at least a quarter-hour of
       // real coverage. Frequent callbacks cannot outweigh quieter days.
@@ -196,18 +187,28 @@ struct QuotaPattern:Codable,Sendable,Equatable {
         days.insert(date)
         seconds += measured.seconds
         points += measured.points
-        matched[key].append(measured.rate)
-        hours[key%24].append(measured.rate)
+        let offset = age[date] ?? calendar.dateComponents([.day],from:dateAt(today),to:dateAt(date)).day ?? 0
+        guard offset < 0 else { continue }
+        age[date] = offset
+        matched[key].append((offset,measured.rate))
+        hours[key%24].append((offset,measured.rate))
       }
     }
     guard days.count >= minimumDays, seconds >= minimumCoverage, points >= 1 else { return nil }
-    let hourly = hours.map { $0.isEmpty ? 0 : typical($0) }
+    // Each date contributes a single measured rate. Forget old patterns
+    // gradually: after three weeks the vote has half its original weight.
+    // Fall back to recent use wherever a habit hasn't been seen for a month.
+    func typical(_ values:[Rate]) -> Double {
+      ForecastWeight.robust(values,on:0,halfLife:21) ?? 0
+    }
+    let hourly = hours.map(typical)
     let cells = matched.enumerated().map { index, values -> Cell? in
-      guard values.count >= repetitions else { return nil }
+      guard values.count >= repetitions, let latest = values.last, latest.day >= -28 else { return nil }
       // An hour seen on just a few matching weekdays borrows one observation's
       // weight from the same hour across the account's other observed days.
       let n = Double(values.count)
-      let rate = (n*typical(values)+hourly[index%24])/(n+1)
+      let local = typical(values), hour = hourly[index%24]
+      let rate = local == hour ? local : (n*local+hour)/(n+1)
       return Cell(rate:rate,dates:values.count)
     }
     guard cells.contains(where:{ $0 != nil }) else { return nil }

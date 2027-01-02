@@ -1721,7 +1721,7 @@ private struct ResetOutlook:View {
         Text(verbatim:providers[index] + " · " + row.label).foregroundStyle(palette[index])
         Text(verbatim:row.balance)
         if let remaining = row.remaining {
-          ProgressView(value:remaining,total:100).tint(palette[index]).frame(maxWidth:115)
+          QuotaBar(kind:sources[index].kind,left:remaining).frame(maxWidth:115)
         }
         Spacer(minLength:0)
         if let pace = row.pace {
@@ -1828,7 +1828,7 @@ struct QuotasView: View {
             Link("Open Claude usage",destination:URL(string:"https://claude.ai/settings/usage")!)
             Link("Open Codex usage",destination:URL(string:"https://chatgpt.com/codex/settings/usage")!)
           }
-          Text("Rings show the lowest remaining percentage among fresh windows. 5h token totals cover the last 300 completed minutes, including cache reads. Plan limits follow provider reset times.")
+          Text("Each meter shows the lowest remaining percentage among fresh windows. 5h token totals cover the last 300 completed minutes, including cache reads. Plan limits follow provider reset times.")
             .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
           ForEach(["Claude","Codex","Antigravity"],id: \.self) { key in
             if let t = m.checks?[key] {
@@ -2050,6 +2050,8 @@ struct SettingsView: View {
           store.objectWillChange.send()
         }
       }
+      GlanceLayoutControls(store:store)
+      Divider()
       Picker("Accent",selection:integer("accentIndex")) {
         ForEach(Glance.names.indices,id:\.self) { i in Text(Glance.names[i]).tag(i) }
       }.pickerStyle(.segmented)
@@ -2061,6 +2063,14 @@ struct SettingsView: View {
         Toggle("Hide CPU chart",isOn:flag("hideCPU"))
       }
       Text("Desktop panel").bold()
+      Toggle("Use the pinned preset on this computer",isOn:flag("panelReport"))
+      Text("Remote and Fleet pins always use the pinned preset. Custom tiles and sections apply only to the detailed local panel.")
+        .font(.caption).foregroundStyle(soft)
+      Picker("Panel appearance",selection:integer("panelTheme")) {
+        Text("System").tag(0)
+        Text("Light").tag(1)
+        Text("Dark").tag(2)
+      }.pickerStyle(.segmented)
       Picker("Layout",selection:integer("panelLayout")) {
         Text("Grid").tag(0)
         Text("List").tag(1)
@@ -2078,6 +2088,72 @@ struct SettingsView: View {
           Spacer()
         }
       }
+    }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
+  }
+  private var menuBarControls:some View {
+    VStack(alignment:.leading,spacing:12) {
+      if let feed = store.exterior { MacGlanceSettings(feed:feed) }
+      Picker("Menu icon",selection:integer("menuIcon")) {
+        Text("Quota logos").tag(4)
+        Text("Rings").tag(0)
+        Text("AgentMeter dial").tag(1)
+        Text("Pulse").tag(2)
+        Text("Text only").tag(3)
+      }.pickerStyle(.segmented)
+      Picker("Quota colors",selection:integer("quotaPalette")) {
+        ForEach(QuotaPaint.palettes.indices,id:\.self) { i in Text(QuotaPaint.palettes[i]).tag(i) }
+      }
+      QuotaPalettePreview()
+      if store.settings.integer(forKey:"menuIcon")==0 {
+        Toggle("Show provider rings",isOn:flag("rings"))
+      }
+      if store.settings.integer(forKey:"menuIcon")==4 ||
+        (store.settings.integer(forKey:"menuIcon")==0 && store.settings.bool(forKey:"rings")) {
+        Picker("Plan window",selection:integer("menuWindow")) {
+          Text("Lowest remaining").tag(0)
+          Text("5 hours").tag(300)
+          Text("7 days").tag(10080)
+        }.pickerStyle(.segmented)
+        HStack {
+          Toggle("Menu bar percentage",isOn:flag("menuPercent"))
+          Toggle("Only the tightest plan",isOn:flag("menuCompact"))
+        }
+        if !store.settings.bool(forKey:"menuCompact") {
+          Picker("Maximum providers",selection:integer("ringCount")) {
+            ForEach(1...5,id:\.self) { Text(String($0)).tag($0) }
+          }.pickerStyle(.segmented).frame(maxWidth:340)
+        }
+        Text("Local providers").font(.callout.bold())
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:165),alignment:.leading)]) {
+          ForEach(sources.indices.filter { sources[$0].enabled && (0...4).contains(sources[$0].kind) },id:\.self) { i in
+            let hidden = flag("hideRing." + keys[i])
+            Toggle(providers[i],isOn:Binding(get:{ !hidden.wrappedValue },set:{ hidden.wrappedValue = !$0 }))
+          }
+        }.toggleStyle(.checkbox)
+      }
+      Toggle("Hide numeric balances beside quota bars",isOn:flag("hidePanelQuotaValues"))
+        .help("Applies to the desktop panel and quick view. Screen readers still announce the balance.")
+      Toggle("Hide plan forecasts",isOn:flag("hidePanelForecast"))
+        .help("The panel uses the latest supported pace and reset. Long-term patterns require enough comparable readings.")
+      Toggle("Show preset summary in the menu bar",isOn:flag("menuCaption"))
+      Picker("Click menu icon",selection:integer("menuClick")) {
+        Text("Quick view").tag(0)
+        Text("Toggle dashboard").tag(1)
+      }.pickerStyle(.segmented)
+      Picker("Dock badge",selection:integer("dockMetric")) {
+        Text("Off").tag(0)
+        Text("Waiting").tag(1)
+        Text("Expired timers").tag(2)
+        Text("Busy").tag(3)
+      }.pickerStyle(.segmented)
+      if !store.settings.bool(forKey:"menuCaption") {
+        Text("Extra local menu readings").bold()
+        slots("bar",2)
+      }
+      Toggle("Float panel above windows",isOn:flag("panelFloat"))
+      Text("Right-click the menu icon for shortcuts. Dock counts use current readings only. Missing readings and zero counts leave the badge clear.")
+        .font(.caption).foregroundStyle(soft)
+      MacNotificationSettings()
     }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
   }
   func connect() {
@@ -2113,9 +2189,10 @@ struct SettingsView: View {
           Toggle("Show equivalent CPU cores beside whole-Mac percentages",isOn:flag("showCores"))
           Toggle("Include an AI CPU chart alongside system CPU in Performance",isOn:flag("cpuChart"))
           Toggle("Show a small panel on the desktop",isOn:flag("desktopPanel"))
-          Text("Limits, active agents with their titles, local usage cost and machines. Drag to move, double-click to open AgentMeter, right-click for options.")
+          Text("Drag to move, double-click to open the pinned view and right-click for options. Session titles are hidden by default.")
             .font(.caption).foregroundStyle(soft)
           if store.settings.bool(forKey:"desktopPanel") {
+            Toggle("Include session titles on the detailed local panel",isOn:flag("panelNames"))
             // Save on Return only, so a half-typed address is never contacted.
             TextField("Speed monitor address (optional), such as http://127.0.0.1:8099",text:$store.speedAddress)
               .textFieldStyle(.roundedBorder)
@@ -2129,32 +2206,7 @@ struct SettingsView: View {
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
         appearance
         Text("Menu bar & widgets").font(.headline)
-        VStack(alignment: .leading, spacing: 12) {
-          Picker("Menu icon",selection:integer("menuIcon")) {
-            Text("Provider rings").tag(0)
-            Text("AgentMeter dial").tag(1)
-            Text("Pulse").tag(2)
-            Text("Text only").tag(3)
-          }.pickerStyle(.segmented)
-          if store.settings.integer(forKey:"menuIcon")==0 {
-            Toggle("Show provider rings",isOn:flag("rings"))
-          }
-          if store.settings.integer(forKey:"menuIcon")==0 && store.settings.bool(forKey:"rings") {
-            Picker("Maximum rings",selection:integer("ringCount")) {
-              ForEach(1...5,id: \.self) { Text(String($0)).tag($0) }
-            }.pickerStyle(.segmented).frame(maxWidth:340)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum:165), alignment:.leading)]) {
-              ForEach(sources.indices.filter { sources[$0].enabled }, id: \.self) { i in
-                let hidden = flag("hideRing." + keys[i])
-                Toggle(providers[i],isOn:Binding(get:{ !hidden.wrappedValue },set:{ hidden.wrappedValue = !$0 }))
-              }
-            }.toggleStyle(.checkbox)
-          }
-          Text("Menu bar readings").bold()
-          slots("bar",2)
-          Toggle("Float panel above windows",isOn:flag("panelFloat"))
-          Text("Right-click the menu bar for live readings. Enable the desktop panel above to see widgets. Duplicate readings appear once. CPU uses whole-machine capacity.").font(.caption).foregroundStyle(soft)
-        }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
+        menuBarControls
         Text("Monitoring").font(.headline)
         VStack(alignment: .leading, spacing: 14) {
           HStack {

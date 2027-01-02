@@ -1,0 +1,76 @@
+{
+  "name": "agentmeter-status",
+  "displayName": "AgentMeter Status",
+  "description": "Check cached coding agent activity, timers, quota balances and build readings on this computer or your AgentMeter Fleet.",
+  "version": "0.9.7",
+  "publisher": "kit3713",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kit3713/AgentMeter.git",
+    "directory": "Integrations/VSCode"
+  },
+  "homepage": "https://github.com/Kit3713/AgentMeter/blob/main/docs/vscode.md",
+  "engines": { "vscode": "^1.96.0", "node": ">=22" },
+  "categories": ["Other"],
+  "keywords": ["AgentMeter", "quota", "AI", "Codex", "Claude Code"],
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./out/extension.js",
+  "files": ["out/*.js", "LICENSE", "README.md"],
+  "contributes": {
+    "commands": [
+      { "command": "agentmeter.show", "title": "AgentMeter: Show Saved Readings" }
+    ],
+    "configuration": {
+      "title": "AgentMeter",
+      "properties": {
+        "agentmeter.enabled": {
+          "scope": "application", "ignoreSync": true, "type": "boolean", "default": false,
+          "description": "Read saved summaries from the AgentMeter CLI while the local VS Code window is focused. No collection or remote commands."
+        },
+        "agentmeter.target": {
+          "scope": "application", "ignoreSync": true, "type": "string", "default": "@local",
+          "pattern": "^(?:@local|@fleet|id:[0-9a-f]{32}|[A-Za-z0-9][A-Za-z0-9_-]{0,31})$",
+          "description": "Use @local for the computer running the editor, @fleet for all computers, a Fleet nickname or id: followed by the installation ID. A remote workspace does not switch this target."
+        },
+        "agentmeter.preset": {
+          "scope": "application", "type": "string", "default": "attention",
+          "enum": ["attention", "quota", "build", "local", "fleet"],
+          "enumDescriptions": ["Waiting agents and timers", "Remaining plan allowance", "Build activity", "Local AI on the selected target", "Reporting and activity totals"],
+          "description": "Choose the metrics in the details picker. This does not switch the selected computer."
+        },
+        "agentmeter.text": {
+          "scope": "application", "type": "string", "default": "headline",
+          "enum": ["headline", "summary", "quota", "waiting", "busy", "expired"],
+          "description": "Choose a short headline, two-part summary, tightest plan or one count for the status bar."
+        },
+        "agentmeter.color": {
+          "scope": "application", "type": "string", "default": "theme",
+          "enum": ["theme", "mint", "sky", "amber", "violet"],
+          "description": "Optional status bar accent. High contrast themes always use the theme foreground."
+        },
+        "agentmeter.interval": {
+          "scope": "application", "type": "integer", "default": 15, "minimum": 5, "maximum": 120,
+          "description": "Seconds between saved report reads. The status bar clears expired values even between reads."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/model.test.cjs test/ui.test.cjs",
+    "package": "npm test && node scripts/package.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "20.17.30",
+    "@types/vscode": "1.96.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3"
+  }
+}

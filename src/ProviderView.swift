@@ -93,6 +93,235 @@ struct PlanPaceText {
   }
 }
 
+/// Forecast rows are presentation data from the shared engine, in percentage
+/// points. A day can span several resets, so 100 is not a chart ceiling.
+struct PlanForecastPanel {
+  struct Row {
+    let label:String,value:String,detail:String
+    let points:Double?,low:Double?,high:Double?,actual:Double?
+    init?(_ raw:ObjectMap,series:String) {
+      guard let label = text(raw["label"]),let value = text(raw["value"]),
+            let detail = text(raw["detail"]) else { return nil }
+      for key in ["points","low","high","actual"] where raw[key] != nil && !(raw[key] is NSNull) {
+        guard let n = number(raw[key]),n >= 0 else { return nil }
+      }
+      let points = number(raw["points"]),low = number(raw["low"]),high = number(raw["high"])
+      let actual = number(raw["actual"])
+      if low != nil || high != nil {
+        guard series == "days",let low,let high,let points,low <= points,points <= high else { return nil }
+      }
+      guard actual == nil || (series == "checks" && points != nil) else { return nil }
+      self.label = label
+      self.value = value
+      self.detail = detail
+      self.points = points
+      self.low = low
+      self.high = high
+      self.actual = actual
+    }
+  }
+  struct Series {
+    let rows:[Row]
+    let peak:Double
+    init?(_ source:ObjectMap,_ key:String,limit:Int) {
+      guard let input = source[key] as? [ObjectMap],input.count <= limit else { return nil }
+      let rows = input.compactMap { Row($0,series:key) }
+      guard rows.count == input.count else { return nil }
+      self.rows = rows
+      peak = rows.reduce(0) { max($0,$1.points ?? 0,$1.high ?? 0,$1.actual ?? 0) }
+    }
+    func fraction(_ value:Double?) -> CGFloat? {
+      guard let value,value.isFinite,value >= 0,value <= peak else { return nil }
+      return peak == 0 ? 0:CGFloat(value / peak)
+    }
+  }
+
+  let title:String,detail:String,trend:String,accuracy:String,method:String
+  let days:Series,hours:Series,checks:Series
+  let asOf:Int
+  let historical:Bool
+
+  private static func text(_ raw:Any?) -> String? {
+    guard let value = raw as? String,!value.isEmpty,value.utf8.count <= 1024,
+          !value.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { return nil }
+    return value
+  }
+  private static func number(_ raw:Any?) -> Double? { QuotaPolicy.number(raw)?.doubleValue }
+
+  init?(_ raw:ObjectMap?,asOf:Int,historical:Bool) {
+    guard let raw, Self.number(raw["schema"]) == 1,
+          let title = Self.text(raw["title"]),let detail = Self.text(raw["detail"]),
+          let trend = Self.text(raw["trend"]),let accuracy = Self.text(raw["accuracy"]),
+          let method = Self.text(raw["method"]),
+          let days = Series(raw,"days",limit:7),let hours = Series(raw,"hours",limit:24),
+          let checks = Series(raw,"checks",limit:14),let metrics = raw["metrics"] as? ObjectMap,
+          let count = QuotaPolicy.number(metrics["checkCount"]) as? Int,count >= checks.rows.count,
+          let seen = QuotaPolicy.number(metrics["observedDays"]) as? Int,seen >= count else { return nil }
+    self.title = title
+    self.detail = detail
+    self.trend = trend
+    self.accuracy = accuracy
+    self.method = method
+    self.days = days
+    self.hours = hours
+    self.checks = checks
+    self.asOf = asOf
+    self.historical = historical
+  }
+}
+
+/// Text and keyboard selection are the primary evidence. Color only reinforces
+/// it. Missing hours get no track, while a measured zero gets an empty one.
+private struct PlanForecastPlot:View {
+  let series:PlanForecastPanel.Series
+  var replay = false
+  @State private var selection:Int?
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.agentMeterChartValues) private var showDetails
+
+  private var estimate:Color {
+    if contrast == .increased { return .primary }
+    return scheme == .dark ? Color(red:0.41,green:0.76,blue:1):Color(red:0.10,green:0.37,blue:0.73)
+  }
+  private var observed:Color {
+    if contrast == .increased { return .primary }
+    return scheme == .dark ? Color(red:0.32,green:0.84,blue:0.73):Color(red:0.06,green:0.45,blue:0.37)
+  }
+
+  private func plot(_ row:PlanForecastPanel.Row) -> some View {
+    let mark = estimate, real = observed
+    return Canvas { canvas,size in
+      guard let expected = series.fraction(row.points),size.width > 0 else { return }
+      func bar(_ fraction:CGFloat,y:CGFloat,height:CGFloat,tint:Color) {
+        let track = CGRect(x:0,y:y,width:size.width,height:height)
+        canvas.fill(Path(roundedRect:track,cornerRadius:height/2),with:.color(.primary.opacity(0.105)))
+        guard fraction > 0 else { return }
+        let fill = CGRect(x:0,y:y,width:size.width*fraction,height:height)
+        canvas.fill(Path(roundedRect:fill,cornerRadius:min(height,fill.width)/2),with:.color(tint))
+      }
+      if let actual = series.fraction(row.actual) {
+        bar(expected,y:1,height:6,tint:mark)
+        bar(actual,y:10,height:4,tint:real)
+      } else if let low = series.fraction(row.low),let high = series.fraction(row.high) {
+        bar(expected,y:1,height:6,tint:mark)
+        let left = size.width*low,right = size.width*high
+        var whisker = Path()
+        whisker.move(to:CGPoint(x:left,y:12))
+        whisker.addLine(to:CGPoint(x:right,y:12))
+        for x in [left,right] {
+          whisker.move(to:CGPoint(x:x,y:9))
+          whisker.addLine(to:CGPoint(x:x,y:15))
+        }
+        canvas.stroke(whisker,with:.color(.primary.opacity(0.78)),lineWidth:1)
+      } else {
+        bar(expected,y:5,height:6,tint:mark)
+      }
+    }.frame(minWidth:65,maxWidth:.infinity).frame(height:16).accessibilityHidden(true)
+  }
+
+  private func row(_ index:Int) -> some View {
+    let row = series.rows[index],selected = selection == index
+    let label = Text(verbatim:row.label).font(.callout.weight(.medium))
+    let value = Text(verbatim:row.value).font(.callout.monospacedDigit().weight(.medium))
+    return Button {
+      selection = selected ? nil:index
+    } label: {
+      VStack(alignment:.leading,spacing:5) {
+        ViewThatFits(in:.horizontal) {
+          HStack(spacing:8) {
+            label.fixedSize().frame(minWidth:106,alignment:.leading)
+            plot(row)
+            value.fixedSize().frame(minWidth:82,alignment:.trailing)
+          }
+          VStack(alignment:.leading,spacing:2) {
+            HStack { label; Spacer(minLength:2); value }
+            if row.points != nil { plot(row) }
+          }
+        }
+        if selected || showDetails || replay {
+          Text(verbatim:row.detail).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal:false,vertical:true)
+        }
+      }.frame(maxWidth:.infinity,alignment:.leading)
+        .padding(.horizontal,7).padding(.vertical,6)
+        .background(selected ? estimate.opacity(0.16):.clear,in:RoundedRectangle(cornerRadius:7))
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityElement(children:.ignore)
+      .accessibilityLabel(Text(verbatim:row.label))
+      .accessibilityValue(Text(verbatim:row.value + ". " + row.detail))
+      .accessibilityHint(replay || showDetails ? "Highlight this row":"Show or hide evidence for this row")
+      .accessibilityAddTraits(selected ? .isSelected:[])
+      .help(row.detail)
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:0) {
+      if replay {
+        Label("Forecast above, observed use below",systemImage:"chart.bar.xaxis")
+          .font(.caption).foregroundStyle(.secondary).padding(.bottom,4)
+      } else if series.rows.contains(where:{ $0.low != nil }) {
+        Label("Bars show estimates. Lines show typical misses.",systemImage:"chart.bar.xaxis")
+          .font(.caption).foregroundStyle(.secondary).padding(.bottom,4)
+      }
+      ForEach(series.rows.indices,id:\.self) { index in row(index) }
+    }
+  }
+}
+
+struct PlanForecastView:View {
+  let model:PlanForecastPanel
+  var body:some View {
+    VStack(alignment:.leading,spacing:10) {
+      VStack(alignment:.leading,spacing:5) {
+        Label(model.title,systemImage:model.historical ? "clock.arrow.circlepath":"calendar")
+          .font(.headline).accessibilityAddTraits(.isHeader)
+        Text(verbatim:model.detail)
+        Text(verbatim:(model.historical ? "Historical report":"Report") + " · " +
+          dateAt(model.asOf).formatted(date:.abbreviated,time:.shortened) + " here")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if !model.days.rows.isEmpty {
+        PlanForecastPlot(series:model.days)
+        Text("Select a date for its evidence. Dates and hours follow the reporting computer.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      Text(verbatim:model.trend).font(.callout)
+      if !model.hours.rows.isEmpty {
+        Divider()
+        DisclosureGroup("Usual hours") {
+          VStack(alignment:.leading,spacing:8) {
+            Text("Average points per observed hour on the reporting computer. Gaps are unobserved.")
+              .font(.caption).foregroundStyle(.secondary)
+            PlanForecastPlot(series:model.hours)
+          }.padding(.top,6)
+        }
+      }
+      Divider()
+      if model.checks.rows.isEmpty {
+        Text(verbatim:model.accuracy).foregroundStyle(.secondary)
+      } else {
+        DisclosureGroup("Forecast check") {
+          VStack(alignment:.leading,spacing:8) {
+            Text(verbatim:model.accuracy)
+            Text("Each replay uses only data available before that date. The latest checks appear first.")
+              .font(.caption).foregroundStyle(.secondary)
+            PlanForecastPlot(series:model.checks,replay:true)
+          }.padding(.top,6)
+        }
+      }
+      Divider()
+      DisclosureGroup("How it works") {
+        Text(verbatim:model.method).font(.callout).foregroundStyle(.secondary)
+          .frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
+      }
+    }.frame(maxWidth:.infinity,alignment:.leading)
+      .font(.callout).fixedSize(horizontal:false,vertical:true)
+  }
+}
+
+
 struct PlanDayTable {
   struct Row {
     let label:String, value:String, detail:String
@@ -105,6 +334,7 @@ struct PlanDayTable {
   }
   let title:String, detail:String
   let weekdays:[Row], dates:[Row]
+  let forecast:PlanForecastPanel?
   init?(_ raw:ObjectMap?,minutes:Int,reading:QuotaPace?,at now:Int) {
     guard let raw, let title = raw["title"] as? String,
           raw["minutes"] as? Int == minutes, let at = raw["asOf"] as? Int, at > 0 else { return nil }
@@ -118,6 +348,7 @@ struct PlanDayTable {
     detail = raw["detail"] as? String ?? ""
     weekdays = (raw["weekdays"] as? [ObjectMap] ?? []).compactMap(Row.init)
     dates = (raw["dates"] as? [ObjectMap] ?? []).compactMap(Row.init)
+    forecast = PlanForecastPanel(raw["forecast"] as? ObjectMap,asOf:at,historical:raw["historical"] as? Bool == true)
   }
 }
 
@@ -141,25 +372,40 @@ struct QuotaChangeText {
 struct QuotaChangeEvidence:View {
   let value:QuotaChangeText?
   let history:PlanDayTable?
-  @State private var section:Int
-  init(value:QuotaChangeText? = nil,history:PlanDayTable? = nil) {
+  enum Page:Hashable { case change,weekdays,dates,forecast }
+  @State private var section:Page
+  init(value:QuotaChangeText? = nil,history:PlanDayTable? = nil,initial:Page? = nil) {
     self.value = value
     self.history = history ?? value?.history
-    _section = State(initialValue:value == nil ? 1 : 0)
+    _section = State(initialValue:initial ?? (value == nil ? .weekdays:.change))
+  }
+  private var selected:Page {
+    if section == .forecast && history?.forecast == nil { return .weekdays }
+    if section == .change && value == nil { return .weekdays }
+    return section
+  }
+  private var tabs:some View {
+    Picker("Usage evidence",selection:Binding(get:{ selected },set:{ section = $0 })) {
+      if value != nil { Text("Explain change").tag(Page.change) }
+      Text("Weekdays").tag(Page.weekdays)
+      Text("Dates").tag(Page.dates)
+      if history?.forecast != nil { Text("Forecast").tag(Page.forecast) }
+    }.labelsHidden().accessibilityLabel("Usage evidence")
   }
   var body:some View {
     VStack(alignment:.leading,spacing:7) {
       if history != nil {
-        Picker("Usage evidence",selection:$section) {
-          if value != nil { Text("Explain change").tag(0) }
-          Text("Weekdays").tag(1)
-          Text("Dates").tag(2)
-        }.pickerStyle(.segmented).labelsHidden()
+        ViewThatFits(in:.horizontal) {
+          tabs.pickerStyle(.segmented)
+          tabs.pickerStyle(.menu)
+        }
       }
-      if section > 0, let day = history {
+      if selected == .forecast,let model = history?.forecast {
+        PlanForecastView(model:model)
+      } else if selected != .change, let day = history {
         Text(verbatim:day.title).font(.headline)
         Text(verbatim:day.detail).foregroundStyle(soft)
-        let rows = section == 1 ? day.weekdays:day.dates
+        let rows = selected == .weekdays ? day.weekdays:day.dates
         ForEach(rows.indices,id:\.self) { i in
           Divider()
           VStack(alignment:.leading,spacing:3) {
@@ -232,7 +478,7 @@ private struct ExplainAllowance:View {
       open = true
     }.fixedSize()
       .accessibilityLabel("History and changes for " + providers[provider])
-      .help("Explain an allowance change or review recorded usage by date and weekday.")
+      .help("Review a change, inspect usage by date or weekday, or explore the daily forecast.")
       .popover(isPresented:$open) {
         let factor = CGFloat(textScale)/100
         TimelineView(.periodic(from:.now,by:1)) { clock in

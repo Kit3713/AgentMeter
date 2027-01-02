@@ -28,6 +28,24 @@ final class FleetDashboardTests:XCTestCase {
     try HubRole.write(JSONEncoder().encode(report),folder.appendingPathComponent(report.id+MachineReport.suffix))
   }
 
+  func testAlertVersionSupportDoesNotInferUnknownOrPreviewVersions() {
+    for version:String? in [nil,"","old","0.9.4","0.9.7-beta.2","0.10","v1.0.0"] {
+      let result = FleetDashboard.alertSupport(version:version)
+      XCTAssertFalse(result.manual)
+      XCTAssertFalse(result.background)
+    }
+    for version in ["0.9.5","0.9.6"] {
+      let result = FleetDashboard.alertSupport(version:version)
+      XCTAssertTrue(result.manual)
+      XCTAssertFalse(result.background)
+    }
+    for version in ["0.9.7","0.9.10","0.10.0","1.0.0"] {
+      let result = FleetDashboard.alertSupport(version:version)
+      XCTAssertTrue(result.manual)
+      XCTAssertTrue(result.background)
+    }
+  }
+
   func testDefaultQueriesCoverEverySectionWithoutActionsOrSampling() throws {
     let expected = ["Activity/Agents":"insights","Activity/Execution tree":"insights",
                     "Usage/History":"insights","Usage/Analytics":"insights","Usage/Quotas":"insights",

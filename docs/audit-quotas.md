@@ -25,7 +25,7 @@ The [pace calculation](../src/Engine/QuotaPace.swift) walks backward from the cu
 | 5h | 3 hours | 1 hour | 1 hour | 30 minutes |
 | 7d | 24 hours | 6 hours | 3 hours | 3 hours |
 
-The preferred interval needs at least three distinct readings and a measurable change. Otherwise the calculation tries the longer continuous history. A measured change requires at least 900 seconds and one percentage point, or at least 10,800 seconds and 0.25 points for a weekly allowance. A flat qualifying span reports no observed change. Too little evidence gives no countdown. A reading of 100% used takes precedence.
+The preferred interval needs at least three distinct readings and a measurable change. Otherwise the calculation tries the longer continuous history. A measured change requires at least 900 seconds and one percentage point, or at least 10,800 seconds and 0.25 points for a weekly allowance. A flat qualifying span reports no observed change. An optional early estimate needs two comparable points spanning at least 60 seconds and 0.1 percentage points. It uses the same equation, carries an Early label and cannot trigger a warning. A single reading supplies only the sustainable hourly budget. A reading of 100% used takes precedence.
 
 Let the two readings be `a` and `u` separated by `s` seconds. The observed rate is `v = (u − a) × 3600 / s` percentage points per hour. At that rate, solving `u + v × d / 3600 = 100` gives `d = (100 − u) × s / (u − a)` seconds from `t`. Round once to the nearest second, ties upward, with a one-second minimum. The sustainable average to reset is `(100 − u) × 3600 / (R − t)`. It stays anchored to the reading. At view time, the displayed countdown subtracts `max(0, n − t)`. It disappears at its first deadline.
 
@@ -40,7 +40,7 @@ For a live projection strictly before its own reset, `secondsBeforeReset = R −
 The [history reader](../src/Engine/QuotaPatternHistory.swift) considers up to 84 completed local dates. Its compacted observations preserve endpoints, discontinuities and the first exhaustion within ten-minute buckets. History can train a model but cannot renew a current balance.
 
 1. The [model](../src/Engine/QuotaPattern.swift) forms same-cycle pairs at most one hour apart, excluding time already at 100%. It spreads each change across matching local hours in proportion to elapsed seconds. A change of two points over 30 minutes, ten before the hour and twenty after, contributes ⅔ and 1⅓ points. They sum to the original two.
-2. Each date and hour needs 900 observed seconds. At least seven dates, three observed hours and one point of use are required overall. A weekday/hour cell needs three matching dates. Each date contributes one rate. With five or more dates the typical value is 75% of the trimmed mean and 25% of the full mean. Each end loses `max(1, floor(count / 6))` observations for the trimmed mean.
+2. Each date and hour needs 900 observed seconds. At least seven dates, three observed hours and one point of use are required overall. A weekday/hour cell needs three matching dates, with at least one in the last 28 days. Each date contributes one rate. Its weight at age `d` local calendar days is `2^(−d/21)`. The average is the weighted sum divided by the sum of weights. With at least five dates we mix 25% of this rate and 75% of a winsorized rate. For the latter, clamp values outside ranks `k+1` through `count−k` to those boundaries, where `k = max(1, floor(count / 6))` and the first rank is 1. Keep the original date weights, including for clamped values. A constant series returns its exact rate to avoid a rounding change at an hour boundary.
 3. With `k` matching dates, the cell rate is `(k × typical(matching dates) + typical(all dates at that hour)) / (k + 1)`. Missing hours provide no votes. Observed flat intervals contribute zero.
 4. Starting at the latest reading, stop at each local hour boundary, depletion or reset. The recent-rate weight at elapsed second `s` is `w(s) = 0.9 × exp(−s / τ)`. The time constant `τ` is 1,800 seconds for 5h and 5,400 seconds for 7d. Integrate the blended rate over the elapsed interval as shown below. Without a cell, use recent pace alone.
 5. The producer requires at least 15 matched minutes and two-thirds matched time. Unmatched time may consume at most one third of the starting balance. A gap over three consecutive hours or an exhaustion inside an unmatched hour suppresses the personal estimate. An earlier limit at recent pace still appears as a warning. A forecast cannot extend the validity of its underlying readings.
@@ -75,22 +75,24 @@ The [chronological replay](../Tests/Portable/QuotaForecastReplayTests.swift) use
 
 For each duration, ten schedules and 16 seeds give 160 cases. They cover constant rates, scheduled breaks, a recurring day off, bursts, longer shifts, unexpected pauses, missing observations, idle time, corrections and unscheduled resets. The scenarios deliberately stress extremes. They have equal weight, and some are deterministic repetitions. They provide neither a population sample nor a confidence interval.
 
-* Each duration produced 128 forecasts out of 160 origins. The 16 idle and 16 corrected cases abstained. Of those 128 forecasts, 108 included a personal estimate and 20 used recent pace alone.
-* A later unannounced reset invalidated 16 targets. The 112 scorable cases per duration included 92 personal forecasts. Comparing errors only where a personal forecast appeared could favor a method that abstains more often. The tables show both the displayed estimate with fallback and a comparison on the same 92 matched cases.
+* Each duration produced 128 forecasts out of 160 origins. The 16 idle and 16 corrected cases abstained. Of those 128 forecasts, 107 short and 108 weekly cases included a personal estimate. The other 21 and 20 used recent pace alone.
+* A later unannounced reset invalidated 16 targets. The 112 scorable cases per duration included 91 short and 92 weekly personal forecasts. Comparing errors only where a personal forecast appeared could favor a method that abstains more often. The tables show both the displayed estimate with fallback and a comparison on the same matched cases within each window.
 * The time target is the earlier of actual exhaustion and the scheduled reset. An exact tie counts as reaching reset. The balance target is percentage points left just before reset, floored at zero. For error `e = predicted − observed`, bias is `Σe/n`, mean absolute error is `Σ|e|/n` and root mean square error is `√(Σe²/n)`. Positive time bias means later predictions. The [forecast evaluation reference](https://otexts.com/fpp3/accuracy.html) explains these measures.
 
 | Window and estimate | Cases | Time bias (h) | MAE (h) | RMSE (h) | Balance MAE (pp) | Correct limit outcomes |
 |---|---:|---:|---:|---:|---:|---:|
 | 5h recent | 112 | −1.051 | 1.120 | 1.415 | 15.547 | 56 |
-| 5h displayed | 112 | +0.001 | 0.599 | 0.997 | 11.233 | 80 |
-| 5h recent, matched only | 92 | −1.003 | 1.006 | 1.346 | 17.522 | 49 |
-| 5h personal, matched only | 92 | +0.277 | 0.373 | 0.764 | 12.270 | 73 |
+| 5h displayed | 112 | +0.004 | 0.594 | 0.996 | 11.237 | 80 |
+| 5h recent, matched only | 91 | −1.014 | 1.017 | 1.353 | 17.714 | 48 |
+| 5h personal, matched only | 91 | +0.285 | 0.371 | 0.766 | 12.409 | 72 |
 | 7d recent | 112 | −57.983 | 58.590 | 70.126 | 14.061 | 79 |
-| 7d displayed | 112 | −9.165 | 25.326 | 41.311 | 13.064 | 89 |
+| 7d displayed | 112 | −9.119 | 25.345 | 41.323 | 12.967 | 89 |
 | 7d recent, matched only | 92 | −56.699 | 56.699 | 69.617 | 16.030 | 66 |
-| 7d personal, matched only | 92 | +2.731 | 16.203 | 30.619 | 14.817 | 76 |
+| 7d personal, matched only | 92 | +2.788 | 16.227 | 30.638 | 14.699 | 76 |
 
-The displayed estimate missed 10 of 47 actual short limits and 7 of 69 weekly limits, with 22 and 16 false alarms respectively. Recent pace alone missed 2 and 0, with 54 and 33 false alarms. The balance between early warnings and late surprises matters. When shifts suddenly lengthened, the weekly estimate missed by 52.98 hours on average, compared with 21.00 hours for recent pace. That is why an earlier recent limit remains visible.
+The displayed estimate missed 10 of 47 actual short limits and 7 of 69 weekly limits, with 22 and 16 false alarms respectively. Recent pace alone missed 2 and 0, with 54 and 33 false alarms. The balance between early warnings and late surprises matters. When shifts suddenly lengthened, the weekly estimate missed by 52.99 hours on average, compared with 21.00 hours for recent pace. That is why an earlier recent limit remains visible.
+
+In 0.9.7, weighting recent dates more strongly moved mean absolute error by −0.005 h on five-hour cases and +0.019 h on weekly cases relative to 0.9.6. One short burst now crosses in an unsupported hour, which requires fallback to recent pace. These changes are mixed. An abrupt change in workload can still dominate any numerical improvement. The [day-ahead evaluation](plan-forecasts.md) measures a different target, observed percentage points per day.
 
 The observed gain over recent pace comes from using the existing schedule model. The frozen 0.9.2 and corrected 0.9.3 calculations had practically identical schedule errors. Displayed MAE changed from 0.59916 to 0.59920 hours for 5h, and 25.32546 to 25.32551 for 7d. The more accurate integration did not improve behavior prediction in this suite. Removing first-exhaustion intervals from training improved a steady trace but raised weekly MAE to 33.30 hours as coverage fell. Assigning zero to repeatedly flat hours without the usual cross-day averaging also increased weekly MAE. Both experiments were discarded.
 

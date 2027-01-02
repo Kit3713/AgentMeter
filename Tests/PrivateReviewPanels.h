@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Desktop/PrivateReview.h"
+#include "GlanceQtAccess.h"
 
 namespace PrivateReviewPanels {
 using namespace Dashboard::PrivateReview;
@@ -11,9 +12,10 @@ inline QJsonObject registration(const QString &reporter) {
     const auto key=QStringLiteral("am1_")+QString::fromLatin1(value.toBase64(QByteArray::Base64UrlEncoding));
     const auto pin=QString::fromLatin1(QCryptographicHash::hash(value,QCryptographicHash::Sha256).toHex());
     return {{"key",key},{"pin",pin},{"controller",actor},{"reporter",reporter},
-            {"preview",QStringLiteral("agentmeter manage approve-alerts %1 --expected-id %2 --recipient %3 --hours 1").arg(actor,reporter,key)}};
+            {"preview",QStringLiteral("agentmeter manage approve-alerts %1 --expected-id %2 --recipient %3 --hours 1 --notifications").arg(actor,reporter,key)}};
 }
 inline bool run() {
+    if (!GlanceQtAccess::run()) return false;
     const auto fail=[](int line){qWarning()<<"Private review fixture failed at line"<<line;return false;};
     const auto wait=[](auto done) {
         QDeadlineTimer deadline(5000);
@@ -57,9 +59,10 @@ inline bool run() {
     }
     const QJsonObject machine{{"host","test-peer"},{"selectionKey","test"},{"connection","ssh"},
         {"machineID",id},{"readRoute",true},{"fresh",true},{"mode","managed"},
+        {"version","0.9.7"},{"privateAlertsSupported",true},{"backgroundAlertsSupported",true},
         {"freshUntil",now()+50},{"enrolled",true},{"role","administrator"}};
     if (!Target(machine).available()) return fail(__LINE__);
-    for (const auto *key:{"host","machineID","role","enrolled","selectionKey","connection","mode","readRoute","fresh","freshUntil"}) {
+    for (const auto *key:{"host","machineID","role","enrolled","selectionKey","connection","mode","readRoute","fresh","freshUntil","version","privateAlertsSupported"}) {
         auto denied=machine;
         denied.remove(key);
         if (Target(denied).available()) return fail(__LINE__);
@@ -154,6 +157,11 @@ inline bool run() {
             button("Pair")->click();
             if (!wait([&]{return ready("Copy") && ready("CopyPreview") && ready("Fetch");}) ||
                 state->read || state->issued!=1) return fail(__LINE__);
+            auto *include=dialog.findChild<QCheckBox *>("privateIncludeNotifications");
+            if (!include || !include->isChecked() || !include->isVisible() ||
+                !dialog.testPreview().endsWith(" --notifications")) return fail(__LINE__);
+            include->setChecked(false);
+            if (dialog.testPreview().contains("--notifications")) return fail(__LINE__);
             const auto label=dialog.findChild<QLabel *>("alertFingerprint");
             if (!label || !label->isVisible() || !label->wordWrap()) return fail(__LINE__);
             const auto displayed=label->text().section('\n',-2);
@@ -398,6 +406,246 @@ inline bool run() {
         for (auto *label:dialog.findChildren<QLabel *>())
             if (label->text().contains("FOLLOW-FIXTURE-RAW")) return fail(__LINE__);
     }
+    // Only mocked signals and a deterministic clock drive these subscriptions.
+    // No real key provider, consent dialog, inventory or platform monitor runs.
+    struct BackgroundFixture {
+        std::atomic<qint64> time{now()};
+        std::atomic<int> starts{0},stops{0},local{0},remote{0},inventories{0},wrong{0};
+        std::atomic<bool> deny{false},signalOnly{false},changed{false},offline{false};
+        int banners=0,sounds=0;
+        std::atomic<int> lists{0},shared{0},unshared{0};
+    };
+    auto test=std::make_shared<BackgroundFixture>();
+    const auto read=[test,id](const Request &r)->QJsonObject {
+        if (r.operation=="monitor-stop") {++test->stops;return {};}
+        if (r.operation=="monitor-controllers" || r.operation=="monitor-share" || r.operation=="monitor-unshare") {
+            if (!r.host.isEmpty() || !r.session.isEmpty() || !r.recipient.isEmpty() || !r.bytes.isEmpty()) ++test->wrong;
+            const auto until=test->time.load()+40;
+            if (r.operation=="monitor-share") {
+                if (r.identity!=id) ++test->wrong;
+                ++test->shared;
+                return {{"shared",true},{"expiresAt",until}};
+            }
+            if (!r.identity.isEmpty()) ++test->wrong;
+            if (r.operation=="monitor-unshare") {++test->unshared;return {{"shared",false}};}
+            ++test->lists;
+            return {{"rows",QJsonArray{
+                QJsonObject{{"label","Test administrator"},{"id",id},{"expiresAt",until}},
+                QJsonObject{{"label","Expired"},{"id",QString(32,'b')},{"expiresAt",test->time.load()-1}},
+                QJsonObject{{"label","Invalid"},{"id","host"},{"expiresAt",until}}}}};
+        }
+        const bool peer=!r.host.isEmpty();
+        if (r.operation=="monitor-both" && !peer) ++test->starts;
+        else if (r.operation!="signal") ++test->wrong;
+        if (!r.bytes.isEmpty() || !r.recipient.isEmpty() || !r.session.isEmpty() ||
+            (peer && (r.host!="test-peer" || r.identity!=id)) || (!peer && !r.identity.isEmpty())) ++test->wrong;
+        if (peer) ++test->remote;
+        else ++test->local;
+        if (peer && test->deny) return {{"error","SIMULATED-ERROR"}};
+        const auto at=test->time.load();
+        QJsonObject reply{{"fresh",true},{"asOf",at},{"partial",false},{"canReview",!peer || !test->signalOnly},
+                          {"pending",true},{"token",QString(32,peer ? 'd' : test->changed ? 'f' : 'e')}};
+        if (peer) reply["expiresAt"]=at+100;
+        return reply;
+    };
+    const auto inventory=[test,machine] {
+        ++test->inventories;
+        return test->offline ? QJsonArray{} : QJsonArray{machine};
+    };
+    Notices watches;
+    watches.fixture(read,inventory,[test]{return test->time.load();});
+    watches.announce=[test](bool sound){++test->banners;if (sound) ++test->sounds;return true;};
+    const Target here(QJsonObject{});
+    const Target peer(machine);
+    NoticeBar bar(&watches);
+    bar.setAttribute(Qt::WA_DontShowOnScreen);
+    watches.changed=[&bar]{bar.display();};
+    watches.testPulse();
+    if (test->starts || test->remote || test->inventories || !bar.isHidden()) return fail(__LINE__);
+    watches.enable(here,true,true);
+    watches.enable(here,true,true);
+    if (!wait([&]{return test->banners==1;}) || test->starts!=1 || test->sounds || test->wrong ||
+        bar.isHidden() || !bar.trayAction->isVisible() || watches.firstPending()!="@local") return fail(__LINE__);
+    if (test->lists || test->shared || test->unshared) return fail(__LINE__);
+    Card card(&surface,{});
+    card.setAttribute(Qt::WA_DontShowOnScreen);
+    card.attach(&watches);
+    card.show();
+    watches.changed=[&]{bar.display();card.sync();};
+    card.findChild<QPushButton *>("privateOptions")->click();
+    auto *list=card.findChild<QPushButton *>("privateControllerList");
+    auto *choice=card.findChild<QComboBox *>("privateController");
+    auto *share=card.findChild<QPushButton *>("privateShare");
+    if (!list || !list->isEnabled() || !choice || !share || test->lists || test->shared) return fail(__LINE__);
+    list->click();
+    if (!wait([&]{return choice->count()==2;}) || !choice->currentData().isNull() || share->isEnabled() ||
+        test->lists!=1 || test->shared) return fail(__LINE__);
+    watches.share(QString(32,'b'));
+    if (watches.sharingBusy) return fail(__LINE__);
+    choice->setCurrentIndex(1);
+    if (!share->isEnabled()) return fail(__LINE__);
+    share->click();
+    if (!wait([&]{return !watches.sharingBusy;}) || watches.find("@local")->sharedUntil<=test->time ||
+        test->shared!=1 || !choice->isHidden() || !share->isHidden() || test->wrong) return fail(__LINE__);
+    list->click();
+    if (!wait([&]{return !watches.sharingBusy;}) || watches.find("@local")->sharedUntil ||
+        test->unshared!=1 || test->wrong) return fail(__LINE__);
+    card.hide();
+    watches.changed=[&bar]{bar.display();};
+    const auto first=watches.find("@local")->token;
+    for (auto *label:bar.findChildren<QLabel *>())
+        if (label->text().contains(first) || label->text().contains("Fixture category")) return fail(__LINE__);
+    test->time+=5;
+    watches.testPulse();
+    watches.testPulse();
+    if (!wait([&]{return watches.find("@local")->checked==test->time;} ) ||
+        test->local!=2 || test->banners!=1) return fail(__LINE__);
+    Backend mock=backend;
+    int prompts=0,lookups=0;
+    bool allow=false;
+    mock.fakeNow=[test]{return test->time.load();};
+    mock.fakeAuth=[&](Authorize complete){++prompts;complete(allow);};
+    mock.lookup=[&] {++lookups;return publicFixture();};
+    mock.invoke=[test,id](const Request &r)->QJsonObject {
+        const auto stamp=test->time.load();
+        if (r.operation=="stop") return {};
+        if (r.operation=="fetch") {
+            if (r.identity!=id || r.host!="test-peer" || r.recipient!=publicFixture() || !r.session.isEmpty()) ++test->wrong;
+            return {{"session",id},{"pending",true},{"fresh",true},{"asOf",stamp},{"expiresAt",stamp+100},
+                    {"sealed",QString::fromLatin1(QByteArray(384,'s').toBase64())}};
+        }
+        const bool peer=r.operation=="open";
+        if (peer ? (r.identity!=id || r.session!=id || r.bytes!="test-frame" || r.recipient!=publicFixture()) :
+            (r.operation!="monitor-open" || !r.identity.isEmpty() || !r.host.isEmpty() || !r.session.isEmpty())) ++test->wrong;
+        return {{"fresh",true},{"host",peer?"test-peer":"This computer"},{"asOf",stamp},{"expiresAt",stamp+60},
+                {"title","Title"},{"summary","Verified fixture"},{"note","Synthetic"},
+                {"rows",QJsonArray{QJsonObject{{"title","Fixture category"},{"value","Changed"},{"note","Synthetic"}}}}};
+    };
+    {
+        Dialog local(&surface,here,mock);
+        local.setAttribute(Qt::WA_DontShowOnScreen);
+        local.show();
+        auto *evidence=local.findChild<QLabel *>("privateEvidence");
+        local.beginReview(&watches);
+        if (!wait([&]{return prompts==1 && !local.testBusy();}) || !evidence->text().isEmpty() ||
+            watches.firstPending()!="@local") return fail(__LINE__);
+        allow=true;
+        local.findChild<QPushButton *>("privateReview")->click();
+        if (!wait([&]{return evidence->text().contains("Verified fixture");}) || prompts!=2 || lookups ||
+            !watches.firstPending().isEmpty() || !bar.isHidden()) return fail(__LINE__);
+        QEvent lost(QEvent::WindowDeactivate);
+        QCoreApplication::sendEvent(&local,&lost);
+        if (!evidence->text().isEmpty()) return fail(__LINE__);
+        local.hide();
+        if (test->stops) return fail(__LINE__);
+    }
+    test->time+=5;
+    watches.testPulse();
+    if (!wait([&]{return watches.find("@local")->checked==test->time;}) ||
+        !watches.firstPending().isEmpty() || test->banners!=1) return fail(__LINE__);
+    watches.setSound(true);
+    test->changed=true;
+    test->time+=5;
+    watches.testPulse();
+    if (!wait([&]{return test->banners==2;}) || test->sounds!=1) return fail(__LINE__);
+    watches.dismiss("@local",first);
+    if (watches.firstPending().isEmpty()) return fail(__LINE__);
+    watches.dismiss("@local",watches.find("@local")->token);
+    watches.enable(peer);
+    if (!wait([&]{return test->banners==3;}) || test->remote!=1 || test->inventories!=1 ||
+        test->sounds!=2 || watches.firstPending()!=id) return fail(__LINE__);
+    {
+        Dialog remote(&surface,peer,mock);
+        remote.setAttribute(Qt::WA_DontShowOnScreen);
+        remote.show();
+        auto *evidence=remote.findChild<QLabel *>("privateEvidence");
+        remote.beginReview(&watches);
+        if (!wait([&]{return evidence->text().contains("Verified fixture");}) || prompts!=3 || lookups!=1 ||
+            !watches.firstPending().isEmpty() || test->wrong) return fail(__LINE__);
+        test->time+=45;
+        remote.testPulse();
+        if (!evidence->text().isEmpty()) return fail(__LINE__);
+    }
+    test->signalOnly=true;
+    watches.testPulse();
+    if (!wait([&]{return watches.find(id)->checked==test->time;}) || test->remote!=2 ||
+        watches.find(id)->reviewable || test->banners!=3 || !watches.firstPending().isEmpty()) return fail(__LINE__);
+    {
+        Dialog signal(&surface,peer,mock);
+        signal.setAttribute(Qt::WA_DontShowOnScreen);
+        signal.show();
+        signal.beginReview(&watches);
+        QCoreApplication::processEvents();
+        if (signal.isVisible() || prompts!=3 || lookups!=1) return fail(__LINE__);
+    }
+    test->deny=true;
+    test->time+=30;
+    watches.testPulse();
+    if (!wait([&]{return watches.find(id)->interrupted;}) ||
+        watches.find(id)->live(test->time) || test->remote!=3 || test->banners!=3) return fail(__LINE__);
+    test->offline=true;
+    test->time+=30;
+    watches.testPulse();
+    if (!wait([&]{return test->inventories==4;}) || test->remote!=3) return fail(__LINE__);
+    watches.disable(id);
+    watches.disable("@local");
+    watches.testPulse();
+    if (!wait([&]{return test->stops==1;}) || test->wrong || test->starts!=1 || watches.reporters()) return fail(__LINE__);
+    // Older reporters accept the one-time protected workflow. Their
+    // preview language must never include the newer --notifications switch.
+    for (const auto *release:{"0.9.5","0.9.6"}) {
+        test->time=now();
+        auto older=machine;
+        older["freshUntil"]=test->time.load()+90;
+        older["version"]=release;
+        older["backgroundAlertsSupported"]=false;
+        const Target oldPeer(older);
+        if (!oldPeer.available() || oldPeer.notifications) return fail(__LINE__);
+        auto legacy=older;
+        legacy.remove("backgroundAlertsSupported");
+        if (Target(legacy).notifications) return fail(__LINE__);
+        watches.enable(oldPeer);
+        if (watches.find(id)) return fail(__LINE__);
+        Card oldCard(&surface,older);
+        oldCard.attach(&watches);
+        oldCard.show();
+        QCoreApplication::processEvents();
+        if (oldCard.findChild<QCheckBox *>("privateMonitor")->isVisible() ||
+            !oldCard.findChild<QLabel *>("privateAvailability")->text().contains("0.9.7")) return fail(__LINE__);
+        auto legacyOps=mock;
+        legacyOps.invoke=[read=mock.invoke,id](const Request &request) {
+            return request.operation=="recipient" ? registration(id) : read(request);
+        };
+        Dialog setup(&surface,oldPeer,legacyOps);
+        setup.setAttribute(Qt::WA_DontShowOnScreen);
+        setup.show();
+        auto *pair=setup.findChild<QPushButton *>("privatePair");
+        if (!pair || !pair->isEnabled()) return fail(__LINE__);
+        pair->click();
+        if (!wait([&]{return !setup.testBusy();}) || setup.findChild<QCheckBox *>("privateIncludeNotifications") ||
+            !setup.testPreview().endsWith("--hours 1") || setup.testPreview().contains("--notifications"))
+            return fail(__LINE__);
+        setup.findChild<QPushButton *>("privateFetch")->click();
+        if (!wait([&]{return !setup.testBusy();}) || !setup.findChild<QPushButton *>("privateReview")->isVisible())
+            return fail(__LINE__);
+        const auto before=prompts;
+        setup.findChild<QPushButton *>("privateReview")->click();
+        if (!wait([&]{return !setup.testBusy();}) || prompts!=before+1 ||
+            !setup.findChild<QLabel *>("privateEvidence")->text().contains("Verified fixture")) return fail(__LINE__);
+        setup.updateTarget(peer);
+        if (setup.isVisible()) return fail(__LINE__);
+    }
+    Notice synthetic;
+    QJsonObject sample{{"fresh",true},{"asOf",test->time.load()},{"pending",true},{"canReview",true},{"partial",false}};
+    if (synthetic.accept(sample,test->time) || !synthetic.interrupted) return fail(__LINE__);
+    sample["token"]=first;
+    if (!synthetic.accept(sample,test->time)) return fail(__LINE__);
+    sample["pending"]=false;
+    sample.remove("token");
+    synthetic.accept(sample,test->time);
+    if (synthetic.token!=first || !synthetic.dismiss(first)) return fail(__LINE__);
+    sample["asOf"]=test->time.load()-500;
+    if (synthetic.accept(sample,test->time) || !synthetic.interrupted) return fail(__LINE__);
     Authorize late;
     backend.fakeAuth=[&late](Authorize complete){late=std::move(complete);};
     Dialog pending(&surface,Target(machine),backend);

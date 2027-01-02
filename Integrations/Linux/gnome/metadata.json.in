@@ -1,0 +1,8 @@
+{
+    "name": "AgentMeter",
+    "uuid": "agentmeter@kit3713.github.io",
+    "description": "Read AI activity, quota windows, builds and machine usage in the panel. Requires the separately installed AgentMeter 0.9.7 CLI on PATH. It reads saved local or permitted Fleet summaries, with no network refresh.",
+    "shell-version": ["46", "47", "48", "49", "50", "51"],
+    "settings-schema": "org.gnome.shell.extensions.agentmeter",
+    "url": "https://github.com/Kit3713/AgentMeter"
+}

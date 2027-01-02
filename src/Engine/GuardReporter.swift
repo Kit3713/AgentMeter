@@ -13,7 +13,7 @@ final class GuardReporter {
   private var served:String?
 
   init(pin:String,options:GuardOptions = []) throws {
-    let setup = try IndexLease.withLock(FleetPolicy.file) { () -> (GuardReviewPermit,GuardPublicKey,[UInt8]) in
+    let setup = try IndexLease.withLock(FleetPolicy.file) { () -> (GuardReviewPermit,GuardPublicKey,[UInt8],GuardNotice.Publisher?) in
       guard let policy = try FleetPolicy.load(), let permit = policy.privateReview,
             options.supportedLocally, permit.scope == options else {
         throw GuardReviewPermit.unavailable
@@ -23,14 +23,17 @@ final class GuardReporter {
       let key = try GuardMailbox.localKey(permit)
       GuardMailbox.remove(GuardMailbox.inbox)
       GuardMailbox.remove(GuardMailbox.outbox)
-      return (permit,viewer,key)
+      let notices = permit.notifications == true
+        ? try GuardNotice.Publisher(policy:policy,actor:permit.actor,paired:permit,now:epoch()) : nil
+      return (permit,viewer,key,notices)
     }
-    (permit,recipient,key) = setup
+    let notices:GuardNotice.Publisher?
+    (permit,recipient,key,notices) = setup
     context = EngineContext.active
     let attention = GuardAttentionBook()
-    monitor = try GuardMonitor(expires:permit.expires,options:options) { [weak self] sample in
+    monitor = try GuardMonitor(expires:permit.expires,options:options,background:true) { [weak self] sample in
       guard let self else { return false }
-      return EngineContext.$active.withValue(self.context) { self.process(sample,book:attention) }
+      return EngineContext.$active.withValue(self.context) { self.process(sample,book:attention,notices:notices) }
     }
   }
 
@@ -38,12 +41,14 @@ final class GuardReporter {
   // GuardMonitor owns its own cleanup. Never take its lock during the
   // release of the callback's last temporary reference to this reporter.
 
-  private func process(_ sample:GuardObservation,book:GuardAttentionBook) -> Bool {
+  private func process(_ sample:GuardObservation,book:GuardAttentionBook,notices:GuardNotice.Publisher?) -> Bool {
     let now = sample.asOf
     guard let policy = try? FleetPolicy.load(), permit.current(in:policy,at:now) else {
+      notices?.stop()
       packets.removeAll()
       return false
     }
+    if let notices, !notices.observe(sample,policy:policy) { return false }
     book.observe(sample)
     if !packets.isEmpty { packets = packets.filter { $0.value.expires > now } }
     guard fm.fileExists(atPath:GuardMailbox.inbox.path),
@@ -67,7 +72,8 @@ final class GuardReporter {
         packet = reply
       } else {
         var clear = try GuardFrame.encode(sample,actor:permit.actor,target:permit.target,
-                                          permit:permit.revision,id:request.id,includeBasis:request.alertBasis == true)
+                                          permit:permit.revision,id:request.id,includeBasis:request.alertBasis == true,
+                                          includeHistory:request.alertHistory == true)
         let setup = request.alertFollow == "begin"
         let notice = setup ? try book.begin(id:request.id,now:now,limit:permit.expires) : nil
         if let notice { clear = try notice.wrapping(clear) }
@@ -99,9 +105,12 @@ final class GuardReporter {
   // profile or a process launched without the explicit watch arguments.
   private static let ownerLock = NSLock()
   private static var owner:GuardReporter?
+  private static var signalOwner:GuardMonitor?
   private static var attempted = false
   static func startIfRequested(_ args:[String]) throws {
-    guard let index = args.firstIndex(of:"--private-alerts") else { return }
+    let signalOnly = args.contains("--notify-controller")
+    guard let index = args.firstIndex(of:signalOnly ? "--notify-controller" : "--private-alerts") else { return }
+    try FleetHub.validateWatch(args)
     guard args.first == "watch", index+1 < args.count, !StorageDevices.isolated,
           CommandLine.arguments.dropFirst().filter({ $0 != "--json" }) == ["fleet"] + args else {
       throw GuardReviewPermit.unavailable
@@ -111,7 +120,14 @@ final class GuardReporter {
     guard !attempted else { return }
     attempted = true
     do {
-      owner = try GuardReporter(pin:args[index+1],options:GuardOptions(args))
+      if signalOnly {
+        let publisher = try GuardNotice.publisher(controller:args[index+1])
+        signalOwner = try GuardMonitor(expires:publisher.expires,options:GuardOptions(args),background:true) { sample in
+          publisher.observe(sample)
+        }
+      } else {
+        owner = try GuardReporter(pin:args[index+1],options:GuardOptions(args))
+      }
     } catch {
       // An expired optional review grant on service restart must not stop
       // normal collection or re-arm itself under a later policy.

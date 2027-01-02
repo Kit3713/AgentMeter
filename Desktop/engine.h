@@ -34,7 +34,7 @@ inline QJsonObject request(const QStringList &arguments, const QJsonObject &payl
                            void *reader = nullptr, void *owner = nullptr, AMVisitBucketV1 visit = nullptr)
 {
     auto spec = profile;
-    if (spec.isEmpty() && !qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME")) {
+    if (spec.isEmpty() && arguments.value(0)!="agent-access" && !qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME")) {
         spec = context(QDir::homePath(),QSettings().value("local").toString());
     }
     return invoke(arguments,payload,spec,cli,status,reader,owner,visit);
@@ -44,6 +44,16 @@ inline QJsonObject query(const QStringList &arguments, const QJsonObject &payloa
 {
     int status = 0;
     return request(arguments, payload, profile, false, &status);
+}
+// The policy check itself must not enumerate providers, read the index or
+// require an existing catalog. Fail closed against a mismatched engine.
+inline bool accessCheck(const QStringList &arguments, bool continued=false, bool service=false)
+{
+    int status=2;
+    const QJsonObject payload{{"arguments",QJsonArray::fromStringList(arguments)},
+                              {"continued",continued},{"service",service}};
+    const auto result=invoke({"agent-access-check"},payload,{},false,&status);
+    return !status && result.value("allowed").toBool();
 }
 inline bool handles(const QStringList &arguments)
 {

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap3 com rescap">
+  <Identity Name="Kit3713.AgentMeter.Widgets" Publisher="CN=AgentMeter contributors"
+            Version="0.9.7.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>AgentMeter Widgets</DisplayName>
+    <PublisherDisplayName>AgentMeter contributors</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22621.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources><Resource Language="en-us"/></Resources>
+  <Applications>
+    <Application Id="App" Executable="AgentMeter.Widgets.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="AgentMeter Widgets"
+          Description="Saved AI activity, build impact and plan windows on the Windows Widgets Board."
+          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
+          BackgroundColor="transparent" AppListEntry="none"/>
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="AgentMeter.Widgets.exe" Arguments="-RegisterProcessAsComServer"
+                DisplayName="AgentMeter Widgets">
+              <com:Class Id="361D89A6-7618-4BD7-A229-1C33B3E5D47B" DisplayName="AgentMeter Widgets"/>
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension Name="com.microsoft.windows.widgets" DisplayName="AgentMeter"
+              Id="AgentMeterWidgets" PublicFolder="Public" Description="Cached AI activity and plan windows">
+            <uap3:Properties>
+              <WidgetProvider>
+                <ProviderIcons><Icon Path="Assets\Square44x44Logo.png"/></ProviderIcons>
+                <Activation><CreateInstance ClassId="361D89A6-7618-4BD7-A229-1C33B3E5D47B"/></Activation>
+                <Definitions>
+                  <Definition Id="AgentMeterOverview" DisplayName="AgentMeter overview"
+                      Description="See agents waiting for you, build impact, local AI or Fleet coverage."
+                      AllowMultiple="true" IsCustomizable="true">
+                    <Capabilities>
+                      <Capability><Size Name="medium"/></Capability>
+                      <Capability><Size Name="large"/></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png"/></Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Overview.png" DisplayAltText="Example of an agent waiting, busy agents and the time of the saved reading."/>
+                      </Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="AgentMeterPlans" DisplayName="AgentMeter plan windows"
+                      Description="See remaining allowances, plan periods and reset times across your computers."
+                      AllowMultiple="true" IsCustomizable="true">
+                    <Capabilities>
+                      <Capability><Size Name="medium"/></Capability>
+                      <Capability><Size Name="large"/></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png"/></Icons>
+                      <Screenshots>
+                        <Screenshot Path="Assets\Plans.png" DisplayAltText="Example of two plan windows with partially depleted logos, percentages and reset times."/>
+                      </Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                </Definitions>
+              </WidgetProvider>
+            </uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>

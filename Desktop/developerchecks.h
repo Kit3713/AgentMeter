@@ -4,6 +4,7 @@
 #include "diagnosticreports.h"
 #include "privacyreport.h"
 #include "PrivateReview.h"
+#include "accesspanel.h"
 
 namespace Dashboard {
 
@@ -32,6 +33,7 @@ private:
     int view=0;
     QPointer<PrivacyReport> access;
     PrivateReview::Card *privateAlerts;
+    ProgramAccess::Card *programAccess;
     void progress() {
         const bool waiting=actions.busy && actions.report.isEmpty();
         if (!waiting) {
@@ -673,13 +675,21 @@ public:
         privateAlerts=new PrivateReview::Card(this,machine);
         privateAlerts->hide();
         stack->addWidget(privateAlerts);
+        programAccess=new ProgramAccess::Card(this,machine);
+        programAccess->hide();
+        stack->addWidget(programAccess);
         actions.changed=[this]{redraw();};
         actions.progress=[this]{progress();};
         progress();
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     }
+    void monitor(PrivateReview::Notices *owner) {privateAlerts->attach(owner);}
+    void syncNotices() {privateAlerts->sync();}
     void updatePrivateTarget(const QJsonObject &machine) {
-        if (isSecurity()) privateAlerts->updateTarget(machine);
+        if (isSecurity()) {
+            privateAlerts->updateTarget(machine);
+            programAccess->describe(machine);
+        }
     }
     void setView(int value) {
         if (view!=value) actions.cancelToolReview();
@@ -688,6 +698,7 @@ public:
         view=qBound(0,value,Security);
         if (switching) {
             privateAlerts->setVisible(isSecurity());
+            programAccess->setVisible(isSecurity());
             setAccessibleName((isSecurity() ? tr("Security & Privacy for %1"):tr("Diagnostics for %1")).arg(actions.name));
             activity->setAccessibleName(isSecurity() ? tr("Checking AI privacy"):tr("Checking diagnostics"));
             if (isVisible()) actions.start(isSecurity());

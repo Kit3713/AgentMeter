@@ -10,6 +10,7 @@ struct FleetInspection:Codable {
   var unavailable:Issue?
   var permissions:[String]?
   var quotaPace:Bool?
+  var quotaHours:Bool?
   var resourceScope:Bool?
   var retainedStorage:Bool?
   var energyBudget:Bool?
@@ -156,6 +157,7 @@ struct FleetInspection:Codable {
               MCPPackageReference(rawValue:$0.value) != nil }) else { return false }
     }
     if let quotaPace { guard quotaPace, query.supportsQuotaPace else { return false } }
+    if let quotaHours { guard quotaHours, query.supportsQuotaHours, quotaPace == true else { return false } }
     if let resourceScope { guard resourceScope, query.supportsResourceScope else { return false } }
     if let retainedStorage { guard retainedStorage, query.supportsRetainedStorage else { return false } }
     if let energyBudget { guard energyBudget, query.supportsEnergyBudget else { return false } }
@@ -171,6 +173,7 @@ struct FleetInspection:Codable {
   func matches(_ request:FleetRequest,at:Int,now:Int) -> Bool {
     query == request.tool && actor == request.actor && target == request.target &&
       (quotaPace == nil || quotaPace == request.quotaPace) &&
+      (quotaHours == nil || quotaHours == request.quotaHours) &&
       (resourceScope == nil || resourceScope == request.resourceScope) &&
       (retainedStorage == nil || retainedStorage == request.retainedStorage) &&
       (energyBudget == nil || energyBudget == request.energyBudget) &&
@@ -241,6 +244,10 @@ struct FleetInspection:Codable {
         guard snapshot.valid(platform:platformName,now:now) else { throw FleetTools.corrupt }
         payload["aiPrivacy"] = snapshot.json
       }
+      if query.explainQuota, request.quotaHours != true, var days = payload["days"] as? ObjectMap {
+        days["hours"] = nil
+        payload["days"] = days
+      }
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
         expiry = min(expiry,cutoff)
       }
@@ -256,6 +263,7 @@ struct FleetInspection:Codable {
     return Self(actor:request.actor,target:request.target,query:query,grant:grant.revision,
                 sampledAt:now,expiresAt:expiry,platform:platformName,version:AM_VERSION,
                 data:data,unavailable:issue,permissions:include ? Self.privacyScopes : query.combinedScopes,quotaPace:request.quotaPace,
+                quotaHours:request.quotaHours,
                 resourceScope:request.resourceScope,retainedStorage:request.retainedStorage,
                 energyBudget:request.energyBudget,aiPrivacy:include ? true:nil,powerEvidence:issue == nil ? power:nil,
                 devicePowerScopes:issue == nil ? scopes:nil,labEnergy:issue == nil ? labEnergy:nil,
@@ -270,6 +278,9 @@ struct FleetInspection:Codable {
     guard valid(at:now), unavailable == nil, actor == binding.actor, target == binding.target,
           !query.liveOnly || source == "live", query.allowed(for:binding.device.role),
           var object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
+    if query.explainQuota, quotaHours != true, (object["days"] as? ObjectMap)?["hours"] != nil {
+      throw FleetTools.corrupt
+    }
     let evidence = object.removeValue(forKey:"aiPrivacy")
     var review:AIPrivacyEvidence?
     if aiPrivacy == true {

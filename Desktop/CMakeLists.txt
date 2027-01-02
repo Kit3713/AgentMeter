@@ -62,7 +62,7 @@ endif()
 
 # Both entry points link one reader, sampler, quota policy and query implementation.
 qt_add_library(MeterEngine STATIC ../SharedCore/FleetSetup.c ../SharedCore/PhoneServer.c cli.cpp live.h limits.h meter.h meter.cpp counters.cpp)
-target_sources(MeterEngine PRIVATE testprofile.cpp testprofile.h)
+target_sources(MeterEngine PRIVATE testprofile.cpp testprofile.h ../SharedCore/QuotaMark.c)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(MeterEngine PRIVATE ../SharedCore/LinuxStorageIO.c ../SharedCore/LinuxRuntime.c)
 endif()

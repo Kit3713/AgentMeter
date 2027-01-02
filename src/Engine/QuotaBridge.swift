@@ -150,6 +150,10 @@ enum QuotaBridge {
       if let pace {
         row["pace"] = pace.json
         row["paceDisplay"] = pace.display(at:now)
+        if let forecast = GlanceForecast.window(pace,at:now) {
+          row["forecast"] = forecast.text
+          row["forecastUntil"] = forecast.validUntil
+        }
       }
       if value.minutes == 10080,
          let plan = QuotaPolicy.noFiveHourCap(value.provider, five:nil, week:value, now:now) {

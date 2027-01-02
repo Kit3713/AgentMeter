@@ -74,7 +74,8 @@ struct EngineContext: Sendable {
 
   /// Qt keeps its existing settings file. Map profile labels and immutable keys
   /// here before the same LogReader and Archive used on the Mac touch a file.
-  init(desktop spec: [String: Any], quotasOnly: Bool = false, skipUsageArchive: Bool = false) throws {
+  init(desktop spec: [String: Any], quotasOnly: Bool = false, skipUsageArchive: Bool = false,
+       keepFleetFolder: Bool = false) throws {
     func directory(_ raw: Any?) throws -> URL {
       guard let path = raw as? String, path.utf8.count <= 32768, !path.utf8.contains(0),
             (path as NSString).isAbsolutePath else { throw EngineFailure("Invalid profile directory.") }
@@ -112,7 +113,9 @@ struct EngineContext: Sendable {
     }
     // Rendering a plan window must not enumerate usage folders or open SQLite.
     if quotasOnly {
-      self.init(home:root, support:location, sources:list, quotaStorage:try spec["quotaStorage"].map(directory),
+      self.init(home:root, support:location, sources:list,
+                fleetFolder:keepFleetFolder ? try spec["fleetFolder"].map(directory) : nil,
+                quotaStorage:try spec["quotaStorage"].map(directory),
                 quotasOnly:true)
       return
     }

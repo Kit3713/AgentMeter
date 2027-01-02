@@ -89,6 +89,7 @@ inline int cli(QStringList args) {
             if (!history.isEmpty()) result["localHistory"]=history;
             if (!message.isEmpty()) QTextStream(stderr)<<message<<Qt::endl;
         }
+        if (watch && !Engine::accessCheck({},false,true)) result={};
         const auto bytes=QJsonDocument(result).toJson(QJsonDocument::Compact);
         QFile output;
         if (!output.open(stdout,QIODevice::WriteOnly) || output.write(bytes)!=bytes.size() ||

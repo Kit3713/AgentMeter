@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0">
+    <kcfgfile name=""/>
+    <group name="General">
+        <entry name="target" type="String"><default>@local</default></entry>
+        <entry name="preset" type="Int"><default>0</default></entry>
+        <entry name="provider" type="Int"><default>0</default></entry>
+        <entry name="windowIndex" type="Int"><default>0</default></entry>
+        <entry name="paletteIndex" type="Int"><default>0</default></entry>
+        <entry name="showPercentage" type="Bool"><default>true</default></entry>
+        <entry name="summaryOnly" type="Bool"><default>false</default></entry>
+        <entry name="hideIdle" type="Bool"><default>false</default></entry>
+        <entry name="showReset" type="Bool"><default>false</default></entry>
+    </group>
+</kcfg>

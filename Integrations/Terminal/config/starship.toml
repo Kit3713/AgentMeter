@@ -1,0 +1,9 @@
+# Merge with your existing configuration. Starship escapes output by default.
+[custom.agentmeter]
+description = "Saved AI activity"
+when = true
+shell = ["/bin/sh"]
+command = 'exec "$HOME/.local/bin/agentmeter-terminal" --target @local --preset attention --hide-idle'
+format = '[$output]($style) '
+style = 'bold cyan'
+unsafe_no_escape = false

@@ -3,7 +3,7 @@ import Foundation
 /// No listener. A dedicated SSH key's forced command supplies the actor on the
 /// target. A normal shell receiving "manage exchange" has no such command.
 struct FleetRequest: Codable, Equatable {
-  enum Kind: String, Codable { case preview, apply, status, sync, inspect, privateReview = "private-review" }
+  enum Kind: String, Codable { case preview, apply, status, sync, inspect, notice, privateReview = "private-review" }
   // An absent format requests the original 0.8.0 report shape. A 0.8.0
   // reporter ignores this optional field and returns that shape as usual.
   enum InspectionFormat:Int,Codable { case expanded = 2 }
@@ -23,6 +23,9 @@ struct FleetRequest: Codable, Equatable {
   // 0.8.1 understands only format 2. Its decoder ignores an unfamiliar
   // sibling field and returns its original quota windows unchanged.
   var quotaPace:Bool?
+  // Older controllers validate the exact nested days schema. Only send
+  // aggregate hour cells for an explicitly selected account explanation.
+  var quotaHours:Bool?
   // A controller must understand the distinction between an empty process
   // scan and missing counters before a reporter sends the status.
   var resourceScope:Bool?
@@ -52,9 +55,15 @@ struct FleetRequest: Codable, Equatable {
   // "begin" requests a private attention check. Subsequent calls carry
   // only the public ID of that verified report, never its in-memory key.
   var alertFollow:String?
+  // Only a new encrypted fetch can request the longer observation history.
+  var alertHistory:Bool?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
+    if let alertHistory, !alertHistory || kind != .privateReview || alertCheck != nil || alertFollow != nil {
+      return false
+    }
+    if kind == .notice && actor == target { return false }
     if kind == .privateReview {
       guard let alertPin, GuardPublicKey.validPin(alertPin), actor != target,
             alertBasis != false,alertCheck.map(GuardPublicKey.validPin) != false else { return false }
@@ -85,6 +94,7 @@ struct FleetRequest: Codable, Equatable {
         guard quotaPace, inspectionFormat == .expanded, tool.supportsQuotaPace else { return false }
       }
       if tool.explainQuota && quotaPace != true { return false }
+      if let quotaHours, !quotaHours || !tool.supportsQuotaHours { return false }
       if let resourceScope {
         guard resourceScope, inspectionFormat == .expanded, tool.supportsResourceScope else { return false }
       }
@@ -109,7 +119,7 @@ struct FleetRequest: Codable, Equatable {
       return actor != target && change == nil && recover == nil && since == nil && until == nil
         && !usage && details == nil
     }
-    guard tool == nil, inspectionFormat == nil, quotaPace == nil, resourceScope == nil,
+    guard tool == nil, inspectionFormat == nil, quotaPace == nil, quotaHours == nil, resourceScope == nil,
           retainedStorage == nil, energyBudget == nil, aiPrivacy == nil, toolUpdates == nil, inspectAgy == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
@@ -162,6 +172,7 @@ struct FleetResponse: Codable {
   var toolDenied: Bool?
   var archiveBusy: Bool?
   var alertEnvelope:GuardEnvelope?
+  var notice:GuardNotice.Receipt?
 
   init(_ request: FleetRequest, now: Int) {
     schema = 1
@@ -172,7 +183,7 @@ struct FleetResponse: Codable {
   }
 
   private func bound(to request:FleetRequest, now:Int) -> Bool {
-    (request.kind == .privateReview || alertEnvelope == nil) &&
+    (request.kind == .privateReview || alertEnvelope == nil) && (request.kind == .notice || notice == nil) &&
       schema == 1 && id == request.id && actor == request.actor && target == request.target &&
       at >= request.at - 10 && at <= now + 10
   }
@@ -195,6 +206,10 @@ struct FleetResponse: Codable {
 
   func matches(_ request: FleetRequest, now: Int) -> Bool {
     guard detailDenied == nil, toolDenied == nil, archiveBusy == nil, bound(to:request,now:now) else { return false }
+    if request.kind == .notice {
+      return request.valid && ticket == nil && page == nil && inspection == nil &&
+        notice?.valid(for:request,now:max(now,at)) == true
+    }
     if request.kind == .privateReview {
       return request.valid && ticket == nil && page == nil && inspection == nil &&
         alertEnvelope?.matches(request,now:max(now,at)) == true

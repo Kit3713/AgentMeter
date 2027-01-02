@@ -1,0 +1,11 @@
+{
+    "target": {"type":"entry","default":"@local","description":"Computer (@local, @fleet or a saved nickname)"},
+    "preset": {"type":"combobox","default":0,"description":"View","options":{"Needs attention":0,"Plan limits":1,"Build activity":2,"Local AI":3,"Fleet summary":4}},
+    "provider": {"type":"combobox","default":0,"description":"Panel plan","options":{"First available":0,"Codex":1,"Claude":2,"Antigravity":3,"Antigravity + Claude":4}},
+    "windowIndex": {"type":"combobox","default":0,"description":"Window","options":{"First available":0,"5 hours":1,"7 days":2}},
+    "paletteIndex": {"type":"combobox","default":0,"description":"Colors","options":{"Color to black and white":0,"Color to gray":1,"Mint":2,"Sky":3,"Amber":4,"High contrast":5}},
+    "percentage": {"type":"switch","default":true,"description":"Show remaining percentage beside the plan logo"},
+    "showReset": {"type":"switch","default":false,"description":"Show plan reset times"},
+    "hideIdle": {"type":"switch","default":false,"description":"Hide when all sources report idle"},
+    "summaryOnly": {"type":"switch","default":false,"description":"Show only the summary in the panel"}
+}

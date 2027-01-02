@@ -156,7 +156,37 @@ bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource)
         machineMenu->hide();
     }
     if (!choose("test-headless") || !shared() || !concealed() || currentPage!=Page::Agents ||
-        !reportedUsage->text().contains("82,104") || widgetAction->isVisible()) return fail(__LINE__);
+        !reportedUsage->text().contains("82,104") || !widgetAction->isVisible()) return fail(__LINE__);
+    // A saved local custom layout must disappear immediately on opening the
+    // machine widget, even if the headless source has no readable metrics.
+    const auto previousWidget=glanceSettings;
+    const auto widgetVisible=panel.isVisible();
+    widgetAction->click();
+    if (!panel.isVisible() || !panel.windowTitle().contains("test-headless") ||
+        !tray.toolTip().contains("test-headless") || tray.toolTip().contains("This computer") ||
+        !panelCosts->isHidden() || !panelCosts->text().isEmpty() || !panelState->text().isEmpty() ||
+        badgeReading(1)>=0 || badgeReading(2)>=0 || badgeReading(3)>=0 ||
+        glanceReader.report.target.scope!="machine" || glanceReader.report.target.host!="test-headless" ||
+        !glanceReader.report.target.valid || glanceSettings.scope!="dashboard") return fail(__LINE__);
+    for (auto *label:std::as_const(widgets))
+        if (!label->isHidden() || !label->text().isEmpty() || !label->toolTip().isEmpty()) return fail(__LINE__);
+    const auto priorLayouts=savedLayouts;
+    Glance::Layout sampleLayout;
+    sampleLayout.name="Private fixture";
+    if (!savedLayouts.put(sampleLayout)) return fail(__LINE__);
+    setPresentation(true);
+    showLayouts();
+    if (!presenting || !readout->isHidden() || !panel.windowTitle().contains("Presentation mode") ||
+        tray.toolTip().contains("test-headless") || traySignature!="hidden" ||
+        glanceMenu.status->text().contains("test-headless") || !panelCosts->isHidden()) return fail(__LINE__);
+    for (auto *action:layoutMenu->actions()) if (action->text().contains("Private fixture")) return fail(__LINE__);
+    for (auto *action:std::as_const(lines))
+        if (action->text().contains("test-headless") || action->text().contains("82,104")) return fail(__LINE__);
+    savedLayouts=priorLayouts;
+    setPresentation(false);
+    if (!panel.windowTitle().contains("test-headless") || readout->isHidden()) return fail(__LINE__);
+    panel.setVisible(widgetVisible);
+    applyGlance(previousWidget);
     for (const auto &section : Dashboard::sections()) for (const auto &item : section.tabs) {
         if (item.page==Page::Machines || item.page==Page::Management) continue;
         navigate(item.page);

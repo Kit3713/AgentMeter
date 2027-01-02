@@ -1,6 +1,15 @@
 import Foundation
 
 extension QuotaPace {
+  /// A provisional rate is eligible only on the same comparable segment
+  /// used by recent(). Never let it trigger alerts or become training data.
+  var earlySeconds:Int? {
+    guard state == "insufficient", samples >= 2, asOf-from >= 60, startUsedPct < usedPct else { return nil }
+    let amount = QuotaPolicy.amounts(from:startUsedPct,to:usedPct)
+    guard amount.spent/amount.scale >= 0.1, amount.left > 0,
+          let seconds = Int(exactly:(amount.left*Double(asOf-from)/amount.spent).rounded()) else { return nil }
+    return max(1,seconds)
+  }
   /// Positive separation between the projected limit and this same
   /// window's reset. Both instants are fixed at the time of observation.
   static func secondsBeforeReset(asOf:Int,reset:Int,remaining:Int) -> Int? {
@@ -133,6 +142,9 @@ enum QuotaGuidance {
                                  "reset":sooner.pace.reset,"remainingSeconds":sooner.deadline-sooner.pace.asOf]
       }
     }
+    if let seconds = first.pace?.earlySeconds {
+      result["earlySeconds"] = seconds
+    }
     if weeklyOnly { result["weeklyOnly"] = true }
     if !hasAll { result["missingWindow"] = true }
     if let other = active.first(where:{ $0.minutes != first.minutes }) {
@@ -173,7 +185,15 @@ enum QuotaGuidance {
       title = guidance["coverage"] as? String == "full" ? "Lasts to reset · \(span) window" : "\(span) lasts to reset"
       notes.append(guidance["basis"] as? String == "pattern" ? "Usual pattern" : "Recent pace")
     case "idle": title = "No recent change"
-    case "insufficient": title = "Learning pace"
+    case "insufficient":
+      title = "Learning pace"
+      if let seconds = integer(guidance,"earlySeconds"),seconds > max(0,now-asOf),
+         seconds <= 86_400_000 {
+        let early = seconds < reset-asOf ?
+          "Early estimate · About " + duration(seconds-max(0,now-asOf)) + " left" :
+          "Early estimate · Reset first"
+        notes.insert(early,at:0)
+      }
     default: return nil
     }
     if rate > 0 { notes.append(QuotaPace.budget(rate)) }

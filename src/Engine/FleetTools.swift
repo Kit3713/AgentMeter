@@ -457,6 +457,7 @@ enum FleetTools {
       FleetToolUpgrade.supports(binding.report?.agentMeterVersion)
     let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,
                               tool:query,inspectionFormat:.expanded,quotaPace:query.supportsQuotaPace ? true : nil,
+                              quotaHours:query.supportsQuotaHours ? true : nil,
                               resourceScope:query.supportsResourceScope ? true : nil,
                               retainedStorage:query.supportsRetainedStorage ? true : nil,
                               energyBudget:query.supportsEnergyBudget ? true : nil,

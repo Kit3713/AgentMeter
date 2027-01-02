@@ -462,7 +462,7 @@ final class GuardReviewTests:XCTestCase {
       let proposal = try XCTUnwrap(bound["preview"] as? String)
       let parts = proposal.components(separatedBy:" ")
       XCTAssertEqual(parts,["agentmeter","manage","approve-alerts",controller,"--expected-id",machine,
-                            "--recipient",key.encoded,"--hours","1"])
+                            "--recipient",key.encoded,"--hours","1","--notifications"])
       XCTAssertThrowsError(try GuardDesktop.request("recipient",host:peer.id,identity:controller,recipient:key.modulus))
       XCTAssertThrowsError(try key.preview(controller:machine,reporter:machine))
       XCTAssertThrowsError(try key.preview(controller:controller+" ",reporter:machine))

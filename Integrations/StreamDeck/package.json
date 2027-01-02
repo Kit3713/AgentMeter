@@ -1,0 +1,23 @@
+{
+  "name": "agentmeter-stream-deck",
+  "version": "0.9.7",
+  "description": "Saved AgentMeter readings for Stream Deck keys",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.9"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.8",
+    "esbuild": "0.28.2",
+    "pngjs": "7.0.0"
+  }
+}

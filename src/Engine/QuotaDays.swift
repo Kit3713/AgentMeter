@@ -12,6 +12,14 @@ enum QuotaDays {
   static let limit = QuotaPatternHistory.days
   static let tokenLimit = 60_000
 
+  /// One local clock hour across completed dates. The per-date contributions
+  /// never leave the reporter. A measured zero and a missing hour differ.
+  struct Hour:Codable,Equatable {
+    var days = 0
+    var coveredSeconds = 0
+    var points:Double?
+  }
+
   struct Series:Codable {
     var minutes:Int, asOf:Int, reset:Int?, validUntil:Int?
     var historical:Bool
@@ -21,6 +29,7 @@ enum QuotaDays {
     var pairs:[Int], coveredSeconds:[Int], points:[Double?]
     var tokens:[Int?]?
     var tokensPartial:Bool?
+    var hours:[Hour]?
     var limited:Bool
     var count:Int { pairs.count }
 
@@ -48,6 +57,7 @@ enum QuotaDays {
       lastObservation = sample.time
       let intervals = QuotaPattern.intervals(samples,through:sample,calendar:calendar,splitHours:false)
       var index = 0
+      var completed = [Range<Int>]()
       for interval in intervals {
         while index < count && interval.from >= starts[index+1] { index += 1 }
         // Do not divide an unknown cross-midnight change between dates.
@@ -55,7 +65,43 @@ enum QuotaDays {
         coveredSeconds[index] += interval.until-interval.from
         pairs[index] += 1
         points[index] = (points[index] ?? 0) + interval.points
+        if index < count-1 { completed.append(interval.from..<interval.until) }
       }
+      hours = Self.hours(samples,through:sample,calendar:calendar,completed:completed)
+    }
+
+    private static func hours(_ samples:[Sample],through sample:Sample,calendar:Calendar,
+                              completed:[Range<Int>]) -> [Hour] {
+      var result = Array(repeating:Hour(),count:24)
+      guard !completed.isEmpty else { return result }
+      var index = 0
+      var day:Int?
+      var cells = Array(repeating:Hour(),count:24)
+      // As in the personal pattern, repeated local hours count as a single
+      // date. Require a quarter-hour of elapsed evidence on that date.
+      func flush() {
+        for h in cells.indices where cells[h].coveredSeconds >= 900 {
+          result[h].days += 1
+          result[h].coveredSeconds += cells[h].coveredSeconds
+          result[h].points = (result[h].points ?? 0) + (cells[h].points ?? 0)
+        }
+      }
+      for part in QuotaPattern.intervals(samples,through:sample,calendar:calendar,splitHours:true) {
+        // Split only a whole measured pair accepted for a completed day
+        // above. Exclude both halves of any cross-midnight change.
+        while index < completed.count && completed[index].upperBound <= part.from { index += 1 }
+        guard index < completed.count else { break }
+        guard completed[index].lowerBound <= part.from, part.until <= completed[index].upperBound,
+              cells.indices.contains(part.hour) else { continue }
+        if day != part.day {
+          if day != nil { flush(); cells = Array(repeating:Hour(),count:24) }
+          day = part.day
+        }
+        cells[part.hour].coveredSeconds += part.seconds
+        cells[part.hour].points = (cells[part.hour].points ?? 0) + part.points
+      }
+      flush()
+      return result
     }
 
     func valid(at now:Int) -> Bool {
@@ -87,7 +133,34 @@ enum QuotaDays {
               (0...QuotaExplanation.maxTokens).contains(tokens?[i] ?? 0) else { return false }
         total += n
       }
-      return total <= QuotaPatternHistory.pointLimit
+      guard total <= QuotaPatternHistory.pointLimit else { return false }
+      guard let hours else { return true } // Legacy reporter
+      guard hours.count == 24 else { return false }
+      let completed = (0..<(count-1)).filter { coveredSeconds[$0] >= 900 }
+      // At a fall-back transition a repeated hour may exceed 3,600 seconds.
+      // Bound it by both the day's measured coverage and actual extra time.
+      let capacity = completed.map { i in
+        min(coveredSeconds[i],3600+max(0,starts[i+1]-starts[i]-86400))
+      }.sorted(by:>)
+      let available = completed.reduce(0) { $0 + coveredSeconds[$1] }
+      let allowance = completed.reduce(0.0) { $0 + (points[$1] ?? 0) }
+      var elapsed = 0, spent = 0.0
+      for hour in hours {
+        if hour.days == 0 {
+          guard hour.coveredSeconds == 0 && hour.points == nil else { return false }
+          continue
+        }
+        guard hour.days > 0, hour.days <= completed.count,
+              hour.coveredSeconds >= hour.days*900, hour.coveredSeconds <= capacity.prefix(hour.days).reduce(0,+),
+              let value = hour.points, value.isFinite, value >= 0,
+              value <= Double(hour.coveredSeconds)*100 else { return false }
+        elapsed += hour.coveredSeconds
+        spent += value
+      }
+      // Hour splitting and day aggregation sum the same nonnegative values
+      // in different orders. No error budget is needed for an observed zero.
+      let tolerance = allowance*Double.ulpOfOne*Double(total+24)*4
+      return elapsed <= available && spent <= allowance+tolerance
     }
 
     var wire:ObjectMap {
@@ -98,7 +171,15 @@ enum QuotaDays {
 
     static func decode(_ input:ObjectMap) -> Self? {
       let allowed:Set<String> = ["minutes","asOf","reset","validUntil","historical","lastObservation","firstDay","starts",
-                                 "pairs","coveredSeconds","points","tokens","tokensPartial","limited"]
+                                 "pairs","coveredSeconds","points","tokens","tokensPartial","limited","hours"]
+      if let value = input["hours"] {
+        guard let cells = value as? [ObjectMap], cells.count == 24, cells.allSatisfy({ cell in
+          Set(cell.keys).isSubset(of:["days","coveredSeconds","points"]) &&
+          QuotaPolicy.number(cell["days"]) as? Int != nil &&
+          QuotaPolicy.number(cell["coveredSeconds"]) as? Int != nil &&
+          (cell["points"] == nil || QuotaPolicy.number(cell["points"]) != nil)
+        }) else { return nil }
+      }
       let values = input.filter { allowed.contains($0.key) }
       guard JSONSerialization.isValidJSONObject(values), let bytes = try? JSONSerialization.data(withJSONObject:values),
             bytes.count <= 12_288 else { return nil }
@@ -243,6 +324,7 @@ enum QuotaDays {
     result["weekdays"] = names.indices.map { index in
       row(names[index],dates.filter { weekday($0) == index },average:true)
     }
+    result["forecast"] = PlanForecast.display(data)
     return result
   }
 }

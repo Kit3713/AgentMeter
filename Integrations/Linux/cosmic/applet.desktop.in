@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AgentMeter
+Comment=Review agent activity, build measurements and plan limits in the COSMIC panel
+Icon=utilities-system-monitor
+Exec="@CMAKE_INSTALL_FULL_LIBEXECDIR@/agentmeter-cosmic"
+Terminal=false
+StartupNotify=false
+Categories=COSMIC;
+Keywords=COSMIC;AgentMeter;
+NoDisplay=true
+X-CosmicApplet=true

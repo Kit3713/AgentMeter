@@ -227,6 +227,7 @@ final class PrivacyMonitor: @unchecked Sendable {
     guard watch else { throw EngineFailure(help) }
     var remaining = count
     while true {
+      try AgentAccess.cli(["privacy"] + args,repeatSample:true)
       let result = try DeveloperDiagnostics.run(args,now:epoch())
       guard let report = result["privacy"] as? ObjectMap,let monitor = report["monitor"] as? ObjectMap else {
         throw EngineFailure("Privacy comparison unavailable.",2)

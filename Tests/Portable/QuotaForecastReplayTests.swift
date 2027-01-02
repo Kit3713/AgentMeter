@@ -126,6 +126,7 @@ final class QuotaForecastReplayTests:XCTestCase {
           switch regime {
           case .steady:
             XCTAssertEqual(summary.eligible,16)
+            XCTAssertEqual(summary.personal,16)
             // The final sample of a training cycle is capped at 100%.
             // Its time is an upper bound on the true crossing. A steady
             // trace can still err by part of that observation interval.
@@ -142,9 +143,11 @@ final class QuotaForecastReplayTests:XCTestCase {
         }
         XCTAssertEqual(total.origins,160)
         XCTAssertEqual(total.eligible,128)
-        XCTAssertEqual(total.personal,108)
+        // The age-weighted model now places one burst crossing in an
+        // unsupported hour. Keep the recent-rate fallback for that origin.
+        XCTAssertEqual(total.personal,short ? 107:108)
         XCTAssertEqual(total.displayed.hours.count,112)
-        XCTAssertEqual(total.matched.hours.count,92)
+        XCTAssertEqual(total.matched.hours.count,short ? 91:92)
         XCTAssertEqual(total.displayed.hours.count,total.recent.hours.count)
         XCTAssertEqual(total.matched.hours.count,total.onMatched.hours.count)
         XCTAssertEqual(total.displayed.hits+total.displayed.falseAlarms+total.displayed.missedLimits,

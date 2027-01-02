@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dashboardtheme.h"
+#include "glancemark.h"
 #include "quotapace.h"
 #include <QtWidgets>
 #include <functional>
@@ -83,6 +84,7 @@ class Strip final : public QWidget {
     struct Window {
         QFrame *card;
         QLabel *allowance, *reset, *pace, *detail, *source;
+        Dashboard::Glance::Bar *bar;
     };
     QHBoxLayout *pair = new QHBoxLayout;
     QLabel *caption = new QLabel;
@@ -108,8 +110,10 @@ class Strip final : public QWidget {
             box->addWidget(item);
             return item;
         };
+        auto *bar=new Dashboard::Glance::Bar(frame);
+        body->addWidget(bar);
         Window view{frame,label(head,"Allowance"),label(head,"Reset",true),label(body,"Pace"),
-                    label(body,"Evidence",true),label(body,"Source",true)};
+                    label(body,"Evidence",true),label(body,"Source",true),bar};
         view.reset->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         head->setStretch(0,5);
         head->setStretch(1,6);
@@ -176,6 +180,10 @@ public:
     void set(const QString &account,const QJsonObject &shortWindow,const QJsonObject &longWindow,qint64 now) {
         setAccessibleName(tr("Current plan allowance for %1 on this computer").arg(account));
         const Reading shortReading(shortWindow,now), longReading(longWindow,now);
+        const auto index=Accounts::index(account);
+        const int kind=index<0 ? (account=="Grok" ? 4 : -1) : Accounts::all().at(index).kind;
+        five.bar->set(kind,shortReading.measured ? shortWindow["remainingPct"].toDouble(-1) : -1);
+        week.bar->set(kind,longReading.measured ? longWindow["remainingPct"].toDouble(-1) : -1);
         display(five,tr("5h"),shortReading);
         display(week,tr("Weekly"),longReading);
         auto guidance = QuotaPace::guidance(shortWindow,now);

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "agentmeter",
+  "title": "AgentMeter",
+  "description": "Check waiting agents, expired timers, plan allowances and build load for this Mac, a saved computer or Fleet.",
+  "author": "agentmeter-local",
+  "license": "MIT",
+  "private": true,
+  "version": "0.9.7",
+  "icon": "agentmeter.png",
+  "platforms": ["macOS"],
+  "categories": ["Developer Tools", "Productivity"],
+  "commands": [
+    {
+      "name": "attention",
+      "title": "Check AgentMeter",
+      "description": "See what needs attention and switch between allowances, build load, local AI and Fleet coverage.",
+      "keywords": ["waiting", "timers", "allowance", "quota", "codex", "claude", "fleet", "build"],
+      "mode": "view"
+    },
+    {
+      "name": "menu-bar",
+      "title": "Show AgentMeter in Menu Bar",
+      "description": "Check a saved reading in the menu bar and open the corresponding AgentMeter view.",
+      "mode": "menu-bar",
+      "disabledByDefault": true
+    }
+  ],
+  "preferences": [
+    {
+      "name": "target",
+      "title": "Default Computer",
+      "description": "Where to look when opening Check AgentMeter and the menu bar.",
+      "type": "dropdown",
+      "required": true,
+      "default": "local",
+      "data": [
+        { "title": "This Mac", "value": "local" },
+        { "title": "Saved Computer", "value": "machine" },
+        { "title": "Fleet including this Mac", "value": "fleet" }
+      ]
+    },
+    {
+      "name": "machine",
+      "title": "Saved Computer",
+      "description": "The nickname of a computer already available in AgentMeter Fleet. Leave blank to omit the computer.",
+      "placeholder": "builder",
+      "type": "textfield",
+      "required": false
+    },
+    {
+      "name": "menuPreset",
+      "title": "Menu Bar View",
+      "description": "Choose the readings shown when opening the optional menu bar item.",
+      "type": "dropdown",
+      "required": true,
+      "default": "attention",
+      "data": [
+        { "title": "Attention", "value": "attention" },
+        { "title": "Allowances", "value": "quota" },
+        { "title": "Build Load", "value": "build" },
+        { "title": "Local AI", "value": "local" },
+        { "title": "Fleet Coverage", "value": "fleet" }
+      ]
+    }
+  ],
+  "scripts": {
+    "build": "ray build -e dist -o dist --non-interactive",
+    "dev": "ray develop",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": { "node": ">=22.22.2" },
+  "dependencies": {
+    "@raycast/api": "2.18.1",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

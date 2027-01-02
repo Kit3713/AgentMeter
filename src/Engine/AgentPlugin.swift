@@ -101,7 +101,15 @@ struct AgentPlugin {
         return Self.error(-32602,"Expected a tool name and typed arguments.",id:id)
       }
       do {
-        let result = try AgentTools.call(name,params["arguments"] as? ObjectMap ?? [:],now:now)
+        let values = params["arguments"] as? ObjectMap ?? [:]
+        try AgentTools.validate(name,values)
+        let scope = values["machine"] != nil ? "machine" : (values["fleet"] as? Bool == true ? "fleet" : "local")
+        do { try AgentAccess.authorize(.init(source:"mcp",scope:scope,verb:name),now:now) }
+        catch {
+          return success(["isError":true,"content":[["type":"text",
+            "text":"AgentMeter tool access is restricted or unavailable on this computer."]]])
+        }
+        let result = try AgentTools.call(name,values,now:now)
         let bytes = try JSONSerialization.data(withJSONObject:result,options:[.withoutEscapingSlashes,.sortedKeys])
         guard bytes.count <= Self.outputLimit else { throw EngineFailure("Narrow the scope or shorten the requested history.",2) }
         return success(["content":[["type":"text","text":String(decoding:bytes,as:UTF8.self)]],
