@@ -23,7 +23,8 @@ enum AgentAccessFiles {
     var record = passwd(), result:UnsafeMutablePointer<passwd>?
     var buffer = [CChar](repeating:0,count:65_536)
     let home = try buffer.withUnsafeMutableBufferPointer { bytes -> String in
-      guard getpwuid_r(geteuid(),&record,bytes.baseAddress,bytes.count,&result) == 0,
+      guard let address = bytes.baseAddress,
+            getpwuid_r(geteuid(),&record,address,bytes.count,&result) == 0,
             result != nil, let directory = record.pw_dir,
             let home = String(validatingUTF8:directory), home.hasPrefix("/"),home != "/" else {
         throw AgentAccess.unavailable

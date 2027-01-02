@@ -15,14 +15,20 @@ enum StorageDeviceDaemon {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier:"en_US_POSIX")
     formatter.calendar = Calendar(identifier:.gregorian)
-    formatter.timeZone = zone
+    // Parse the literal fields in UTC. Calendar resolves them in the
+    // reporter's zone, including aliases that DateFormatter cannot bridge.
+    let utc = TimeZone(secondsFromGMT:0)!
+    formatter.timeZone = utc
     formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
     formatter.isLenient = false
     let timestamp = String(fields[0].dropLast())
-    guard let time = formatter.date(from:timestamp), formatter.string(from:time) == timestamp else { return nil }
+    guard let fieldsDate = formatter.date(from:timestamp), formatter.string(from:fieldsDate) == timestamp else { return nil }
     var calendar = Calendar(identifier:.gregorian)
+    calendar.timeZone = utc
+    let match = calendar.dateComponents([.year,.month,.day,.hour,.minute,.second],from:fieldsDate)
     calendar.timeZone = zone
-    let match = calendar.dateComponents([.year,.month,.day,.hour,.minute,.second],from:time)
+    guard let time = calendar.date(from:match),
+          calendar.dateComponents([.year,.month,.day,.hour,.minute,.second],from:time) == match else { return nil }
     let start = time.addingTimeInterval(-86_400)
     guard calendar.nextDate(after:start,matching:match,matchingPolicy:.strict,repeatedTimePolicy:.first) == time,
           calendar.nextDate(after:start,matching:match,matchingPolicy:.strict,repeatedTimePolicy:.last) == time

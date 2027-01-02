@@ -16,6 +16,12 @@ Start with a task below, then jump to the [eight sections](#dashboard-and-comman
 
 Read the [community research behind 0.9.0](usage-research-0.9.md), the [0.9.1 power checks on three platforms](verification-0.9.1.md) and the [Fleet connection evaluation](fleet-transport-research.md).
 
+## While the dashboard is closed
+
+In the 0.9.7 preview, keep the app running and select a [pinned view](widgets.md). Choose **Build** to follow a compiler, **Plan limits** for allowance and time estimates or **Attention** for waiting agents. Your panel can display a different computer from the open dashboard.
+
+Check an allowance with `agentmeter glance --preset quota`. Use `--machine builder` to read the latest permitted report for that machine or `--fleet` for the aggregate. A [remaining-allowance rule](watchdog-timers.md#let-me-know-when-quota-comes-back) waits for an observed balance. [Private warnings](private-alerts.md) have a separate opt-in and never send evidence to the menu or a CLI reader.
+
 ## Trace a build
 
 In the [synthetic build test](../Tests/storage.py), a coding agent writes 24 GB and its compiler writes 1,176 GB across eight builds. The child accounts for 98% of the observed 1,200 GB. Only 24 minutes were observed that day. This cannot tell you how many files survived, how many bytes reached flash, or what happened during the missing hours.
@@ -87,7 +93,7 @@ Open **Settings → Appearance** on any desktop. Pick four Agents metrics, choos
 
 **Activity → Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Usage → Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Both dashboards can include linked child processes in CPU, memory and I/O. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
 
-On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
+On macOS, customize **Settings → Menu bar & widgets**. Choose providers, the maximum number to show, percentages, a quota palette, two menu readings and four desktop readings. Right-click the menu bar for quick actions and saved layouts. Hiding a logo or switching to Presentation mode leaves the collector running.
 
 **Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Settings → Sources and pricing → API prices…** and `--prices`.
 

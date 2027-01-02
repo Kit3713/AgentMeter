@@ -53,23 +53,34 @@ struct MacNoticeGate {
     movement = AMGlanceActivity()
     wentQuiet = false
   }
-  private var sample = 0,cutoff = 0
-  private var waiting:Int?
+  private var sample = 0
+  private var waits = AMGlanceWait()
   private var timers:(expired:Int,until:Int,deadline:Int?)?
-  mutating func observe(_ report:MacGlance?,now:Int) -> (waiting:Bool,expired:Bool) {
+
+  // A gap invalidates the comparison, but it does not undo a banner
+  // already sent for this pin. Keep the same cooldown as the Qt client.
+  mutating func pause() {
+    resetActivity()
+    am_glance_wait_pause(&waits)
+    sample = 0
+    timers = nil
+  }
+
+  mutating func observe(_ report:MacGlance?,now:Int,notifyWaiting:Bool = true,repeatWait:Bool = false,
+                        allowRoutine:Bool = true) -> (waiting:Bool,expired:Bool) {
     guard let report,report.current(at:now),let stamp = report.sampled,let end = report.validUntil else {
-      self = Self()
+      pause()
       return (false,false)
     }
-    if pin != report.pin || stamp < sample { self = Self() }
-    let currentWait = report.waitingComplete ? report.waiting:nil
+    if pin != report.pin { self = Self() }
+    else if stamp < sample { pause() }
+    let currentWait = report.waitingComplete && allowRoutine ? report.waiting:nil
     wentQuiet = am_glance_activity_observe(&movement,Int64(report.activityAt ?? 0),Int64(end),Int64(now),
       Int32(exactly:report.busy ?? -1) ?? -1,Int32(exactly:currentWait ?? -1) ?? -1)
-    let newWait = now < cutoff && (currentWait ?? 0) > (waiting ?? Int.max)
+    let count = notifyWaiting ? currentWait:nil
+    let newWait = am_glance_wait_update(&waits,Int32(exactly:count ?? -1) ?? -1,Int64(now),Int64(end),repeatWait)
     pin = report.pin
     sample = stamp
-    cutoff = end
-    waiting = currentWait
     // A reporter returning to a partial Fleet can raise the sum without
     // another timer firing. Require full coverage on both sides of the change.
     if report.pin.fleet && report.state != "fresh" {
@@ -215,6 +226,8 @@ final class WatchdogNotices:NSObject,UNUserNotificationCenterDelegate {
 struct MacNotificationSettings:View {
   @AppStorage("noticeResumeAt") private var resume = 0
   @AppStorage("noticeSound") private var sound = false
+  @AppStorage("notifyWaiting") private var notifyWaiting = false
+  @AppStorage("repeatWaiting") private var repeatWaiting = false
   @AppStorage("noticeBackgroundOnly") private var backgroundOnly = false
   var body:some View {
     VStack(alignment:.leading,spacing:10) {
@@ -222,7 +235,11 @@ struct MacNotificationSettings:View {
       Label("Notifications",systemImage:"bell").font(.headline)
       WatchdogNotificationToggle(title:"Local watchdogs")
       WatchdogNotificationToggle(key:"notifyWaiting",title:"New waiting agents in the pinned view",
-        hint:"Only a confirmed increase in waiting agents triggers a banner.")
+        hint:"Alerts start after a clear reading changes to waiting. At most one every 15 minutes.")
+      if notifyWaiting {
+        Toggle("Remind me every 30 minutes while still waiting",isOn:$repeatWaiting)
+          .padding(.leading,18)
+      }
       WatchdogNotificationToggle(key:"notifyPinnedTimers",title:"New expired timers in a remote or Fleet pin",
         hint:"Fleet counts include this computer. A higher current count can trigger a banner.")
       WatchdogNotificationToggle(key:"notifyQuiet",title:"Activity goes quiet after sustained work",

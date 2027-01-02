@@ -1,21 +1,21 @@
 # AgentMeter · Task manager for AI coding agents
 
-**Trace a busy compiler back to the agent that launched it.** Watch tokens, plan limits, estimated costs, CPU, memory, disk writes and power across Claude Code, Codex, Antigravity and local models.
+**Keep your agents in view without leaving the editor.** Monitor Claude Code, Codex, Antigravity and local AI from your menu bar, tray or desktop. Trace a busy compiler to its agent and compare tokens, plan limits, CPU, memory, disk writes and power.
 
 [![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
 [![macOS, Windows and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 [![Open good first issues](https://img.shields.io/github/issues/Kit3713/AgentMeter/good%20first%20issue?label=good%20first%20issues&color=59e5c2)](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
 
-**Before a heavy build** · Check your remaining allowance with `agentmeter -q`, or [let Claude Code or Codex check it over MCP](#before-the-next-build).
+**[Preview the 0.9.7 widgets](docs/widgets.md)** · [Download the current app](#install-the-app-and-cli) · [Check a plan with `agentmeter -q`](#before-the-next-build)
 
-[![The AgentMeter desktop showing a busy Codex session, Claude Code usage, plan limits, token traffic and CPU activity with demonstration data](docs/images/dashboard.png)](https://kit3713.github.io/AgentMeter/)
+[![AgentMeter 0.9.7 Mac panel with sample data. The Mac menu bar shows four plan balances. The pinned panel shows four busy agents and one waiting.](website/static/widgets/share.png)](docs/widgets.md)
 
-**[Download for macOS, Windows or Linux](docs/installation.md)** · [Wiki](https://github.com/Kit3713/AgentMeter/wiki) · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Security and privacy](https://kit3713.github.io/AgentMeter/security/) · [Full audit](docs/measurement-audit.md)
+**[Download for macOS, Windows or Linux](docs/installation.md)** · [Wiki](https://github.com/Kit3713/AgentMeter/wiki) · [Try the dashboard](https://kit3713.github.io/AgentMeter/#dashboard-demo) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Security and privacy](https://kit3713.github.io/AgentMeter/security/) · [Full audit](docs/measurement-audit.md) · [Icon credits](Logos/LICENSE)
 
 ## Install the app and CLI
 
-Choose the command for your computer or use the [direct downloads](#install-095). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
+Choose the command for your computer or use the [direct downloads](#direct-downloads). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
 
 **macOS 14+ on Apple silicon** · Homebrew
 
@@ -50,6 +50,14 @@ For [Windows CLI only](bucket/README.md#cli-only), use the standalone package. C
 
 [Homebrew tap](https://github.com/Kit3713/homebrew-tap) · [Scoop packages](bucket/README.md) · [Setup and removal](docs/installation.md#package-managers)
 
+## Open the dashboard
+
+In the **0.9.7 preview**, save a layout for builds, hide pinned readings in presentation mode or get an “Activity went quiet” notification. Check the job result separately. [Widget guide](docs/widgets.md) · [Terminal guide](docs/terminal-widgets.md) · [Design research](docs/desktop-widgets-research.md)
+
+Open a computer to inspect its sessions, plan limits and resource use. [Desktop guide](docs/desktop-guide.md) · [Plan forecasts](docs/plan-forecasts.md)
+
+[![The AgentMeter desktop showing a busy Codex session, Claude Code usage, plan limits, token traffic and CPU activity with demonstration data](docs/images/dashboard.png)](https://kit3713.github.io/AgentMeter/#dashboard-demo)
+
 ## Before the next build
 
 Open AgentMeter, choose your usage sources and put the [CLI on your PATH](docs/installation.md). Check plan balances and recent activity in one line.
@@ -76,7 +84,7 @@ claude mcp add --transport stdio --scope user agentmeter -- agentmeter mcp
 codex mcp add agentmeter -- agentmeter mcp
 ```
 
-The client may share tool results with its model. [Review permissions and removal](docs/agent-plugins.md).
+The client may share tool results with its model. [Review plugin permissions](docs/agent-plugins.md) or [restrict CLI and MCP access and review hourly counts](docs/agent-access.md).
 
 <a id="windows-linux-and-macos-downloads"></a>
 <a id="get-started"></a>
@@ -84,6 +92,8 @@ The client may share tool results with its model. [Review permissions and remova
 <a id="build-from-source"></a>
 
 **Help test the mobile beta** · [Android](https://github.com/Kit3713/AgentMeter/issues/25) · [Google Play enrollment](https://github.com/Kit3713/AgentMeter/issues/24) · [iPhone and iPad](https://github.com/Kit3713/AgentMeter/issues/26) · [Project boards](https://github.com/Kit3713/AgentMeter/projects)
+
+<a id="direct-downloads"></a>
 
 ## Install 0.9.6
 
@@ -116,11 +126,12 @@ Both screenshots show the real desktop clients with synthetic records. No privat
 
 | I want to… | Start here |
 |---|---|
+| Know when my allowance recovers | [Remaining quota alerts](docs/watchdog-timers.md#let-me-know-when-quota-comes-back) · [Forecast accuracy](docs/audit-quotas.md) |
 | Find a session or stuck child process | [Desktop and CLI](docs/desktop-guide.md) · [Execution tree](docs/execution.md) |
 | Estimate when a plan will run out | [Plans](docs/plan-forecasts.md) · [Accounts](docs/installation.md#multiple-accounts) · [Costs](docs/finance.md) |
 | Compare local models | [Ollama and other runtimes](docs/local-models.md) · [Model lab](docs/laboratory.md) · [Power](docs/power.md) |
 | Ask an agent to watch a threshold | [CLI reference](docs/agent-cli.md) · [Watchdogs](docs/watchdog-timers.md) |
-| Review private alerts locally or in Fleet Connect | [Security & Privacy in 0.9.5](docs/security-0.9.5.md) · [Private alerts for a headless server](docs/private-alerts.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
+| Review private alerts locally or in Fleet Connect | [Background warning rules](docs/security-0.9.7.md) · [Private alerts for a headless server](docs/private-alerts.md) · [Project board](https://github.com/users/Kit3713/projects/1) |
 | Review AI activity or update a tool | [Privacy](docs/ai-privacy.md) · [Update Center](docs/verified-updates.md) |
 | Check a reading | [Counting](docs/counting.md) · [OS counters](docs/counters.md) · [GPU](docs/gpu.md) · [Audit and error bounds](docs/measurement-audit.md) |
 

@@ -86,7 +86,11 @@ enum FleetDisplay {
       var timer = form("Set a timer",["preview",alias,"timer-set"],
                        condition + " " + FleetChange(operation:.timerSet).description,
                        [field("Duration (1s to 30d)",default:"15m")])
-      timer["metrics"] = capabilities.contains(.insights) ? TimerCommand.catalog(on:platform) : []
+      let remaining = !remote || TimerWatch.supportsRemaining(version)
+      timer["metrics"] = capabilities.contains(.insights) ? TimerCommand.catalog(on:platform,includeRemaining:remaining) : []
+      if !remaining && capabilities.contains(.insights) {
+        timer["effect"] = (timer["effect"] as? String ?? "") + " " + TimerWatch.remainingRequirement
+      }
       forms.append(timer)
       task(.timerCheckIn,"Check in on a timer",[field("Active timer ID")])
       task(.timerCancel,"Cancel a timer",[field("Active timer ID")])

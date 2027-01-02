@@ -14,7 +14,9 @@ const escapeText = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replace
 
 export const pages = [
   {route:'/', file:'home', title:'AgentMeter by Kit3713 · AI task manager for Claude Code and Codex',
-    description:'Track Claude Code, Codex, Antigravity and local LLMs on macOS, Windows and Linux. Monitor token use, quotas, CPU, memory and power. Trace disk writes to builds.'},
+    description:'Check Claude Code, Codex and local AI from the menu bar, tray or desktop. Track quotas, CPU, disk writes and power on macOS, Windows and Linux.'},
+  {route:'/widgets/',file:'widgets',name:'Widgets',title:'AI usage widgets for Mac, Windows and Linux · AgentMeter',
+    description:'Preview Codex, Claude Code and Antigravity quota icons. Explore menu bar, system tray and desktop widgets, KDE, PowerToys and terminal examples.'},
   {route:'/measurements/',file:'measurements',name:'How we measure',title:'How AgentMeter measures AI power, disk writes and token use',
     description:'Check how AgentMeter counts tokens, estimates AI energy and attributes disk writes on macOS, Windows and Linux. Explore a worked example with missing readings.'},
   {route:'/security/',file:'security',name:'Security',title:'AI agent security and monitoring coverage · AgentMeter',
@@ -48,7 +50,8 @@ export function searchHead(page){
   if (page.missing) return '<meta name="robots" content="noindex">'
   const url=publicURL(page.route)
   const site=publicURL('/')
-  const social=publicURL('/share.png')
+  const showcase=page.file==='widgets'||page.file==='home'
+  const social=publicURL(showcase?'/widgets/share.png':'/share.png')
   const webID=site+'#website'
   const links=crumbs(page)
   const graph=[
@@ -91,7 +94,9 @@ export function searchHead(page){
     '@type':'ListItem',position:i+1,name:c.name,item:publicURL(c.route)
   }))})
   const data=JSON.stringify({'@context':'https://schema.org','@graph':graph}).replaceAll('<','\\u003c')
-  const imageAlt='AgentMeter showing an example of AI agent activity on one computer'
+  const imageAlt=showcase?
+    'AgentMeter Mac menu bar and desktop panel with sample quotas, one agent waiting and four busy':
+    'AgentMeter showing an example of AI agent activity on one computer'
   const og={'site_name':'AgentMeter',url,title:page.title,description:page.description,type:graph[1]['@type']==='TechArticle'?'article':'website',
     image:social,'image:width':'1200','image:height':'630','image:alt':imageAlt}
   const twitter={card:'summary_large_image',title:page.title,description:page.description,image:social,'image:alt':imageAlt}
@@ -126,6 +131,7 @@ export function textIndex(){
     '',
     ...guides.map(g=>'- ['+g.title+']('+publicURL(guideURL(g))+')'),
     '- [How we measure AI activity]('+publicURL('/measurements/')+')',
+    '- [Widget gallery, interactive quota icons and terminal examples]('+publicURL('/widgets/')+')',
     '- [AI agent security, snapshot coverage and offline tests]('+publicURL('/security/')+')',
     '- [Setup and troubleshooting]('+publicURL('/support/')+')',
     '- [Privacy and sharing]('+publicURL('/privacy/')+')',

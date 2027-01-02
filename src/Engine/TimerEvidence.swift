@@ -64,6 +64,7 @@ enum TimerEvidence {
     var start:Int? = nil
     var reset:Int? = nil
     var gap = 90
+    var boundary:Int? = nil
     var lastActivity:Int? = nil
     var interrupted = false
     var stale = false
@@ -72,7 +73,7 @@ enum TimerEvidence {
     func observation(_ timer:WatchdogTimer,_ watch:TimerWatch,now:Int) -> TimerObservation {
       let anchor = timer.checkedAt
       if let prior = timer.observation, let end = prior.through, prior.valid, end > (through ?? 0),
-         through != nil || (absent && TimerEvidence.live == nil),
+         through != nil || (absent && TimerEvidence.live == nil && !watch.watchesRemaining),
          now-end <= 90, end >= anchor, end <= now, (prior.reset ?? Int.max) > now,
          prior.state == "observing" || prior.state == "clear" {
         // A status read can see a disk snapshot older than the last direct
@@ -96,7 +97,7 @@ enum TimerEvidence {
       if !interrupted, let prior = timer.observation, prior.valid, prior.state == "observing",
          prior.source == source, prior.reset == reset, let beginning = prior.since, let end = prior.through,
          beginning >= anchor, through >= end, through-end <= gap,
-         !(watch.metric.hasPrefix("quota-") || watch.metric == "tokens-today") || (prior.value ?? value) <= value {
+         continuous(watch,previous:prior,value:value,through:through) {
         since = min(since,beginning)
       }
       if let lastActivity { since = max(since,lastActivity) }
@@ -106,6 +107,18 @@ enum TimerEvidence {
       return TimerObservation(state:trigger ? "triggered":"observing",since:since,through:through,
                               value:idle ? Double(elapsed):value,triggeredAt:trigger ? through:nil,
                               source:source,reset:reset)
+    }
+
+    private func continuous(_ watch:TimerWatch,previous:TimerObservation,value:Double,through:Int) -> Bool {
+      guard let old = previous.value else { return false }
+      // Consumption lowers remaining allowance. A refill, correction at the
+      // same timestamp or changed reset cannot carry a prior hold forward.
+      if watch.watchesRemaining {
+        if let boundary, let since = previous.since, since < boundary { return false }
+        return value <= old && (previous.through != through || value == old)
+      }
+      if watch.metric.hasPrefix("quota-") || watch.metric == "tokens-today" { return value >= old }
+      return true
     }
   }
 
@@ -167,10 +180,26 @@ enum TimerEvidence {
       if let speed = pace.pointsPerHour { value = speed }
       else if pace.state == "idle" { value = 0 }
       else { return missing }
-    } else { value = sample.used }
+    } else { value = watch.watchesRemaining ? TimerWatch.remaining(used:sample.used) : sample.used }
     // The longest normal automatic check is five minutes, plus one
     // collector tick. A longer silence cannot prove a sustained condition.
-    return Signal(source:"quota",through:sample.time,value:value,reset:sample.reset,gap:360,
+    let gap = 360
+    var boundary:Int?
+    if watch.watchesRemaining {
+      // A refill followed by more usage can look like ordinary consumption
+      // at the two endpoints. Do not bridge a known intervening correction.
+      let begin = sample.time-gap
+      let earlier = read?.timerHistory(sample,since:begin) ?? meter?.retainedQuotaSamples(sample) ?? []
+      var previous:Sample?
+      let points = earlier.filter { $0.time >= begin && $0.time <= sample.time && QuotaPolicy.valid($0) }
+      for point in points.sorted(by:{ $0.time < $1.time }) + [sample] {
+        if point.beginsPaceInterval == true { boundary = point.time }
+        if let previous, QuotaPace.newInterval(point,after:previous) ||
+            (point.time == previous.time && point.used != previous.used) { boundary = point.time }
+        previous = point
+      }
+    }
+    return Signal(source:"quota",through:sample.time,value:value,reset:sample.reset,gap:gap,boundary:boundary,
                   interrupted:sample.beginsPaceInterval == true)
   }
 

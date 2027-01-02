@@ -34,7 +34,7 @@ The journal does not store command arguments, prompts, paths, names, machine IDs
 | Platform | Protection of the new hourly files |
 | --- | --- |
 | macOS and Linux | The owner gets a private directory with mode `0700` and files with mode `0600`. These files are not individually encrypted by AgentMeter. |
-| Windows | The directory inherits the local application-data folder’s permissions. New production slots use Windows account encryption through DPAPI. A protection failure does not fall back to an unencrypted file. |
+| Windows | The directory inherits the local application-data folder’s permissions. New production slots use Windows account encryption through [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). A protection failure does not fall back to an unencrypted file. |
 
 These safeguards limit ordinary access through AgentMeter. They do not turn an agent running under your OS account into a separate user. Such software may still read or change files, call application libraries, use previous binaries or access other applications’ records. Windows account encryption shares that account boundary. Existing archives, logs and caches are unchanged. For stronger isolation, run untrusted tools under a separate account or in an isolated environment without access to the monitored profile.
 

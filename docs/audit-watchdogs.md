@@ -44,6 +44,7 @@ acknowledgment are independent.
 | `ai-watts` | Estimated direct local + client watts + both child-process buckets. |
 | `local-watts` | Estimated local runtime watts + local child watts. Both power rules require a valid sample, full system and attribution coverage and no partial flag. A measured host total leaves these shares estimated. |
 | `quota-used` | Observed percent of a 5-hour or 7-day allowance used. Never derive this from tokens. |
+| `quota-left` | 100 minus the observed percent used in the selected 5-hour or 7-day allowance. Uses the same provider, profile binding and freshness requirements as `quota-used`. |
 | `quota-burn` | `3,600 × (end percent − start percent) / elapsed seconds`, in percentage points per hour. A measured idle interval gives zero. An unavailable or insufficient trend gives no comparison. |
 | `tokens-today` | Fresh input + cached input + output since the reporter's local midnight. Include today's latest observation and end the streak at the next local midnight. Calendar days can change length. |
 | `tokens-minute` | The same sum over `[e − 60, e)`, where `e = stamp − stamp % 60` and `stamp` is the latest accepted index or meter cutoff. A record exactly at `e` belongs to the next minute. |
@@ -57,6 +58,32 @@ whole numbers. Decimal input allows at most six fractional digits. A
 nonzero fraction that rounds to an integer during conversion is rejected,
 including `1000000000000000.000001`.
 
+## Remaining allowance at a boundary
+
+For a reported usage percentage `u` and threshold `t`, a strict rule
+requires `100 − u > t`, equivalently `u < 100 − t`. An inclusive rule
+requires `u ≤ 100 − t`. Thus at 85% used, `--above 15` fails and
+`--at-least 15` passes. A forecast, the wall clock passing the reset, or
+an empty window supplies no value for `u`.
+
+The [shared quota arithmetic](../src/Engine/QuotaBridge.swift) computes the
+complement in integer hundred-millionths of a percentage point when the
+original number round-trips at that precision. With `0 ≤ u ≤ 100`, all
+such integers are at most 10¹⁰, well below the 2⁵³ exact-integer limit of
+a binary64 value. This keeps 90.9% used exactly on the 9.1% rule boundary.
+For finer inputs the engine keeps the original binary reading. If subtraction
+lands exactly on a legal six-place threshold, it compares the original
+usage against that threshold’s complement. When necessary it moves the
+reported result one representable value toward the correct side. The
+largest spacing in 0–100 is 2⁻⁴⁶ percentage points, much smaller than the
+10⁻⁶ separation of allowed thresholds. No second threshold can be crossed
+by that adjustment. The provider may independently round its reported
+usage. These comparisons cannot recover precision the source never sent.
+
+The [synthetic tests](../Tests/Portable/QuotaLeftWatchTests.swift) exercise
+both sides of the boundary, exact equality, 0 and 100, a sample of the
+six-decimal grid and the adjacent representable usage values.
+
 ## Continuity checks
 
 - **Resources.** Samples must be no older than 90 seconds, have 1–65,536
@@ -69,7 +96,11 @@ including `1000000000000000.000001`.
   still be in the future. The reading must be younger than 1,800 seconds
   for Codex and Claude or 600 seconds for Antigravity. Maximum gap between
   qualifying observations is 360 seconds. A changed reset, a recorded
-  interval break or a drop in cumulative usage breaks continuity. The
+  interval break or a drop in cumulative usage breaks continuity. For a
+  remaining-balance watch ordinary consumption reduces the value. A rise
+  in the balance starts a new interval, even if both readings qualify.
+  The engine also checks available intervening history for corrections or
+  refills. Changes never observed or retained can still be missed. The
   [pace calculation](audit-quotas.md) needs at least 900 seconds and one
   point of change, or 0.25 points over at least three hours for a weekly
   window. A decline in a valid burn rate alone can still qualify.

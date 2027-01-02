@@ -53,6 +53,10 @@ struct RootView: View {
       // A duplicate process must never publish or clear the owner's widgets.
       self?.exterior.start()
       if let self {
+        SecurityAlerts.shared.badgesChanged = { [weak self] targets in
+          self?.store.securityReminders = targets
+          if let self,let latest = self.latest { self.menu(latest) }
+        }
         SecurityAlerts.shared.start(self.store.settings) { [weak self] target in
           self?.reviewSecurity(target)
         }
@@ -339,6 +343,7 @@ struct RootView: View {
   }
   func popoverDidClose(_ notification:Notification) { exterior.dismiss() }
 
+  @MainActor @objc private func reviewFirst() { SecurityAlerts.shared.reviewFirst() }
   @MainActor @objc private func togglePresentation() {
     let prefs = store.settings
     prefs.set(!GlanceLayout.concealed(prefs),forKey:"glancePresentation")
@@ -356,6 +361,10 @@ struct RootView: View {
     if NSApp.currentEvent?.type == .rightMouseUp {
       let popup = NSMenu()
       let concealed = GlanceLayout.concealed(store.settings)
+      if !concealed && SecurityAlerts.shared.pending {
+        popup.addItem(withTitle:"Review security warnings…",action:#selector(reviewFirst),keyEquivalent:"").target = self
+        popup.addItem(.separator())
+      }
       if !concealed,let report = exterior.reading,report.current(at:epoch()) {
         popup.addItem(withTitle:report.host + " · " + report.status(at:epoch()),action:nil,keyEquivalent:"")
         for row in report.metrics {
@@ -467,6 +476,8 @@ struct RootView: View {
       if active { lines += [report.title,report.detail] }
     }
     lines += marks.map(\.explanation)
+    let attention = SecurityAlerts.shared.pending
+    if attention { lines.insert("Security activity to review",at:0) }
     let title = lines.filter { !$0.isEmpty }.joined(separator:"\n")
     button.toolTip = title
     button.setAccessibilityLabel("AgentMeter")
@@ -486,6 +497,7 @@ struct RootView: View {
     if fields.isEmpty && marks.isEmpty && ![1,2].contains(mode) {
       fields.append(active ? report?.compact ?? "AgentMeter":"AgentMeter")
     }
+    if attention { fields.insert("⚠︎",at:0) }
     let caption = fields.filter { !$0.isEmpty }.joined(separator:"  ")
     if button.title != caption { button.title = caption }
     let signature = [String(mode),String(style),String(percent)] + marks.map { "\($0.kind)-\($0.left.bitPattern)-\($0.window)" }

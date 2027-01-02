@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="preload" href="/fonts/inter-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link href="{{styleURL}}" rel="stylesheet">
+{{widgetAssets}}
 <script src="{{scriptURL}}" defer></script>
 </head>
 <body class="{{pageClass}}">
@@ -21,7 +22,7 @@
     <a class="brand" href="/"><img src="/icon.png" width="43" height="43" alt="">AgentMeter</a>
     <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="Toggle navigation" type="button">{{icon:menu}}</button>
     <nav id="nav" aria-label="Main navigation">
-      <a href="/#features">Features</a><a href="/#storage">Storage</a><a href="/#fleet">Fleet</a><a href="/#cli">CLI</a><a href="/measurements/">How we measure</a><a href="/guides/">Guides</a><a href="/support/">Support</a>
+      <a href="/widgets/">Widgets</a><a href="/#storage">Storage</a><a href="/#fleet">Fleet</a><a href="/#cli">CLI</a><a href="/measurements/">How we measure</a><a href="/guides/">Guides</a><a href="/support/">Support</a>
     </nav>
     <div class="head-actions">
       <a class="git" href="{{repo}}" aria-label="AgentMeter on GitHub">{{icon:github}} <span>GitHub</span></a>

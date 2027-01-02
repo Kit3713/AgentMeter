@@ -42,9 +42,7 @@ struct FleetToolDisplay {
   }
   private func time(_ v:Any?) -> String {
     guard let timestamp = v as? Int, (1...4_102_444_800).contains(timestamp) else { return "—" }
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .short
+    let formatter = ReportClock(zone:.current,date:.medium,time:.short)
     return formatter.string(from:Date(timeIntervalSince1970:Double(timestamp)))
   }
   private func text(_ value:Any?) -> String { value as? String ?? "—" }

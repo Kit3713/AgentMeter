@@ -145,6 +145,26 @@ def check(program):
             created = pending.result(timeout=15)
             assert created["id"] not in saved | keys
             assert {row["id"] for row in timer("list")["rows"]} == saved | keys | {created["id"]}
+            # No prediction or wall-clock reset can supply quota. The new
+            # rules only see fresh synthetic observations from this profile.
+            query = ["set", "--watch", "quota-left", "--provider", "claude", "--window", "5h"]
+            strict = timer(*query, "--above", "15")
+            inclusive = timer(*query, "--at-least", "15")
+            assert strict["watch"]["metric"] == "quota-left-5h"
+            assert timer("status", strict["id"])["observation"]["state"] == "unavailable"
+            receipt = {"used_percentage": 85, "resets_at": int(time.time()) + 7200}
+            def observe():
+                invoke(["statusline", "--account", "CC"],
+                       payload=json.dumps({"rate_limits": {"five_hour": receipt}}).encode())
+            observe()
+            assert timer("status", strict["id"])["observation"]["state"] == "clear"
+            assert timer("status", inclusive["id"], status=3)["observation"]["value"] == 15
+            # Move into a distinct observation second for both backends.
+            time.sleep(1.05)
+            receipt["used_percentage"] = 10
+            receipt["resets_at"] += 3600
+            observe()
+            assert timer("wait", strict["id"], "--timeout", "5")["observation"]["value"] == 90
         print("PASS", program.name, "watchdog JSON lines, concurrent writers and waits, check-in, restart and quota alert")
 
 

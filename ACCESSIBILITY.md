@@ -21,6 +21,12 @@ On Mac, the **AgentMeter → Accessibility** menu also works during initial setu
 
 Choose **Restore accessibility defaults** to reset these five preferences. This leaves your operating system’s accessibility settings, monitoring schedule and Fleet permissions in place. Native menus, system prompts and compact desktop panels can use different sizing from the main dashboard.
 
+## Menu and panel readings in 0.9.7
+
+Enable percentages for a numerical alternative to the colored logo. Use **High contrast** or a grayscale depleted sector if provider colors are hard to distinguish. Missing or stale readings have their own state. On Mac a widget can have its own background and percentage setting. System tint may replace the app’s colors. A screen reader can still announce the numerical reading when the visual percentage is hidden.
+
+Open the menu’s Quick view or the tray panel to check the source and age. Use **Presentation mode** to hide app-managed exterior readings. On Mac press **Command–Option–P** while AgentMeter is active. The dashboard and independent shell integrations stay visible if open. [Widget controls and OS limits](docs/widgets.md)
+
 ## Read a report with the keyboard
 
 Use **Tab** and **Shift+Tab** to move between controls. On a Mac, you may need to enable **Keyboard navigation** in **System Settings → Keyboard**. [Apple’s keyboard navigation guide](https://support.apple.com/guide/mac-help/mchlc06d1059/mac) explains the options. Use **Space** to activate a focused button. Use the computer menu to check the selected host and whether its report is current.

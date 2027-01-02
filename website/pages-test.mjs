@@ -7,7 +7,7 @@ import {readFileSync,existsSync} from 'node:fs'
 const root = new URL('./dist/',import.meta.url)
 const here = '/AgentMeter/'
 test('Pages HTML, CSS and 404 resolve every local resource under the project',()=>{
-  for(const file of [...pages.map(p=>p.missing?'404.html':p.route.slice(1)+'index.html'),'style.css']){
+  for(const file of [...pages.map(p=>p.missing?'404.html':p.route.slice(1)+'index.html'),'style.css','widgets.css']){
     const data=readFileSync(new URL(file,root),'utf8')
     const links=[...data.matchAll(/(?:href="|src="|url\()([^")]+)/g)]
     assert.ok(links.length>0)
@@ -51,7 +51,8 @@ test('project site uses public canonical routes without claiming the host robots
     assert.ok(map.includes('<loc>'+url+'</loc>'))
     const html=readFileSync(new URL(page.route.slice(1)+'index.html',root),'utf8')
     assert.ok(html.includes('rel="canonical" href="'+url+'"'))
-    assert.ok(html.includes('property="og:image" content="'+prefix+'share.png"'))
+    const share=['home','widgets'].includes(page.file)?'widgets/share.png':'share.png'
+    assert.ok(html.includes('property="og:image" content="'+prefix+share+'"'))
     assert.doesNotMatch(html,/\/AgentMeter\/AgentMeter\/|href="\/guides\/|src="\/examples\//)
   }
   assert.doesNotMatch(map,/404\.html|index\.html|localhost|127\.0\.0\.1/)

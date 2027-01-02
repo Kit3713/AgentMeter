@@ -18,7 +18,9 @@ enum TimerCommand {
     Omit DURATION on a threshold rule to alert at the first matching observation.
     A duration requires sustained evidence. Missing observations cannot prove inactivity.
     --above is strict and --at-least includes equality. One trigger stays expired until acknowledged.
-    Watch quota-used or quota-burn with --window 5h or 7d and --provider claude, codex, AGG or AGC.
+    Watch quota-left, quota-used or quota-burn with --window 5h or 7d and --provider claude, codex, AGG or AGC.
+    To catch a refill, arm below the requested balance. A matching fresh reading can alert immediately.
+    Example: agentmeter timer set --watch quota-left --provider codex --window 5h --above 15
     Watch tokens-today or tokens-minute across providers or filter by provider, including GR or LOCAL.
     Watch inactive with a duration and provider. No threshold is used.
     Resource choices are system-cpu, ai-cpu, ai-watts, local-watts, host-writes, ai-writes and waiting.
@@ -30,8 +32,11 @@ enum TimerCommand {
     """
 
   static var catalog:[ObjectMap] { TimerWatch.choices.map(\.json) }
-  static func catalog(on platform:String) -> [ObjectMap] {
-    TimerWatch.choices.filter { TimerWatch(metric:$0.id).supported(on:platform) }.map(\.json)
+  static func catalog(on platform:String,includeRemaining:Bool = true) -> [ObjectMap] {
+    TimerWatch.choices.filter {
+      let watch = TimerWatch(metric:$0.id)
+      return (includeRemaining || !watch.watchesRemaining) && watch.supported(on:platform)
+    }.map(\.json)
   }
 
   static func duration(_ raw:String) -> Int? {
@@ -45,9 +50,9 @@ enum TimerCommand {
   static func watch(metric:String,above:String?,provider:String?,window:String? = nil,
                     atLeast:Bool = false) -> TimerWatch? {
     var key = metric
-    if metric == "quota-used" || metric == "quota-burn" {
+    if let prefix = ["quota-used":"quota-","quota-left":"quota-left-","quota-burn":"pace-"][metric] {
       guard let window, ["5h","7d"].contains(window) else { return nil }
-      key = (metric == "quota-used" ? "quota-" : "pace-") + window
+      key = prefix + window
     } else if window != nil { return nil }
     if key == "tokens-per-minute" { key = "tokens-minute" }
     var number:Double?

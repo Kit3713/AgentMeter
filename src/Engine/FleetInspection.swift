@@ -404,7 +404,13 @@ struct FleetInspection:Codable {
     } else if query.planWindows, quotaPace == true {
       FleetPlanWindows.present(&result,at:now,stale:stale,freshUntil:freshUntil)
     }
-    if query.name == .timers { FleetToolTimers.present(&result,query:query,at:now,stale:stale) }
+    if query.name == .timers {
+      if !TimerWatch.supportsRemaining(version),
+         (result["rows"] as? [ObjectMap])?.contains(where:{
+           (($0["watch"] as? ObjectMap)?["metric"] as? String)?.hasPrefix("quota-left-") == true
+         }) == true { throw FleetTools.corrupt }
+      FleetToolTimers.present(&result,query:query,at:now,stale:stale,version:version,platform:platform)
+    }
     var display = FleetToolDisplay(query:query,result:result)
     let explain = !stale && quotaPace == true && query.name == .quotas && FleetTools.supports090(version)
     result["display"] = display.render(stale:stale,platform:platform,at:now,freshUntil:freshUntil,explain:explain)

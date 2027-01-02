@@ -10,6 +10,7 @@ let palette: [Color] = (0..<32).map { i in
 final class Store: ObservableObject {
   weak var retentionCollector: Collector?
   weak var exterior:MacGlanceFeed?
+  @Published var securityReminders = Set<SecurityDestination>()
   @Published var glanceTimers:DashboardReportScope?
   let inventory = MachineState()
   @Published var machines = DashboardMachines()
@@ -988,7 +989,9 @@ private struct Sidebar: View {
     let selected = store.inspector == nil && store.page.area == area
     let shortcut = DashboardArea.primary.firstIndex(of:area).map { "   ⌘\($0 + 1)" } ?? "   ⌘,"
     let alerts = area == .activity ? store.timerAlerts(at:epoch(),fleet:false) : 0
-    let warning = alerts > 0 || (store.machines.local && area == .diagnostics &&
+    let security = area == .security && store.securityReminders.contains { $0.matches(store.machines.selected) }
+    let fleet = area == .fleet && store.securityReminders.contains { !$0.local }
+    let warning = alerts > 0 || security || fleet || (store.machines.local && area == .diagnostics &&
       store.data?.resourceFindings.contains { $0.severity == "warning" } == true)
     let detail = alerts == 1 ? ", 1 expired timer" : alerts > 1 ? ", \(alerts) expired timers" : warning ? ", warning":""
     return Button { store.navigate(area.pages[0]) } label: {

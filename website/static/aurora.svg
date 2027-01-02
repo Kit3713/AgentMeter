@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 650" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2=".68" y2="1">
+      <stop stop-color="#081529"/><stop offset=".46" stop-color="#163963"/>
+      <stop offset=".77" stop-color="#446ba1"/><stop offset="1" stop-color="#9284bc"/>
+    </linearGradient>
+    <linearGradient id="light" x2="1" y2=".5">
+      <stop stop-color="#3dbef9"/><stop offset=".32" stop-color="#76ffdb"/>
+      <stop offset=".66" stop-color="#638aff"/><stop offset="1" stop-color="#8968de"/>
+    </linearGradient>
+    <linearGradient id="rock" x1=".44" y1=".05" x2=".48" y2="1">
+      <stop stop-color="#203c62"/><stop offset="1" stop-color="#080d1d"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="1" y2=".3">
+      <stop stop-color="#4685a4"/><stop offset=".54" stop-color="#316684"/>
+      <stop offset="1" stop-color="#3e486c"/>
+    </linearGradient>
+    <pattern id="stars" width="233" height="183" patternUnits="userSpaceOnUse" fill="#def4ff">
+      <circle cx="55" cy="123" r="1.2"/><circle cx="154" cy="54" r=".7"/><circle cx="102" cy="57" r=".85"/>
+      <circle cx="165" cy="138" r="1.1"/><circle cx="135" cy="107" r=".5"/><circle cx="210" cy="131" r=".9"/>
+      <circle cx="198" cy="8" r="1.2"/><circle cx="126" cy="10" r=".7"/><circle cx="25" cy="55" r=".5"/>
+      <circle cx="12" cy="33" r=".9"/><circle cx="62" cy="161" r=".7"/><circle cx="119" cy="148" r=".75"/>
+    </pattern>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="38"/></filter>
+    <filter id="fade" x="-30%" y="-50%" width="160%" height="200%"><feGaussianBlur stdDeviation="9"/></filter>
+    <path id="band" d="M-90 216Q3 293 235 160T657 89T1093 49Q825 185 595 134T226 198T-90 216Z"/>
+  </defs>
+  <path d="M0 0H960V650H0Z" fill="url(#sky)"/>
+  <path d="M0 0H960V520H0Z" fill="url(#stars)" opacity=".62"/>
+  <g fill="url(#light)">
+    <use href="#band" filter="url(#soft)" opacity=".92"/>
+    <use href="#band" filter="url(#fade)" opacity=".35"/>
+    <path filter="url(#soft)" opacity=".73" d="M-122 322Q107 373 306 220T794 160T1073 86Q835 287 618 238T231 357T-122 322"/>
+    <path filter="url(#fade)" opacity=".4" d="M-168 371Q33 411 225 272Q518 71 772 178Q499 125 285 263Q83 421 -168 371"/>
+  </g>
+  <path fill="#536f94" d="M0 468l80-63 42 26 60-44 47 22 106-65 60 34 36-11 60 45 179-94 107 62 65-38 118 58v250H0Z"/>
+  <path fill="url(#ice)" d="M0 509l155-129 55 30 78-51 103-57 55 41 33-11 252 184 111-148 118 92v190H0Z"/>
+  <path fill="url(#rock)" d="M0 551l155-171-23 80 111-14 148-144-62 103 93-39 57-34 230 176 71-91 62-49 118 92v190H0Z"/>
+  <path fill="#142137" d="M0 467l61 52 93 9 108 21 67-56 27 4 60-68 51 55 35-6 65 41 87-34 76 34 104-57 126-22v210H0Z"/>
+  <path fill="#0e1729" d="M0 539l55 24 107 23 87-34 131 41 119-22 144-44 77 23 153-16 87 20v96H0Z"/>
+  <path fill="#08101e" d="M0 612l162-15 163 18 95-9 172 16 81-26 91-15 65 7 131-32v94H0Z"/>
+</svg>

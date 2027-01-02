@@ -90,6 +90,13 @@ def verify(binary, stamp):
         run("glance", "--json", status=2)
         (home / ".agentmeter-test").touch(mode=0o600, exist_ok=False)
         assert read()["state"] == "unavailable"
+        if sys.platform.startswith("linux"):
+            # A systemd service or a non-interactive SSH shell may have no
+            # locale variables at all. A quiet read should use stdout only.
+            minimal = {k: v for k, v in env.items() if k not in {"LANG", "LC_ALL", "LC_CTYPE"}}
+            probe = subprocess.run([str(binary), "glance", "--json"], cwd=home, env=minimal,
+                                   capture_output=True, timeout=20, stdin=subprocess.DEVNULL, check=True)
+            assert not probe.stderr and json.loads(probe.stdout)["state"] == "unavailable"
         assert read("--machine", "nobody")["state"] == "unavailable"
         assert "glance" in json.loads(run("help", "--compact", "--json"))["commands"]
         assert "--watch" in run("glance", "--help")

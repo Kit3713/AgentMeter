@@ -66,6 +66,28 @@ final class WidgetPresentationTests:XCTestCase {
     XCTAssertEqual(byte,37)
     XCTAssertEqual(am_quota_mark(nil,24,1,0,0,0),0)
   }
+  func testWaitingNeedsAConfirmedTransitionAndCanRemind() {
+    var gate = AMGlanceWait()
+    func signal(_ count:Int32,at time:Int64,_ remind:Bool = true) -> Bool {
+      am_glance_wait_update(&gate,count,time,time+91,remind)
+    }
+    let t:Int64 = 1_820_000_000
+    XCTAssertFalse(signal(2,at:t))
+    XCTAssertFalse(signal(0,at:t+1))
+    XCTAssertFalse(signal(1,at:t+92)) // Exact expiry cannot establish a transition.
+    XCTAssertFalse(signal(0,at:t+93))
+    XCTAssertTrue(signal(1,at:t+94))
+    XCTAssertFalse(signal(2,at:t+95))
+    for offset in 1..<30 { XCTAssertFalse(signal(1,at:t+94+60*Int64(offset))) }
+    XCTAssertFalse(signal(1,at:t+1894,false))
+    XCTAssertTrue(signal(1,at:t+1895))
+    XCTAssertFalse(signal(0,at:t+1896))
+    XCTAssertFalse(signal(1,at:t+1897))
+    am_glance_wait_pause(&gate)
+    XCTAssertFalse(signal(1,at:t+1900))
+    XCTAssertFalse(signal(-1,at:t+1910))
+    XCTAssertFalse(signal(2,at:t+1920))
+  }
   func testAttentionRequiresSustainedObservedActivity() {
     var gate = AMGlanceActivity()
     func observe(_ second:Int64,_ busy:Int32,waiting:Int32 = 0,age:Int64 = 0) -> Bool {

@@ -34,6 +34,7 @@ struct DashboardMachine:Identifiable {
   let platform:String, version:String, state:String, connection:String
   let detail:String, overview:String, timestamp:Int?
   let managed:Bool, route:Bool, controlRoute:Bool, role:String
+  let supportsReview:Bool, supportsWarnings:Bool
   let pages:[String:ObjectMap]
   let summary:ObjectMap?
   let quotaRevision:String?
@@ -68,6 +69,8 @@ struct DashboardMachine:Identifiable {
     pages = row["pages"] as? [String:ObjectMap] ?? [:]
     route = managed && connection == "ssh" && row["readRoute"] as? Bool == true
     controlRoute = route && row["controlRoute"] as? Bool == true
+    supportsReview = route && AIPrivacyDisplay.flag(row["privateAlertsSupported"]) == true
+    supportsWarnings = supportsReview && AIPrivacyDisplay.flag(row["backgroundAlertsSupported"]) == true
     summary = row["sharedReport"] as? ObjectMap
     quotaRevision = row["quotaRevision"] as? String
     if let stamp = timestamp,let summary = TimerSummary(panel:row["timers"]),summary.valid(at:stamp) {

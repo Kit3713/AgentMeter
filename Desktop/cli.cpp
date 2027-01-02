@@ -62,6 +62,14 @@ int runQuery(int argc, char **argv)
         QTextStream(stderr) << "Invalid isolated test profile." << Qt::endl;
         return 2;
     }
+#ifdef Q_OS_LINUX
+    // Headless services and terminal segments often have no inherited locale.
+    // Request UTF-8 before Qt initializes so stderr is available for real
+    // diagnostics. Never replace an explicitly configured user locale.
+    if (qEnvironmentVariableIsEmpty("LC_ALL") && qEnvironmentVariableIsEmpty("LC_CTYPE") &&
+        qEnvironmentVariableIsEmpty("LANG"))
+        qputenv("LC_CTYPE", QByteArrayLiteral("C.UTF-8"));
+#endif
     QCoreApplication app(argc,argv);
     const auto requested = app.arguments().mid(1);
     if (!TestProfile::allowCommand(requested)) {

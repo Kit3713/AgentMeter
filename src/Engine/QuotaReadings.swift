@@ -36,6 +36,19 @@ struct QuotaReadings {
     return QuotaPace.recent(history,through:sample,at:now)
   }
 
+  /// The timer engine only needs recent, already loaded observations to
+  /// check for a correction between evaluations. No forecast is consulted.
+  func timerHistory(_ sample:Sample,since:Int) -> [Sample] {
+    let key = QuotaBridge.key(sample.provider,sample.minutes)
+    var rows = (earlier[key] ?? []).filter { $0.time >= since && $0.time <= sample.time }
+    if let active, let last = active.limit(sample.provider,sample.minutes),
+       last.time <= sample.time, last.time <= active.updated+5, active.matchesQuotaBinding(last) {
+      rows += active.retainedQuotaSamples(last)
+      rows.append(last)
+    }
+    return rows
+  }
+
   func dayChange(_ provider:Int,pace:QuotaPace,at now:Int) -> ObjectMap? {
     let key = QuotaBridge.key(provider,pace.minutes)
     guard let sample = values[key] else { return nil }

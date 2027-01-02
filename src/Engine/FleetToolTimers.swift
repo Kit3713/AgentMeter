@@ -78,11 +78,13 @@ enum FleetToolTimers {
 
   /// Never manufacture an expiration or a notification after the reporter's
   /// last check. Keep the captured state until a fresh observation arrives.
-  static func present(_ report:inout Row,query:FleetToolQuery,at now:Int,stale:Bool) {
+  static func present(_ report:inout Row,query:FleetToolQuery,at now:Int,stale:Bool,
+                      version:String? = nil,platform:String = FleetInspection.platformName) {
     let capture = report["asOf"] as? Int ?? now
+    let remaining = TimerWatch.supportsRemaining(version)
     report["includesConditions"] = query.timerDetails
-    report["scopeNote"] = query.timerDetails ? complete : limited
-    report["metrics"] = TimerCommand.catalog
+    report["scopeNote"] = query.timerDetails ? complete + (remaining ? "" : " " + TimerWatch.remainingRequirement) : limited
+    report["metrics"] = TimerCommand.catalog(on:platform,includeRemaining:remaining)
     report["rows"] = (report["rows"] as? [Row] ?? []).map { row -> Row in
       var item = row
       if stale {

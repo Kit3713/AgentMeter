@@ -1,0 +1,226 @@
+<article class="wrap wg" aria-labelledby="wg-title">
+  <header class="wg-intro">
+    <div>
+      <p class="kicker">{{icon:layers}} Widget gallery · {{widgetVersion}}</p>
+      <h1 id="wg-title">Keep your agents <em>in sight.</em></h1>
+    </div>
+    <p>Which agent needs an answer? Is there room for another build? Try a menu bar icon, explore the desktop panels or take a reading into your terminal.</p>
+  </header>
+  {{widgetLab}}
+  <div class="wg-jump" aria-label="Gallery sections" role="group">
+    <a href="#panels">{{icon:screen}} Desktop panels</a>
+    <a href="#outside">{{icon:layers}} Widgets &amp; alerts</a>
+    <a href="#glance">{{icon:terminal}} CLI &amp; Fleet</a>
+  </div>
+  <section class="wg-block" id="panels" aria-labelledby="wg-panels">
+    <p class="kicker">App renders · {{widgetVersion}}</p>
+    <h2 id="wg-panels">One waiting. Four busy.</h2>
+    <p>See a build server from the Mac menu bar or check a plan from a tray panel. These are offscreen component renders with sample data. Select one for a closer look.</p>
+    <div class="wg-platforms wg-native">
+      <article>
+        <h3>{{icon:mac}} Menu bar &amp; panel</h3>
+        <a class="wg-capture wg-mac-pair" href="/widgets/pinned-dark.png">
+          <img src="/widgets/menu-dark.png" width="504" height="64" alt="Mac menu artwork showing four sample plan allowances." loading="lazy">
+          <img src="/widgets/pinned-dark.png" width="640" height="903" alt="Pinned builder reading with one waiting agent, four busy and 3% of the AG Claude/GPT allowance left." loading="lazy">
+        </a>
+        <div class="wg-more"><a href="/widgets/pinned-light.png">Light mode</a><a href="/widgets/menu-four.png">Local menu</a><a href="/widgets/panel-four.png">Local panel</a></div>
+      </article>
+      <article>
+        <h3>{{icon:screen}} Windows &amp; Linux tray</h3>
+        <a class="wg-capture" href="/widgets/qt-plans.png"><img src="/widgets/qt-plans.png" width="366" height="349" alt="AgentMeter Qt desktop panel with a cached plan report and a low Claude Code balance." loading="lazy"></a>
+        <div class="wg-more"><a href="/widgets/qt-waiting.png">Waiting</a><a href="/widgets/qt-stale.png">Stale</a><a href="/widgets/qt-history.png">Plan history</a></div>
+      </article>
+      <article>
+        <h3>{{icon:linux}} Linux panel</h3>
+        <a class="wg-capture" href="/widgets/linux-view.png"><img src="/widgets/linux-view.png" width="760" height="920" alt="Linux panel component with a partial reading from builder. Two agents are waiting." loading="lazy"></a>
+        <div class="wg-more"><a href="/widgets/linux-pair.png">Compare light and dark</a></div>
+      </article>
+    </div>
+    <div class="wg-advice">
+      <div>
+        <h3>Keep a layout for each task</h3>
+        <p>Save a panel for builds and another for plan limits. Switch layouts without rebuilding your view.</p>
+        {{widgetGuide}}
+      </div>
+      <div>
+        <h3>About to share your screen?</h3>
+        <p>Presentation mode hides pinned readings. The main dashboard, separate integrations and security alerts stay independent.</p>
+        <a href="/security/#agent-access" class="text-link">Control CLI and MCP access {{icon:arrow}}</a>
+      </div>
+    </div>
+    <details id="current">
+    <summary>Desktop · v{{v}} · Classic panels</summary>
+    <p>These examples show the earlier desktop layouts in 0.9.6.</p>
+    <div class="wg-platforms">
+      <article>
+        <h3>{{icon:mac}} macOS</h3>
+        <p>Keep a compact panel beside your editor. Choose two more readings for the menu bar.</p>
+        <a class="wg-capture" href="/widgets/compact.png"><img src="/widgets/compact.png" {{compactSize}} alt="Mac compact panel showing two busy agents, 3.3 MB/s of AI writes, 38.1% AI CPU and 3.6 GB of AI memory." loading="lazy"></a>
+        <p><b>Settings → Menu bar &amp; widgets</b><br>Right-click the menu bar for the full list.</p>
+      </article>
+      <article>
+        <h3>{{icon:win}} Windows</h3>
+        <p>Follow token use, CPU and memory from a floating panel. Use the tray icon to get back to the dashboard.</p>
+        <a class="wg-capture" href="/widgets/windows.png"><img src="/widgets/windows.png" {{winPanelSize}} alt="Windows panel with token totals, cache reads, CPU and memory, and local AI cost equivalents." loading="lazy"></a>
+        <p><b>Settings → Widget and tray</b><br>Windows process transfers include more than disk activity.</p>
+      </article>
+      <article>
+        <h3>{{icon:linux}} Linux</h3>
+        <p>Compare local model activity with estimated API prices. A tray icon needs a desktop that supports it.</p>
+        <a class="wg-capture" href="/widgets/linux.png"><img src="/widgets/linux.png" {{linuxPanelSize}} alt="Linux desktop panel with readings for tokens, CPU and memory above the API price comparison." loading="lazy"></a>
+        <p><b>Settings → Widget and tray</b><br>On a headless server, use the CLI or an authorized Fleet viewer.</p>
+      </article>
+    </div>
+    <a href="{{docs}}/docs/desktop-guide.md" class="text-link">Desktop setup guide {{icon:external}}</a>
+    </details>
+  </section>
+  <section class="wg-block" id="outside" aria-labelledby="wg-outside">
+    <p class="kicker">{{widgetVersion}} · Optional integrations</p>
+    <h2 id="wg-outside">Look up a reading. Or let it come to you.</h2>
+    <p>The Mac widget is a synthetic SwiftUI render. The other examples are illustrations. Companion apps need separate setup.</p>
+    <div class="wg-examples">
+      <article id="widgetkit">
+        <a class="wg-tile wg-pinned" href="/widgets/widgetkit.png"><img src="/widgets/widgetkit.png" alt="Preview of the Mac widget with a sample Codex plan balance of 13%." width="676" height="316" loading="lazy"></a>
+        <div class="wg-mac-heading">
+          <h3>WidgetKit on Mac</h3>
+          <select id="wg-mac-style" hidden aria-label="Try a Mac widget style">
+            <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
+            <option value="ocean">Ocean</option><option value="mint">Mint</option>
+            <option value="plum">Plum</option><option value="peach">Peach</option>
+          </select>
+        </div>
+        <p>Try a style above. Each widget can have its own colors and percentages. A widget-enabled build and sharing are required. macOS schedules refreshes.</p>
+        <div class="wg-more">{{appleGuide}} <a href="/widgets/widgetkit-fleet.webp">Fleet example</a></div>
+      </article>
+      <article id="windows-widgets">
+        <div class="wg-tile wg-board" aria-hidden="true">
+          <div class="wg-card">
+            <header><b>Plan limits</b><span>5 h window</span></header>
+            <div data-brand="codex"><span class="qm"></span><span class="wg-track"><i></i></span><b>60%</b></div>
+            <div data-brand="claude"><span class="qm"></span><span class="wg-track"><i></i></span><b>70%</b></div>
+          </div>
+        </div>
+        <h3>Windows Widgets</h3>
+        <p>Check plan balances on the Windows 11 board. Source and test builds only until a trusted publisher signs the MSIX.</p>
+        {{winGuide}}
+      </article>
+      <article id="plasma">
+        <div class="wg-tile wg-linux" aria-hidden="true">
+          <div class="wg-kde"><img src="/icon.png" alt="" width="29" height="29" loading="lazy"><b>1 waiting</b> · 2 busy <span>12s ago</span></div>
+          <div class="wg-kde-bar">{{icon:linux}}<i></i>{{icon:terminal}}{{icon:screen}}<img src="/icon.png" alt="" width="26" height="26" loading="lazy">10:42</div>
+        </div>
+        <h3>KDE Plasma</h3>
+        <p>See when work needs attention from your Linux panel. The Plasma widget reads AgentMeter’s saved summary.</p>
+        {{linuxGuide}}
+      </article>
+      <article id="powertoys">
+        <div class="wg-tile wg-windows" aria-hidden="true">
+          <div class="wg-palette"><div>{{icon:terminal}} <b>AgentMeter</b></div>
+            <div><img src="/icon.png" width="34" height="34" loading="lazy" alt=""><span><b>1 waiting · 2 busy</b><small>Builder · Saved 12s ago</small></span></div>
+          </div>
+        </div>
+        <h3>PowerToys Command Palette</h3>
+        <p>Look up a saved reading from the keyboard. Source and test builds only until a trusted publisher signs the MSIX.</p>
+        {{powerGuide}}
+      </article>
+      <article id="linux-bars">
+        <div class="wg-tile wg-bars" aria-hidden="true">
+          <div class="wg-line"><div><i></i><i></i><i></i></div><span>2 busy</span><b>1 waiting</b>10:42</div>
+        </div>
+        <h3>Linux status bars</h3>
+        <p>Send a compact reading to Waybar, i3bar, Polybar or Genmon. Pick a host and update interval in the CLI.</p>
+        <a class="text-link" href="#glance">Explore the CLI {{icon:arrow}}</a>
+      </article>
+      <article id="alerts">
+        <div class="wg-tile wg-reminders" aria-hidden="true">
+          <div class="wg-banner"><img src="/icon.png" alt="" width="44" height="44" loading="lazy"><span><b>AgentMeter</b>Activity went quiet<br><small>Pinned view · just now</small></span></div>
+        </div>
+        <h3>Notifications</h3>
+        <p>Opt in to “Activity went quiet” for the pinned view. Check the job’s result separately.</p>
+        <details><summary>What triggers it?</summary>
+          <p>With full coverage and nobody waiting, busy samples must span at least a minute. Then two idle readings must be at least 15 seconds apart. Stale readings cannot trigger it.</p>
+          <p>Waiting for a fresh allowance? Choose a remaining-quota watchdog. A scheduled reset alone cannot trigger it.</p>
+        </details>
+      </article>
+    </div>
+  </section>
+  <nav class="wg-addons" aria-label="Manual setup guides">
+    <strong>Manual setup</strong>
+    <a href="{{integrationRoot}}/VSCode/README.md">VS Code</a>
+    <a href="{{integrationRoot}}/Raycast/README.md">Raycast developer extension</a>
+    <a href="{{integrationRoot}}/Windows/Rainmeter/README.md">Rainmeter</a>
+    {{deckGuide}}
+    <a href="/guides/watchdogs/">Custom watchdogs</a>
+  </nav>
+  <section class="wg-block wg-cli" id="glance" aria-labelledby="wg-glance">
+    <div>
+      <p class="kicker">{{icon:terminal}} CLI · {{widgetVersion}}</p>
+      <h2 id="wg-glance">A status line for your build</h2>
+      <p>Choose this computer, one managed machine or the Fleet. Replace <code>builder</code> or <code>lab</code> with a machine you’ve connected. This page builds the command without running it.</p>
+      <p>The CLI reads existing reports. Old readings stay out of live totals. Missing metrics can be omitted or marked unknown.</p>
+      <div class="wg-more">{{terminalGuide}} {{planGuide}}</div>
+    </div>
+    <div class="wg-shell">
+      <div id="wg-builder" hidden>
+        <div class="wg-selectors">
+          <label>Scope
+            <select id="wg-scope">
+              <option value="local">This computer</option>
+              <option value="builder">Builder</option>
+              <option value="lab">Lab · offline</option>
+              <option value="fleet" selected>Fleet</option>
+            </select>
+          </label>
+          <label>Preset
+            <select id="wg-preset">
+              <option value="attention">Attention</option>
+              <option value="quota">Quota</option>
+              <option value="build">Build</option>
+              <option value="local">Local AI</option>
+              <option value="fleet">Fleet</option>
+            </select>
+          </label>
+          <label>Format
+            <select id="wg-format">
+              <option value="text">Text</option>
+              <option value="json" selected>JSON</option>
+              <option value="waybar">Waybar</option>
+              <option value="i3bar">i3bar</option>
+              <option value="polybar">Polybar</option>
+              <option value="genmon">Genmon</option>
+            </select>
+          </label>
+        </div>
+        <div class="wg-stream">
+          <label class="wg-check"><input type="checkbox" id="wg-watch">Watch every 5 seconds</label>
+          <button type="button" data-copy-code="wg-command" hidden>Copy</button>
+        </div>
+        <pre><code id="wg-command" aria-live="polite">agentmeter glance --fleet --json</code></pre>
+      </div>
+      <div id="wg-static">
+        <div class="wg-code-label">Example commands</div>
+        <pre><code><span># This computer</span>
+agentmeter glance
+
+<span># One managed machine</span>
+agentmeter glance --machine builder --preset build
+
+<span># Fleet summary</span>
+agentmeter glance --fleet --json</code></pre>
+      </div>
+      <div class="wg-footer" role="status"><span>Sample Fleet</span><span>2 of 3 reporting</span></div>
+      <ul>
+        <li data-host="local"><b>Studio Mac</b>Local · 12s ago<span>1 waiting</span></li>
+        <li data-host="builder"><b>Builder</b>Saved · 8s ago<span>2 busy</span></li>
+        <li data-host="lab"><b>Lab</b>Offline<span>Excluded</span></li>
+      </ul>
+    </div>
+  </section>
+  <aside class="wg-install">
+    <div><h3>Ready for a desktop panel?</h3>
+      <p>{{widgetAvailability}}</p>
+    </div>
+    <a href="/#download" class="button primary">{{icon:download}} Get AgentMeter</a>
+  </aside>
+  <p class="wg-credit">Provider icons by LobeHub, adapted for these examples. <a href="/logos-license.txt">MIT license</a> · <a href="/measurements/">How AgentMeter measures activity</a></p>
+</article>

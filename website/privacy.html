@@ -45,6 +45,9 @@
 <p>Your client can send tool results to the model you use. Results may include host aliases, identifiers, usage, plan estimates, software versions, measurements and timer IDs. The tools omit private session titles and timer names. Installing the plugin grants no additional remote access.</p>
 <p>Review your client’s tool permissions before use. Removing the plugin leaves existing rules and the archive in place. Check <code>agentmeter timer list</code> for active rules.</p>
 
+<p><strong>{{widgetVersion}} · Request history.</strong> CLI and MCP access start enabled. Hourly recording starts off. If enabled, AgentMeter keeps grouped counts by interface, scope, operation category and decision. The desktop displays the current hour and the preceding 23. Older files can remain until the slot is reused or you clear history.</p>
+<p>Windows uses account encryption for the new count files. macOS and Linux restrict their file permissions to the owner. The policy and existing usage archives stay separate. Other software using the same OS account may still access your files. <a href="/security/#agent-access">Review access controls</a>.</p>
+
 <h2 id="fleet">What another machine can see</h2>
 <p>With <a href="/guides/fleet/">Fleet sharing</a>, access depends on the connection and the <a href="/support/#management">reporter’s permissions</a>. Choose neutral host labels. People with access to a report or shared folder can learn about your activity.</p>
 <ul>

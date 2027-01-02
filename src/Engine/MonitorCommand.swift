@@ -449,9 +449,8 @@ enum MonitorCommand {
         ["start":row.id,"counts":visible.map { row.counts[$0] },"total":row.total]
       }
     } else {
-      let format = DateFormatter()
-      format.locale = Locale(identifier:"en_US_POSIX")
-      format.dateFormat = interval == "1d" ? "yyyy-MM-dd" : "MM-dd HH:mm Z"
+      let format = ReportClock(zone:.current,format:interval == "1d" ? "yyyy-MM-dd" : "MM-dd HH:mm",
+        offset:interval != "1d")
       let lines = rows.map { row -> String in
         let start = format.string(from:Date(timeIntervalSince1970:Double(row.id)))
         let values = visible.map { String(row.counts[$0]) }

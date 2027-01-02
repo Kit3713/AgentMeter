@@ -255,14 +255,14 @@ public:
     enum Result {NoNotice,Waiting,Quiet};
     void reset() {activity={};waits.reset();}
     Result observe(const Settings &settings,const Report &report,qint64 time,bool active,bool presenting) {
-        if (!(source==report.target)) {reset();source=report.target;}
+        if (!(source==report.target)) {reset();waits={};source=report.target;}
         if (presenting || (active && settings.hideActive) || time<settings.snoozeUntil ||
             !report.current(time) || !report.waitingComplete) {reset();return NoNotice;}
         if (!settings.quiet) activity={};
         const bool finished=settings.quiet && am_glance_activity_observe(&activity,report.activityAt,
             report.until,time,report.busy,report.waiting);
         if (!settings.notify) waits.reset();
-        else if (!waits.update(report.waiting,time,settings.repeat).isEmpty()) return Waiting;
+        else if (!waits.update(report.waiting,time,settings.repeat,report.until).isEmpty()) return Waiting;
         return finished ? Quiet : NoNotice;
     }
 };

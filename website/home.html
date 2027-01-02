@@ -3,13 +3,30 @@
   <div class="wrap intro">
     <div class="pitch">
       <a class="version" href="{{release}}"><span>v{{v}}</span> What’s new {{icon:arrow}}</a>
-      <h1 id="headline">Task manager <br>for <em>AI agents</em></h1>
-      <p>Trace a busy compiler back to Claude Code or Codex. Track tokens, plan limits, disk writes and power across your computers.</p>
+      <h1 id="headline">Your AI agents<br><em>at a glance.</em></h1>
+      <p>Check Claude Code, Codex and local AI from your menu bar, tray or desktop. See who’s waiting and how much quota is left.</p>
       <div class="actions">
         <a class="button primary" href="#download">{{icon:download}} Download free</a>
-        <a class="button" href="{{repo}}">{{icon:github}} View on GitHub</a>
+        <a class="button" href="/widgets/#quota-lab">Try widgets {{icon:arrow}}</a>
       </div>
       <div class="platforms"><a href="#mac">{{icon:mac}} macOS</a><a href="#win">{{icon:win}} Windows</a><a href="#linux">{{icon:linux}} Linux</a><a href="#mobile">{{icon:phone}} Mobile</a></div>
+    </div>
+    {{widgetShowcase}}
+  </div>
+</section>
+<section class="compatible" aria-label="Supported sources">
+  <div class="wrap"><span>Works with</span><div><img src="/claude.svg" width="24" height="24" alt="">Claude Code</div><div><img src="/codex.svg" width="24" height="24" alt="">Codex</div><div><img src="/antigravity.svg" width="24" height="24" alt="">Antigravity</div><div><img src="/gemini.svg" width="24" height="24" alt="">Gemini</div><div><img src="/grok.svg" width="24" height="24" alt="">Grok</div><div>{{icon:cpu}}Local AI</div></div>
+</section>
+<div id="features" class="wrap">
+  <section class="block split widget-teaser" id="dashboard-demo" aria-labelledby="dashboard-title">
+    <div>
+      <div class="kicker">{{icon:screen}} Interactive dashboard</div>
+      <h2 id="dashboard-title">Go from a glance to the details.</h2>
+      <p>Switch computers, compare token use or trace a busy compiler back to the agent that started it.</p>
+      <div class="actions">
+        <a class="text-link" href="#storage">Trace a build {{icon:arrow}}</a>
+        <a class="sub-link" href="/widgets/#current">Desktop panels in v{{v}}</a>
+      </div>
     </div>
     <section class="monitor" aria-label="Interactive dashboard with simulated data">
       <div class="bar">
@@ -43,12 +60,7 @@
         </div>
       </div>
     </section>
-  </div>
-</section>
-<section class="compatible" aria-label="Supported sources">
-  <div class="wrap"><span>Works with</span><div><img src="/claude.svg" width="24" height="24" alt="">Claude Code</div><div><img src="/codex.svg" width="24" height="24" alt="">Codex</div><div><img src="/antigravity.svg" width="24" height="24" alt="">Antigravity</div><div><img src="/gemini.svg" width="24" height="24" alt="">Gemini</div><div><img src="/grok.svg" width="24" height="24" alt="">Grok</div><div>{{icon:cpu}}Local AI</div></div>
-</section>
-<div id="features" class="wrap">
+  </section>
   <section class="block split privacy-sample" id="privacy-review" aria-labelledby="privacy-title">
     <div>
       <div class="kicker">{{icon:lock}} New in v{{v}} · Mac verification fix</div>

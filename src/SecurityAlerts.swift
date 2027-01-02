@@ -103,7 +103,30 @@ struct SecurityIndicator:Equatable {
   private static let localKey = "securityBackgroundSource"
   private static let localQueue = DispatchQueue(label:"AgentMeter.desktopSafety",qos:.utility)
   private static let remoteQueue = DispatchQueue(label:"AgentMeter.reporterSafety",qos:.utility,attributes:.concurrent)
-  @Published private(set) var indicators = [SecurityDestination:SecurityIndicator]()
+  @Published private(set) var indicators = [SecurityDestination:SecurityIndicator]() {
+    didSet {
+      let before = Set(oldValue.compactMap { $0.value.pending == nil ? nil:$0.key })
+      let after = pendingTargets
+      if before != after { badgesChanged?(after) }
+    }
+  }
+  var badgesChanged:((Set<SecurityDestination>) -> Void)?
+  var pendingTargets:Set<SecurityDestination> {
+    Set(indicators.compactMap { $0.value.pending == nil ? nil:$0.key })
+  }
+  var subscriptions:[SecurityDestination] {
+    indicators.keys.filter { !$0.local }.sorted {
+      $0.host == $1.host ? $0.identity < $1.identity : $0.host < $1.host
+    }
+  }
+  func canAdd(_ target:SecurityDestination) -> Bool {
+    guard target.valid,indicators[target] == nil else { return false }
+    if target.local { return true }
+    let known = subscriptions
+    return known.count < 64 && !known.contains {
+      $0.identity == target.identity || $0.host.caseInsensitiveCompare(target.host) == .orderedSame
+    }
+  }
   @Published private(set) var bannersDenied = false
   @Published private(set) var controllers = [(id:String,name:String,until:Int)]()
   @Published private(set) var shareNote = ""
@@ -133,7 +156,7 @@ struct SecurityIndicator:Equatable {
     let records = settings.dictionary(forKey:Self.destinationKey) as? [String:String] ?? [:]
     for (identity,host) in records.sorted(by:{ $0.key < $1.key }).prefix(64) {
       let target = SecurityDestination(host:host,identity:identity)
-      if !target.local && target.valid { receive(target) }
+      if !target.local && canAdd(target) { receive(target) }
     }
     wake = NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,
       object:nil,queue:.main) { [weak self] _ in
@@ -153,6 +176,7 @@ struct SecurityIndicator:Equatable {
     epochs.removeAll()
     indicators.removeAll()
     opening = nil
+    badgesChanged = nil
     pendingJump = nil
     controllers.removeAll()
     if !localMode.isEmpty { _ = try? GuardBackground.request("monitor-stop") }
@@ -161,11 +185,12 @@ struct SecurityIndicator:Equatable {
   func configure(_ target:SecurityDestination,on:Bool,network:Bool = false) {
     guard owner,target.valid else { return }
     if on {
-      guard indicators[target] == nil else { return }
+      guard canAdd(target) else { return }
       if target.local { localMode = network ? "monitor-network":"monitor" }
       receive(target)
       updatePermission(ask:true)
     } else {
+      if pendingJump?.to == target { pendingJump = nil }
       readers.removeValue(forKey:target)?.cancel()
       epochs[target] = nil
       dismiss(target,shown:indicators[target]?.pending)
@@ -281,6 +306,10 @@ struct SecurityIndicator:Equatable {
     indicators[target] = item
   }
   func jump(_ target:SecurityDestination) { pendingJump = (target,epoch()) }
+  func reviewFirst() {
+    if pendingTargets.count == 1 { opening?(pendingTargets.first) }
+    else if !pendingTargets.isEmpty { opening?(nil) }
+  }
   func takeJump(_ target:SecurityDestination) -> Bool {
     guard let jump = pendingJump,jump.to == target else { return false }
     pendingJump = nil

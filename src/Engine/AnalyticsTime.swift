@@ -12,7 +12,7 @@ struct AnalyticsClock {
   }
 
   private let calendar: Calendar
-  private let formatter: DateFormatter
+  private let formatter: ReportClock
   private let firstDay: Int
   private let firstHour: Int
   private let period: Range<Int>
@@ -25,12 +25,8 @@ struct AnalyticsClock {
     calendar = cal
     firstDay = Self.dayNumber(period.lowerBound,in:query.zone)
     firstHour = Self.intraday(containing: period.lowerBound, in: query.zone).lowerBound
-    let formatter = DateFormatter()
-    formatter.calendar = cal
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = query.zone
-    formatter.dateFormat = query.group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm Z"
-    self.formatter = formatter
+    formatter = ReportClock(zone:query.zone,format:query.group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm",
+      offset:query.group != "day")
   }
 
   // Label the local date on a UTC calendar before subtracting dates. This

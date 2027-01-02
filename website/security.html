@@ -26,7 +26,7 @@
   </header>
 
   <nav class="measure-nav" aria-label="Security topics">
-    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#private-alerts">Private alerts</a><a href="#roadmap">What’s next</a><a href="#privacy-policy">Privacy policy</a><a href="#report">Report an issue</a>
+    <a href="#coverage">Coverage</a><a href="#agent-access">Agent access</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#private-alerts">Private alerts</a><a href="#roadmap">What’s next</a><a href="#privacy-policy">Privacy policy</a><a href="#report">Report an issue</a>
   </nav>
   <section id="coverage" class="measure-full measure-rule">
     <p class="kicker">{{icon:pulse}} Available today</p>
@@ -50,6 +50,13 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
     </details>
   </section>
 
+  <section id="agent-access" class="measure-full measure-rule">
+    <p class="kicker">{{widgetVersion}} · This computer</p>
+    <h2>Who can ask AgentMeter for a reading?</h2>
+    <p>Choose <strong>Block MCP</strong> to stop connected assistants from using AgentMeter tools. If they can run shell commands, choose <strong>Block MCP and CLI</strong>. This also stops terminal widgets and people using the command line.</p>
+    <p>Optional hourly counts group allowed and blocked requests without keeping arguments or caller names. Review them after a local identity check. Software using your OS account may still read files directly.</p>
+    {{accessGuide}}
+  </section>
   <section id="replay" class="measure-block measure-build">
     <div class="measure-notes">
       <p class="kicker">{{icon:clock}} Offline demo · Invented events</p>

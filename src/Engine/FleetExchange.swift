@@ -358,6 +358,10 @@ enum FleetExchange {
       let change = op == .timerSet ? try FleetTimerAction.proposed(value,options.values) : FleetChange(operation:op,value:value)
       guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
       guard destination.role.maximum.contains(op.scope) else { throw FleetOperator.denied }
+      if change.timerWatch?.watchesRemaining == true, destination.device != nil,
+         !TimerWatch.supportsRemaining(destination.report?.agentMeterVersion) {
+        throw EngineFailure(TimerWatch.remainingRequirement,2)
+      }
       if op.scope == .timerControl, let host = destination.report, !FleetTools.supports090(host.agentMeterVersion) {
         throw EngineFailure("Timers require AgentMeter 0.9.0 or later on the selected machine.",2)
       }
@@ -383,6 +387,10 @@ enum FleetExchange {
         if action == "apply" {
           guard stored.phase == .prepared, stored.expires > now, stored.issued <= now + 10 else {
             throw FleetOperator.changed
+          }
+          if stored.change.timerWatch?.watchesRemaining == true, destination.device != nil,
+             !TimerWatch.supportsRemaining(destination.report?.agentMeterVersion) {
+            throw EngineFailure(TimerWatch.remainingRequirement,2)
           }
         }
         prior = stored

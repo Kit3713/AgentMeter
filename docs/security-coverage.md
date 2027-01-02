@@ -6,6 +6,8 @@ The goal is to help an ordinary user investigate what software they chose to ins
 
 **Release boundary.** Version 0.9.5 adds a dedicated workspace, opt-in comparisons, first-review checks and [private notices](private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this release.
 
+**0.9.7 development update.** [Related observations](security-0.9.7.md) can trigger an opt-in background warning. [Fleet Connect](private-alerts.md) separates generic notifications from opening protected evidence. [Program access](agent-access.md) controls the app’s data interfaces. These additions leave the underlying limits on attribution, process coverage and OS visibility in place.
+
 ## What a review can establish
 
 | Concern | 0.9.5 checks | Evidence still required |

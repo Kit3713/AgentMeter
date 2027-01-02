@@ -6,6 +6,30 @@ The public product site is a static bundle. It includes an interactive demo with
 
 [Desktop preview](preview.webp) · [Mobile preview](mobile.webp)
 
+## Widget gallery
+
+The quota demo uses fixed, synthetic spending rates. It compares the balance divided by the sample rate against the sample time to reset. Current, unknown and stale are distinct states. Half and double speed change this illustration only. The product uses its [observed pace and personal history](../docs/plan-forecasts.md).
+
+The Mac style selector loads six synthetic SwiftUI renders from the [Apple fixture](../Integrations/Apple/check.py) on demand. Use the medium previews from the fixture and keep the dimensions at 676 by 316. Controls and assets are exercised both at the site root and in a project subdirectory.
+
+The gallery and access controls use the version in [release.mjs](release.mjs). Before 0.9.7, examples are labeled as a preview and downloads point to the current release. Once the published downloads are verified and that module is updated, the gallery switches to the public version and links to its tagged guides. Source and test packages for Windows Widgets and PowerToys still require a trusted publisher.
+
+The [gallery](widgets.html) distinguishes offscreen 0.9.7 captures with synthetic data from the illustrative examples and current desktop panels. The interactive example reads fixed values in [widgets.mjs](widgets.mjs). It never discovers an installation or opens a connection. The CLI form assembles fixed options in the browser. Only its Copy button writes to the clipboard. Keep the static examples useful when scripts are disabled.
+
+Run `node website/render-widgets.mjs` from the repository root with Node 24 or later and a C compiler after changes to [the shared renderer](../SharedCore/QuotaMark.c). This optional maintainer task produces [the quota icon sheet](static/widgets/marks.png) without launching the app. The columns are Codex, Claude, AG Gemini and AG Claude/GPT. Each palette has full and empty rows followed by two shared rows for missing and stale observations. The browser clips the two native layers at the selected angle. Their edge smoothing can differ from a native render at small sizes. Keep the [LobeHub MIT license](../Logos/LICENSE) with the artwork.
+
+The [home illustration](static/widgets/preview.webp) and [sharing card](static/widgets/share.png) place the real in-memory Mac menu artwork and pinned panel on an illustrated desktop. The lighter Mac panel, Qt panels, Linux QML view and SwiftUI view are offscreen renders. They demonstrate component appearance and cannot establish installation, signing, OS registration or the delivery of a notification. The page loads companion guide links only when those files are present.
+
+Use only synthetic fixtures. To refresh the cards after a normal root build, run the following commands with the same Playwright and Chrome setup as the browser tests. The optional conversion uses cwebp.
+
+```sh
+node website/build.mjs
+node website/render-widget-card.mjs
+cwebp -quiet -q 94 website/previews/widgets/preview.png -o website/previews/widgets/preview.webp
+```
+
+Review the two exports in `website/previews/widgets/` before replacing `website/static/widgets/share.png` and `website/static/widgets/preview.webp`. Check the gallery, card caption, README and setup links together before changing preview labels.
+
 ## GitHub Pages
 
 [The public website](https://kit3713.github.io/AgentMeter/) updates from main after the website workflow passes. The project build uses `SITE_BASE=/AgentMeter node website/build.mjs` and `node --test website/pages-test.mjs`. Only that build uses the repository path. The standalone artifact and container serve from the domain root. Pages does not apply the Cloudflare-specific `_headers` file.

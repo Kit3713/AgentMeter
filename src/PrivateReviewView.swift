@@ -526,7 +526,7 @@ struct PrivateAlertRequest {
       current:{ [weak checks] in checks?.current == true },
       reachable:{ [weak store] in
         guard let machine = store?.machines.active else { return false }
-        return machine.managed && machine.route && machine.role == "administrator" && machine.fresh(at:epoch()) &&
+        return machine.managed && machine.supportsReview && machine.role == "administrator" && machine.fresh(at:epoch()) &&
           machine.id.installation == peer?.identity && machine.host == peer?.host
       },focused:{ window in
         guard let window,window === NSApp.keyWindow else { return false }
@@ -540,15 +540,16 @@ struct PrivateAlertRequest {
   @State private var options = false
   @State private var stopConfirmation = false
   @State private var shareCandidate:String?
+  @State private var manageAccess = false
   @AppStorage("securityBannerMute") private var muted = false
   @AppStorage("securityBannerName") private var includeName = false
   private var target:SecurityDestination { SecurityDestination(model.peer) }
   private var indicator:SecurityIndicator? { alerts.indicators[target] }
   private var active:Bool { indicator != nil }
   private var older:Bool {
-    !target.local && (ReleaseVersion.compare(store.machines.active?.version ?? "","0.9.7") ?? -1) < 0
+    !target.local && store.machines.active?.supportsWarnings != true
   }
-  private var eligible:Bool { target.local || (model.canFetch && !older) }
+  private var eligible:Bool { (target.local || (model.canFetch && !older)) && alerts.canAdd(target) }
   private var warning:Bool { indicator?.pending != nil || model.pending }
   private var signalOnly:Bool { indicator?.signal?.canReview == false }
   private var stateLine:String {
@@ -563,6 +564,7 @@ struct PrivateAlertRequest {
     if target.local { return "Follow related changes while AgentMeter is running." }
     if !model.canFetch { return "A live administrator connection is required." }
     if older { return "Update this reporter to 0.9.7 for background alerts." }
+    if !eligible { return "Review earlier subscriptions in Alert settings." }
     return "Requires separate approval on this reporter."
   }
   private var headline:String {
@@ -578,6 +580,7 @@ struct PrivateAlertRequest {
   }
   private func review() {
     guard !signalOnly && (target.local || model.canFetch) else { return }
+    manageAccess = false
     model.showReview(background:target.local && active)
   }
   private var header:some View {
@@ -652,7 +655,7 @@ struct PrivateAlertRequest {
       }
     } else {
       HStack {
-        Button("Manage access…") { model.presented = true }.disabled(model.busy || !model.canFetch)
+        Button("Manage access…") { manageAccess = true; model.presented = true }.disabled(model.busy || !model.canFetch)
           .accessibilityIdentifier("security.manage")
         if let until = indicator?.signal?.until {
           Text("Approved until " + dateAt(until).formatted()).foregroundStyle(soft)
@@ -667,6 +670,21 @@ struct PrivateAlertRequest {
     Text("On this Mac · All security warnings").fontWeight(.semibold)
     Toggle("Play a sound",isOn:Binding(get:{ !muted },set:{ muted = !$0 }))
     Toggle("Include computer names in notifications",isOn:$includeName)
+    if !alerts.subscriptions.isEmpty {
+      DisclosureGroup("Manage reporters") {
+        Text("Stop this Mac’s checks even when a computer has been renamed or removed. The remote monitor and its approvals are unchanged.")
+          .foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+        ForEach(alerts.subscriptions,id:\.self) { reporter in
+          HStack {
+            Text(verbatim:reporter.title)
+            Text(verbatim:alerts.indicators[reporter]?.description ?? "").foregroundStyle(soft)
+            Spacer()
+            Button("Stop notifications") { alerts.configure(reporter,on:false) }
+              .accessibilityLabel("Stop notifications from " + reporter.title)
+          }
+        }
+      }
+    }
     if active {
       Button("Check connection") { alerts.updatePermission(ask:false); alerts.check(force:true) }
     }
@@ -677,6 +695,13 @@ struct PrivateAlertRequest {
       if active && alerts.bannersDenied {
         Label("Banners are off. Allow AgentMeter in System Settings → Notifications.",systemImage:"bell.slash")
           .foregroundStyle(.orange).font(.callout)
+      }
+      if !signalOnly,let value = indicator,let token = value.pending,value.interrupted || value.past {
+        HStack {
+          Text("An earlier warning remains. Current details may no longer be available.")
+          Spacer()
+          Button("Dismiss reminder") { alerts.dismiss(target,shown:token) }
+        }.font(.callout).foregroundStyle(soft)
       }
       if signalOnly && warning {
         Text("Open the reporter to review the activity or request separate approval for protected details.")
@@ -695,7 +720,7 @@ struct PrivateAlertRequest {
       Button("Stop and clear",role:.destructive) { alerts.configure(target,on:false) }
     } message:{ Text("This clears recent private history on this Mac and stops its warning feed to paired controllers.") }
     .sheet(isPresented:$model.presented,onDismiss:model.dismiss) {
-      PrivateAlertSheet(model:model,background:target.local && active,modern:!older)
+      PrivateAlertSheet(model:model,background:target.local && active,modern:!older,accessOpen:manageAccess)
     }
     .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { date in
       if model.status != nil || model.detail != nil || model.busy || model.followUntil != nil || model.newNotice {
@@ -744,6 +769,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
   @ObservedObject var model:PrivateAlertModel
   let background:Bool
   let modern:Bool
+  @State var accessOpen:Bool
   @State private var includeWarnings = true
   @State private var copied = false
   @State private var copiedPreview = false
@@ -937,7 +963,7 @@ private struct PrivateAlertWindow:NSViewRepresentable {
                 .buttonStyle(.borderedProminent)
                 .disabled(model.busy || (model.peer != nil && !model.canFetch))
               if model.peer != nil {
-                DisclosureGroup("Manage access") {
+                DisclosureGroup("Manage access",isExpanded:$accessOpen) {
                   VStack(alignment:.leading,spacing:12) { setup }.frame(maxWidth:.infinity,alignment:.leading)
                 }
               }

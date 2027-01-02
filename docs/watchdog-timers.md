@@ -47,6 +47,35 @@ immediately. Run independent waits on specific IDs, or use
 alert. It returns the same alert until someone acknowledges it. A wait for
 any timer stops if there are no active timers or outstanding alerts.
 
+## Let me know when quota comes back
+
+In AgentMeter 0.9.7, choose **5-hour quota left** or **7-day quota left**
+in the watchdog editor. Choose the default plan and a threshold. If you
+normally pause Codex when the five-hour balance falls to 15%, use the
+first command. The second example watches a weekly Claude plan.
+
+```sh
+agentmeter timer set --watch quota-left --provider codex --window 5h --above 15
+agentmeter timer set --watch quota-left --provider claude --window 7d --at-least 25
+```
+
+**Arm the watch while the balance is below your target.** The first
+qualifying observation at or after arming can alert immediately. A prior
+low reading is not required. At exactly 15% left, `--above 15` stays quiet
+and `--at-least 15` qualifies. AgentMeter checks the provider’s reported
+usage before rounding for display. A displayed 15% can be just above or
+below the threshold.
+
+Each rule checks one window. The other window can still limit a request.
+A reset time, predicted refill or missing reading cannot trigger an alert.
+Leave a collector running with access to the plan. The next reading may
+arrive after the reset. Run `agentmeter timer wait ID --json` to reconnect.
+
+For a sustained alert, put a duration after `set`, for example `set 10m`.
+Spending down from 30% to 20% can still qualify above 15%. A refill,
+corrected interval, changed reset, missing evidence or a gap over six
+minutes starts the hold over. Rechecking the same sample adds no time.
+
 ## Count down or monitor progress
 
 ```sh
@@ -95,6 +124,7 @@ duration and provider and takes no threshold.
 
 | Watch | Measurement |
 | --- | --- |
+| `quota-left` | Remaining percent in a reported 5-hour or 7-day plan window. Stored as `quota-left-5h` or `quota-left-7d`. |
 | `quota-used` | Observed provider allowance used, 0–100 percent. Choose `--window 5h` or `--window 7d`. |
 | `quota-burn` | Observed allowance change in percentage points per hour for the chosen window. Requires comparable readings. |
 | `tokens-today` | Recorded input, cached input and output tokens since the reporting machine's local midnight. |
@@ -169,6 +199,22 @@ agentmeter manage preview studio timer-set 15m --heartbeat
 agentmeter manage apply studio REQUEST --apply
 agentmeter manage status studio REQUEST
 ```
+
+For a refill alert on another computer, use AgentMeter 0.9.7 or later on
+the controller and reporter. Update the dashboard and CLI together.
+Older versions do not understand these rules. A fresh, complete direct
+report and an enrollment with `timers`, `timer-control` and `insights`
+are required. Review the preview, then substitute its request ID.
+
+```sh
+agentmeter manage preview studio timer-set --watch quota-left --provider codex --window 5h --above 15
+agentmeter manage apply studio REQUEST --apply
+agentmeter manage inspect studio timers --source live --details --json
+```
+
+The selected machine evaluates its own observations. A headless reporter
+can run the same rule if it has fresh provider readings. Neither your
+controller's quota nor an offline machine's stored balance can satisfy it.
 
 Use `timer-check-in ID`, `timer-cancel ID` or `timer-acknowledge ID` in a
 new preview to change that timer. Changes require both `timers` and

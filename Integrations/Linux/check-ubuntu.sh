@@ -22,14 +22,22 @@ export XDG_CONFIG_HOME="$stage/config" XDG_CACHE_HOME="$stage/cache" XDG_DATA_HO
 export XDG_DATA_DIRS="$stage/install/share:/usr/local/share:/usr/share"
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
 cd "$repo"
-extra=()
-if [[ -x /usr/lib/qt6/bin/qmltestrunner && -x /usr/lib/qt6/bin/qmllint ]]; then
-    extra=(--qt-bin /usr/lib/qt6/bin)
+multiarch="$(/usr/bin/cc -print-multiarch)"
+export QML_IMPORT_PATH="/usr/lib/$multiarch/qt6/qml"
+if [[ ! -s "$QML_IMPORT_PATH/jsroot.qmltypes" ]]; then
+    echo "Missing $QML_IMPORT_PATH/jsroot.qmltypes. Install qt6-declarative-dev." >&2
+    exit 2
 fi
-python3 -IB Tests/glance_linux.py "${extra[@]}"
+for tool in bin/qmltestrunner bin/qmllint libexec/qmlcachegen; do
+    if [[ ! -x "/usr/lib/qt6/$tool" ]]; then
+        echo "Missing /usr/lib/qt6/$tool. Install qt6-declarative-dev-tools." >&2
+        exit 2
+    fi
+done
+python3 -IB Tests/glance_linux.py --qt-bin /usr/lib/qt6/bin
 /usr/bin/cmake -S Integrations/Linux -B "$stage/build" \
     -DCMAKE_INSTALL_PREFIX="$stage/install" -DCMAKE_BUILD_TYPE=Release \
-    -DQt6_DIR="/usr/lib/$(/usr/bin/cc -print-multiarch)/cmake/Qt6"
+    -DQt6_DIR="/usr/lib/$multiarch/cmake/Qt6"
 /usr/bin/cmake --build "$stage/build" --parallel 2
 ctest --test-dir "$stage/build" --output-on-failure
 /usr/bin/cmake --install "$stage/build"

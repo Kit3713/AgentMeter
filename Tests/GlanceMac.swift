@@ -139,6 +139,26 @@ import Foundation
       precondition(gate.observe(nil,now:t+3) == (false,false))
       precondition(gate.observe(next,now:t+4) == (false,false))
       precondition(gate.observe(report,now:t+30) == (false,false))
+
+      // Coverage loss, temporarily hidden panels and out-of-order samples
+      // must not allow two waiting notifications less than 15 minutes apart.
+      func wait(_ count:Int,_ second:Int,_ sampled:Int? = nil) -> Bool {
+        let now = t+second
+        let reading = MacGlance(sample(pin,["waiting":count,"observedAt":t+(sampled ?? second),
+                                           "validUntil":now+90]),pin:pin,now:now)!
+        return gate.observe(reading,now:now).waiting
+      }
+      precondition(!wait(0,45))
+      precondition(!wait(1,60))
+      gate.pause()
+      precondition(!wait(0,75))
+      precondition(!wait(1,90))
+      precondition(!wait(0,105,89))
+      precondition(!wait(1,120))
+      precondition(!wait(0,899))
+      precondition(!wait(1,900))
+      precondition(!wait(0,901))
+      precondition(wait(1,902))
     }
     precondition(MacGlance(sample(machine),pin:local,now:t) == nil)
     let deadline:ObjectMap = ["id":"timers.next","label":"Next timer","text":"in 30s","unit":"unix","value":t+30]

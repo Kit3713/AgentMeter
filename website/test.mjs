@@ -34,7 +34,7 @@ test('Pages and local hosting use the same content and headers',async()=>{
 })
 test('page links, fragments, icon symbols, fonts and images resolve', async()=>{
   const refs = new Set()
-  for (const page of [...pages.map(p=>p.route),'/style.css']) {
+  for (const page of [...pages.map(p=>p.route),'/style.css','/widgets.css']) {
     const body=await (await get(page)).text()
     for (const [,link] of body.matchAll(/(?:href="|src="|url\()([^")]+)/g)) {
       if (!link.startsWith('https://')) refs.add(new URL(link,url+page).href)
@@ -249,7 +249,9 @@ test('people and crawlers get the same pages, text, share images and public path
     assert.equal((html.match(/rel="canonical"/g)||[]).length,1)
     assert.ok(html.includes('rel="canonical" href="'+full+'"'))
     assert.ok(html.includes('property="og:url" content="'+full+'"'))
-    assert.ok(html.includes('property="og:image" content="'+publicRoot+'share.png"'))
+    const share=['home','widgets'].includes(page.file)?'widgets/share.png':'share.png'
+    assert.ok(html.includes('property="og:image" content="'+publicRoot+share+'"'))
+    assert.ok(html.includes('name="twitter:image" content="'+publicRoot+share+'"'))
     assert.ok(html.includes('name="twitter:card" content="summary_large_image"'))
     assert.doesNotMatch(html,/noindex|nofollow|feature\/swift-parity|release\/download\/v0\.8/i)
     const graph=JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
@@ -288,7 +290,7 @@ test('people and crawlers get the same pages, text, share images and public path
   }
   assert.equal(guides.length,6)
   assert.deepEqual(new Set(urls),canonical)
-  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,12)
+  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,13)
   const robots=await (await get('/robots.txt')).text()
   assert.equal(robots,'User-agent: *\nAllow: /\nSitemap: '+publicRoot+'sitemap.xml\n')
   const image=Buffer.from(await (await get('/share.png')).arrayBuffer())
@@ -446,6 +448,45 @@ test('every page requests the styles and scripts from this build',async()=>{
     }
     assert.deepEqual(Buffer.from(await (await get(ref)).arrayBuffer()),bytes)
   }
+})
+
+test('the widget gallery separates synthetic artwork, app captures and preview commands',async()=>{
+  const [home,widgets,directory]=await Promise.all(['/','/widgets/','/llms.txt'].map(async path=>(await get(path)).text()))
+  assert.ok(home.includes('id="widgets"') && home.includes('href="/widgets/#quota-lab"'))
+  assert.ok(home.indexOf('id="widgets"')<home.indexOf('id="dashboard-demo"'))
+  for(const id of ['desk','plans','waiting','expired','plasma']){
+    assert.ok(home.includes('aria-controls="scene-'+id+'"'))
+    assert.ok(home.includes('id="scene-'+id+'"'))
+  }
+  assert.doesNotMatch(widgets,/data-brand="grok"/)
+  assert.ok(directory.includes('/widgets/'))
+  assert.ok(widgets.includes('href="/widgets/" aria-current="page"'))
+  assert.ok(widgets.includes('Desktop · v'+version))
+  const preview=version.localeCompare('0.9.7','en',{numeric:true})<0
+  assert.equal(widgets.includes('0.9.7 preview'),preview)
+  assert.equal(home.includes('0.9.7 preview'),preview)
+  for (const text of ['Presentation mode','Activity went quiet','VS Code','Stream Deck','Raycast','Rainmeter',
+    'trusted publisher signs the MSIX','/security/#agent-access','/docs/terminal-widgets.md',
+    '/widgets/widgetkit-fleet.webp']) assert.ok(widgets.includes(text),text)
+  const access=await (await get('/security/')).text()
+  assert.ok(access.includes('id="agent-access"') && access.includes('/docs/agent-access.md'))
+  assert.ok(widgets.includes('Illustration with sample readings'))
+  assert.ok(widgets.includes('href="/logos-license.txt"'))
+  assert.equal((widgets.match(/data-brand="split"/g)||[]).length,3)
+  for (const example of ['agentmeter glance --machine builder --preset build','agentmeter glance --fleet --json',
+    'KDE Plasma','PowerToys','Notifications','Menu percentages','Unknown','Stale'])assert.ok(widgets.includes(example),example)
+  for(const file of ['widgets.js','widgets.css']){
+    const content=readFileSync(new URL('dist/'+file,import.meta.url))
+    const hash=createHash('sha256').update(content).digest('hex').slice(0,16)
+    assert.ok(widgets.includes('/'+file+'?v='+hash))
+    assert.ok(!home.includes('/'+file+'?v='))
+  }
+  const art=readFileSync(new URL('dist/widgets/marks.png',import.meta.url))
+  assert.equal(art.readUInt32BE(16),4*104)
+  assert.equal(art.readUInt32BE(20),14*104)
+  assert.ok(art.includes('LobeHub'))
+  const script=readFileSync(new URL('dist/widgets.js',import.meta.url),'utf8')
+  assert.doesNotMatch(script,/fetch\(|WebSocket|Notification\(|localStorage|sessionStorage|document\.cookie/)
 })
 
 test('measurement guide, release methods and package managers are discoverable',async()=>{

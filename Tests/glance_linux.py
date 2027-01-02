@@ -127,11 +127,15 @@ def offscreen(bin_dir, temp, ui, quick):
                  "QuotaLogo.qml", "MeterFeed.qml"]:
         assert (ui / name).read_bytes() == (quick / "AgentMeter" / name).read_bytes()
         shutil.copyfile(ui / name, meter / name)
-    run(bin_dir / "qmllint", *sorted(meter.glob("*.qml")), env=env)
+    imports = []
+    if sys.platform.startswith("linux") and env.get("QML_IMPORT_PATH"):
+        for directory in env["QML_IMPORT_PATH"].split(os.pathsep):
+            if directory:
+                imports.extend(["-I", directory])
+    run(bin_dir / "qmllint", *imports, *sorted(meter.glob("*.qml")), cwd=temp, env=env)
     generator = bin_dir.parent / "libexec/qmlcachegen"
-    if generator.is_file():
-        for i, file in enumerate([*ui.parent.rglob("*.qml"), *quick.rglob("*.qml")]):
-            run(generator, "-o", temp / f"parsed-{i}.qmlc", file, env=env)
+    for i, file in enumerate([*ui.parent.rglob("*.qml"), *quick.rglob("*.qml")]):
+        run(generator, "-o", temp / f"parsed-{i}.qmlc", file, env=env)
     run(bin_dir / "qmltestrunner", "-input", suite, cwd=temp, env=env)
     print("PASS offscreen Qt presentation and input, excluding shell-specific imports")
 

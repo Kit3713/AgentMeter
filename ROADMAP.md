@@ -1,5 +1,7 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
+**0.9.7 in development** · Bring [personalized views](docs/widgets.md), [adaptive forecasts](docs/plan-forecasts.md), [background warnings](docs/security-0.9.7.md) and [optional request controls](docs/agent-access.md) to everyday use. The [verification record](docs/verification-0.9.7.md) separates synthetic checks, native host tests and outstanding release work. Keep plugin, host-registration and signing requirements visible in the gallery.
+
 **[0.9.6](CHANGELOG.md)** · The Mac viewer distinguishes the system identity prompt from leaving the review. Keep testing local and Fleet review, dismissal, screen locking and accessibility under [issue 21](https://github.com/Kit3713/AgentMeter/issues/21).
 
 **[0.9.5](https://github.com/Kit3713/AgentMeter/milestone/4)** · [Security & Privacy](https://github.com/Kit3713/AgentMeter/issues/33) gets its own tab, optional in-memory monitoring and checks for unpinned MCP package references. [Private alerts](docs/private-alerts.md) add human review for local and CLI-only computers via Fleet Connect. The [security project](https://github.com/users/Kit3713/projects/1) continues beyond this release. Live detection still needs separate proof for each platform.

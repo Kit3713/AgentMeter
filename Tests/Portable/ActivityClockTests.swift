@@ -5,6 +5,22 @@ import XCTest
 /// Synthetic dates only. Use the platform's published time-zone rules,
 /// never a real profile, live activity or a machine's clock.
 final class ActivityClockTests:XCTestCase {
+  func testReportingClockUsesActualOffsetAndSupportsICUAliases() throws {
+    let epoch = dateAt(1_767_225_600)
+    if let alias = TimeZone(identifier:"America/Godthab"),let modern = TimeZone(identifier:"America/Nuuk") {
+      let old = ReportClock(zone:alias,format:"yyyy-MM-dd HH:mm",offset:true)
+      let current = ReportClock(zone:modern,format:"yyyy-MM-dd HH:mm",offset:true)
+      XCTAssertEqual(old.string(from:epoch),current.string(from:epoch))
+    }
+    let kathmandu = ReportClock(zone:try XCTUnwrap(TimeZone(identifier:"Asia/Kathmandu")),
+      format:"yyyy-MM-dd HH:mm",offset:true)
+    XCTAssertEqual(kathmandu.string(from:epoch),"2026-01-01 05:45 +0545")
+    let clock = ReportClock(zone:try XCTUnwrap(TimeZone(identifier:"America/New_York")),
+      format:"yyyy-MM-dd HH:mm",offset:true)
+    XCTAssertEqual(clock.string(from:dateAt(1_730_611_800)),"2024-11-03 01:30 -0400")
+    XCTAssertEqual(clock.string(from:dateAt(1_730_615_400)),"2024-11-03 01:30 -0500")
+  }
+
   func testEveryInstalledTransitionKeepsAnExactDrillRange() throws {
     let begin = dateAt(1_577_836_800), end = dateAt(1_924_992_000)
     var checks = 0

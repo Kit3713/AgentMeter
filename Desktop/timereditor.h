@@ -59,6 +59,9 @@ class Editor final : public QDialog {
             else rule->setText(tr("Alert on the first qualifying measurement."));
             if (planMetric(metric->currentData().toJsonObject().value("metric").toString()))
                 rule->setText(rule->text()+" "+tr("This checks the default plan. Named profiles are excluded."));
+            if (metric->currentData().toJsonObject().value("metric").toString().startsWith("quota-left-"))
+                rule->setText(rule->text()+" "+tr("Arm below your threshold to catch a refill. Only fresh balances on the default plan count.")
+                              +(timed() ? QString() : " "+tr("A match can alert immediately.")));
         } else if (mode->currentData()=="heartbeat") {
             rule->setText(tr("Check in before the deadline. Each check-in starts the interval over."));
         } else rule->setText(tr("Alert when the countdown ends."));
@@ -78,6 +81,10 @@ class Editor final : public QDialog {
         numbers->setRange(0,selected.value("maximum").toDouble(),selected.value("integer").toBool() ? 0 : 6);
         suffix->setText(selected.value("unit").toString());
         threshold->clear();
+        if (selected.value("metric").toString().startsWith("quota-left-")) {
+            comparison->setCurrentIndex(comparison->findData("--above"));
+            threshold->setText("15");
+        }
         const bool required=selected.value("requiresDuration").toBool();
         sustained->setChecked(required);
         sustained->setEnabled(!required);

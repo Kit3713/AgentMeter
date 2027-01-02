@@ -164,6 +164,7 @@ struct WatchdogDraft {
     sustained = option.requiresDuration
     inclusive = true
     switch id {
+    case "quota-left-5h","quota-left-7d": above = "15"; inclusive = false
     case "pace-5h": above = "20"
     case "pace-7d": above = "1"
     case "tokens-today": above = "1000000"
@@ -292,6 +293,10 @@ struct WatchdogFields:View {
         ? "The rule needs continuous observations for the whole interval."
         : "The first matching reading triggers an alert."
       let scope = draft.choice.defaultPlan ? " Named profiles are excluded." : ""
+      if draft.metric.hasPrefix("quota-left-") {
+        let mode = draft.requiresInterval ? trigger : "A matching balance can alert immediately."
+        return mode + " Arm below your threshold to catch a refill. Only fresh readings count." + scope + extra
+      }
       return trigger + " Missing observations cannot satisfy a rule." + scope + extra
     }
   }

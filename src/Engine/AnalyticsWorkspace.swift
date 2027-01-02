@@ -80,15 +80,11 @@ enum AnalyticsWorkspace {
     }
   }
 
-  private static func dateFormatter(_ zone: TimeZone) -> DateFormatter {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = zone
-    formatter.dateFormat = "MMM d, yyyy HH:mm:ss"
-    return formatter
+  private static func dateFormatter(_ zone: TimeZone) -> ReportClock {
+    ReportClock(zone:zone,format:"MMM d, yyyy HH:mm:ss")
   }
 
-  private static func dateRange(_ range: Range<Int>, _ formatter: DateFormatter) -> String {
+  private static func dateRange(_ range: Range<Int>, _ formatter: ReportClock) -> String {
     let start = range.lowerBound == 0 ? "First record" : formatter.string(from: dateAt(range.lowerBound))
     return start + " – " + formatter.string(from: dateAt(range.upperBound))
   }
@@ -109,13 +105,13 @@ enum AnalyticsWorkspace {
     }
   }
 
-  private static func observations(_ row: [String: Any], formatter: DateFormatter) -> String? {
+  private static func observations(_ row: [String: Any], formatter: ReportClock) -> String? {
     guard let first = row["firstAt"] as? Int, let last = row["lastAt"] as? Int else { return nil }
     return "First " + formatter.string(from: dateAt(first)) + "  ·  Last " + formatter.string(from: dateAt(last))
   }
 
   private static func present(_ row: inout [String: Any], unit: String, query: AnalyticsQuery,
-                              formatter: DateFormatter) {
+                              formatter: ReportClock) {
     func formatted(_ raw: Any?, delta: Bool = false) -> String {
       guard let number = raw as? NSNumber else { return "—" }
       let x = number.doubleValue

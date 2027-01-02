@@ -194,6 +194,22 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/guard-win.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check waiting notifications with synthetic Windows timelines
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -ISharedCore/include Tests/GlanceNotifications.c -o "$env:RUNNER_TEMP/glance-notifications.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/glance-notifications.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check Windows account protection with in-memory fixture bytes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -ISharedCore/include Tests/AgentAccessProtectionWindows.c SharedCore/AgentAccessProtection.c -o "$env:RUNNER_TEMP/access-slots.exe" -lcrypt32 -lole32 -lshell32 -luuid
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/access-slots.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check the Windows access adapter with mock events only
         if: runner.os == 'Windows'
         shell: pwsh

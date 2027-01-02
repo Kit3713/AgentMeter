@@ -88,6 +88,7 @@ enum FleetControlCommand {
     Timer durations use s, m, h or d, up to 30 days. Omit a duration to alert on the first
     matching sample. Inactivity requires a duration. Use manage inspect HOST timers for IDs.
     Timer names stay on the reporting machine. Adding a timer cannot launch a command.
+    Watch quota-left with --provider codex --window 5h --above 15 on a 0.9.7 or later reporter.
     agentmeter manage preview HOST api-budget USD|off | power-rate USD|off
     agentmeter manage preview HOST kwh-budget KWH|off | electricity-budget USD|off | local-budget USD|off
     agentmeter manage preview HOST power-calibration IDLE_W LOAD_W | power-calibration off

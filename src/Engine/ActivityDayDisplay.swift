@@ -22,9 +22,7 @@ extension ActivityDays {
 
   static func document(dates:[Window],hosts:[Host],fleet:Bool,now:Int) -> ObjectMap {
     let zone = dates.first?.zone ?? calendar.timeZone
-    let clock = DateFormatter()
-    clock.timeZone = zone
-    clock.timeStyle = .short
+    let clock = ReportClock(zone:zone,time:.short)
     let title = fleet ? "Fleet" : (hosts.first?.name ?? "This computer")
     let columns = fleet ? ["Fleet"] + hosts.map(\.name) : ["Total","Excl. cache","Cached","Output","Local AI"]
     var observations = [ObjectMap](), lines = [Line](), patterns = [Line]()
@@ -90,9 +88,9 @@ extension ActivityDays {
     }
     let amount = known > 0 ? "\(cumulative.formatted()) recorded tokens" : "No readings in the total"
     let summary = "\(amount) · \(known) of \(dates.count) dates"
-    clock.dateStyle = .medium
+    let calendarClock = ReportClock(zone:zone,date:.medium,time:.short)
     let display:ObjectMap = ["title":title + " · Day history","summary":summary,"columns":columns,
-      "subtitle":zone.identifier + " · " + clock.string(from:dateAt(now)),
+      "subtitle":zone.identifier + " · " + calendarClock.string(from:dateAt(now)),
       "dates":Line.display(lines,fleet:fleet),"weekdays":Line.display(patterns,fleet:fleet),"notes":notes]
     return ["schema":1,"asOf":now,"scope":fleet ? "fleet":"machine","timezone":zone.identifier,
       "hosts":hosts.map(\.json),"dates":observations,"columns":columns,"weekdays":weekdayRows,"display":display]

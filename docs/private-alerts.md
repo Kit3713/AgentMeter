@@ -1,123 +1,193 @@
 # Private alerts in Fleet Connect
 
-**AgentMeter 0.9.6** · [What the monitors see](security-coverage.md) · [Security project](https://github.com/users/Kit3713/projects/1) · [Testing](#verification)
+**AgentMeter 0.9.7** · [What can trigger a warning](security-0.9.7.md) · [Coverage by platform](security-coverage.md) · [Verification](#verification)
 
-Use **Security & Privacy → Private alerts** on the desktop to investigate recent activity. Select **This computer** to watch locally. To review a server without a desktop, select that computer in Fleet Connect and open the same page. The reporter needs one CLI collector and a separate approval for the viewing desktop. From **Fleet → Machines**, use the shield or **Security** shortcut beside a computer to open its page directly. The overview shows no private event details. No browser login, public port or second collector is needed.
+Open **Security & Privacy** on the computer you want to watch. You can receive a warning while the dashboard is closed if AgentMeter is still running. Opening private details always requires a person at the viewing desktop.
 
-![A test reporter in the Qt client with two installation IDs, a fingerprint displayed in eight groups, Copy preview command and Check reporter](images/private-pairing.png)
+| What you want | Where to start |
+| --- | --- |
+| Warn me about this computer | [Turn on local monitoring](#this-computer) |
+| Show warnings from a Linux server on my Mac | [Use the existing headless collector](#a-cli-only-reporter) |
+| Show warnings from a Windows PC on my Mac | [Share from the Windows desktop](#windows-to-mac) |
+| Read which areas changed on a remote machine | [Approve a private recipient](#protected-remote-review) |
+| Check briefly, or use an older reporter | [Temporary watch](#temporary-local-watch) · [Earlier versions](#earlier-versions) |
 
-*Disposable test profile. The IDs and fingerprint in this image are synthetic. Compare the values on your own desktop and reporter. Keep real pairing screens out of public reports.*
-
-## Before you start
-
-- The regular **Watch changes** control compares privacy snapshots every 30 seconds. The separate **Private alerts** control uses operating system notifications. A quiet watch cannot clear a machine.
-- The user starts the watch. Nothing blocks a tool or sends telemetry. There is no catch-up from before the watch started. A reminder to verify locally gives no event details. Times in a private review use the viewing computer’s time zone and show seconds. They describe when the reporter observed a notice. A sealed report is available on a connected, authorized reporter even when nothing changed.
-- An area can change during a routine install, account change, package update or manual edit. A file replacement, rename or metadata change can also produce a notice. A change alone cannot identify an AI, prove the content changed, or show a file read or an upload.
-- The desktop and CLI monitor the current user's supported locations. A server's desktop environment is irrelevant. Run the single collector as the intended user. A root or elevated watcher is refused. The watcher does not install a service, apply operating system audit policy or request additional privileges.
+An alert asks you to compare related observations with work you authorized. A normal installer can cause several changes. AgentMeter does not block programs, identify a file’s reader or writer, prove an upload or guarantee that it will detect unwanted activity. A quiet watch gives no assurance that a machine is safe.
 
 ## This computer
 
-Choose **Start private watch**. The session lasts up to 30 minutes. Keep the review workspace open. To see which areas changed, request review and complete the operating system's interactive check. Details disappear after at most 45 seconds and on leaving the foreground. Stop the watch or leave the workspace to discard local notices. The screen may still be observable by a person or process that can see the desktop.
+1. Choose this computer in the sidebar and open **Security & Privacy**. On a Mac, look for **Background alerts**. On Windows or Linux, find **Private alerts**.
+2. For [optional checks](#optional-checks), open **Alert settings** with the sliders on Mac or **Options** on Windows or Linux. Choose these before starting. The default watch follows selected configuration, startup, hosts, network, trust and Fleet policy changes.
+3. Turn on the **Background alerts** switch on Mac or **Monitor in background** on Windows or Linux. Allow system notifications if prompted. Look for a recent **Checked** time. **Partial coverage** means some selected evidence was unavailable or interrupted.
+4. For details choose **Review alerts** or **Review warning** on Mac, or **Review…** on Windows or Linux. Complete the [local identity check](#desktop-verification). You can review even without a banner. Choose **Hide details** when done.
+
+Monitoring continues when you switch pages. AgentMeter remembers the choice at the next app launch. It cannot observe activity while closed or recover events from before a watch started. **Compare snapshots** on Mac and **Watch changes** on Windows and Linux compare readings every 30 seconds while that page is open. These are separate from background alerts.
+
+## Before connecting two computers
+
+The **reporter** is the machine being watched. The **controller** is the desktop receiving warnings. Both need 0.9.7 or later for automatic remote warnings. A warning alone carries no private report.
+
+1. Use a [direct Fleet connection](../FLEET.md) and a [restricted management enrollment](fleet-management.md#connect-an-authorized-controller) to the same installation. Choose the **administrator** Fleet role on both sides. Run AgentMeter as the ordinary user who owns the readings. The Fleet administrator role requires no elevated OS session. A linked hub, shared folder or cached report cannot deliver a private check.
+2. On the controller, run `agentmeter manage identity --json`. Its `machineID` is `CONTROLLER_ID`. On the reporter, run `agentmeter manage identity --json` for `REPORTER_ID` and `agentmeter manage grants --json` to find the matching `controller`. Compare the IDs privately. Use the full IDs without spaces in commands.
+3. The reporter needs a current administrator grant for that controller with **both** `insights` and `ai-privacy`. Keep a suitable existing grant. If you need a new one, this example previews one day of access on the reporter.
+
+~~~sh
+agentmeter manage grant CONTROLLER_ID --role administrator --allow insights,ai-privacy --hours 24
+~~~
+
+Review the full scope before repeating with `--expected REVISION --apply` using the revision from this preview. A grant replaces the controller’s previous permissions. Include every permission you intend to keep. Changing the grant invalidates existing warning sharing and private approval, even if the named permissions stay the same. These scopes also allow ordinary Insights and AI privacy inspections.
 
 ## A CLI-only reporter
 
-**The CLI sets up the watch. The human reads events in Fleet Connect.** An SSH shell, existing AI privacy grant, ordinary Fleet report or successful collector status alone cannot open a report.
+For a Linux server that only needs to notify your Mac, enable **warnings only**. The server needs no desktop, private review key or graphical authentication package.
 
-1. Check that both computers are running a build with this feature. Use an existing [direct, restricted Fleet enrollment](../FLEET-DIAGNOSTICS.md). Confirm the reporter installation ID. Shared folders, linked hubs and cached summaries have no review route.
-2. On the viewing desktop, select the reporter and open **Security & Privacy → Private alerts**. Set up a recipient and verify your identity. Choose **Copy preview command**. The clipboard will contain both installation IDs and the public key. Keep this setup information out of public posts. The command contains no private key, fingerprint confirmation or approval.
-3. On the reporter, inspect `agentmeter manage grants`. Find the viewing installation's **controller ID**. The grant must have the administrator role with at least `insights,ai-privacy`. Grant only the necessary scopes. Replacing an ordinary grant changes its revision and ends an existing private approval.
-4. Review the command and run it on the reporter. It rejects a different installation ID. The preview does not start a watch. To prepare the command manually, replace all three capitalized placeholders.
+1. Complete the [connection checks](#before-connecting-two-computers). On the server, use the existing collector’s account. Replace `CONTROLLER_ID` with the Mac’s installation ID, never its nickname.
+2. Add `--notify-controller CONTROLLER_ID` to the **single** history collector. If it runs under a service manager, edit that service’s existing arguments and restart it once. For example, the standard Linux user service is `agentmeter-fleet.service`. For a foreground collector the complete command is below.
 
-```sh
-agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1
-```
+~~~sh
+agentmeter fleet watch --history --notify-controller CONTROLLER_ID
+~~~
 
-5. Compare the controller ID, reporter ID and every fingerprint group. The desktop groups digits for readability. Use the original uninterrupted fingerprint from the matching CLI preview for command input. Check the expiry, optional sources and any replacement warning. Only approve a key that you observed in the trusted desktop app. The reporter cannot independently verify how a recipient protects its private key. Apply the same proposal within five minutes using its displayed revision and the independently checked fingerprint. Any change to the key, controller, duration, scopes or underlying authorization requires a new preview. The expiry is measured from the preview. There can be one active recipient. Approval lasts 1 to 24 hours and ends at the earlier parent grant expiry.
+3. Keep that collector running. [Enable checks on the Mac](#receive-warnings-on-the-controller). Look for **Warnings only** and a recent check time.
 
-```sh
-agentmeter manage approve-alerts CONTROLLER --expected-id REPORTER --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
-```
+This mode requires `--history`. Do not combine it with `--once` or `--private-alerts`. A successful history update alone cannot confirm that warnings are enabled. If the warning watch cannot start, history may continue with a warning on standard error. Correct the approval or launch options, then restart that collector. To review categories remotely, [set up protected review](#protected-remote-review) and replace the warning-only launch option. Restarting loses earlier observations.
 
-6. Start the reporter’s **single** watch with that fingerprint. If it already runs as a service, edit its existing launch arguments and restart that service once. Preserve its other arguments. Do not start another watch. Here is an example for a history collector.
+## Windows to Mac
 
-```sh
+For example, to follow a Windows computer named `MSI` from a Mac, complete the [connection checks](#before-connecting-two-computers) with the Mac as controller.
+
+1. On **MSI**, open **Security & Privacy → Private alerts** for **This computer**. Enable **Monitor in background** and wait for **On · Checked**.
+2. Open **Options → Send generic warnings to…**. Choose the Mac under **Choose administrator…**, check the expiry and select **Share warnings**. Confirm the sharing deadline appears. If the list is empty, check the Mac’s grant on MSI.
+3. On the Mac, [enable checks](#receive-warnings-on-the-controller) for `MSI`. To see the affected areas, review locally on Windows. Sharing from the desktop offers warnings only.
+
+Sharing can expose an already pending warning. The Windows app must stay running. Sharing ends on app exit, monitor stop or grant loss. Re-enable sharing after relaunch, even if local monitoring resumed. A Linux desktop uses the same controls. A Mac acting as reporter uses **Alert settings → Share warnings…**, then the chosen controller and **Share with …**. Only one controller can receive the warning feed from a reporting profile at a time.
+
+## Receive warnings on the controller
+
+- **Mac** — Select the reporter in the sidebar and open **Security & Privacy**. Turn on **Background alerts** for that computer. **Fleet → Machines** also has a shield beside each computer. **Alert settings → Check connection** requests another check. System Settings → Notifications controls banners. **Play a sound** and **Include computer names in notifications** apply to all security warnings on this Mac. Names are off by default.
+- **Windows or Linux** — Choose **Fleet → Machines → Security** beside the reporter, then **Private alerts → Check in background**. Look for a tray warning or the pending notice in the dashboard. **Options** includes an extra system sound setting.
+
+The desktop checks selected reporters about every 30 seconds while running. It reads a generic signal without asking you to authenticate. **Warnings only** on Mac or **Notifications only** on Windows and Linux means this signal offers no remote details. **Dismiss** clears the displayed reminder on this desktop. It cannot acknowledge activity on the reporter. An earlier warning may outlive its evidence.
+
+If monitoring is interrupted, check the reporter’s version, direct route, installation ID, clocks, current grant, launch options and app or collector. Refresh the Fleet connection if its report is stale. A failed request is different from a successful quiet check. Your operating system can also suppress banners.
+
+## Protected remote review
+
+Use this path to read the affected categories on an authorized desktop, including for a headless reporter. You can keep warnings optional. The reporter needs a separate expiring approval and one CLI collector running in private review mode. Stop any desktop warning share first.
+
+![Synthetic pairing screen with two installation IDs, a grouped public fingerprint, Copy preview command and Check reporter](images/private-pairing.png)
+
+*The illustration uses a disposable test profile. Keep real pairing screens and commands private.*
+
+1. Complete the [connection checks](#before-connecting-two-computers). On the controller select the reporter and open **Security & Privacy**.
+2. **Mac** — Open **Alert settings → Manage access…**, expand **Manage access** in the sheet and choose **Use session recipient** or **Use Keychain recipient** if offered. **Windows or Linux** — Open **Private alerts → Set up… → Set up operator key…**. Complete the system prompt.
+3. For automatic warnings, leave **Include approval for background warnings** on Mac or **Include generic notifications in the approval preview** on Windows or Linux selected. For manual review only, clear it. Choose **Copy preview command**. It copies both IDs and the public key. It grants no access and starts no watch.
+4. Review and run the preview on the reporter. The one-hour example below includes warnings. Replace all uppercase placeholders with the actual values. The reporter checks `--expected-id` against its own installation.
+
+~~~sh
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1 --notifications
+~~~
+
+5. Compare both IDs and every group of the public fingerprint against the trusted desktop. Check the scope, expiry and any replacement warning. The reporter cannot independently verify who controls the supplied key. Within five minutes, repeat the same proposal with its returned revision and the full uninterrupted fingerprint. Only one private recipient can be approved.
+
+~~~sh
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1 --notifications --pin FINGERPRINT --expected REVISION --apply
+~~~
+
+6. For manual review only, omit `--notifications` from **both** commands. Never add it to `fleet watch`. If any selection changes, preview again. Start or restart the single collector on the reporter with the verified fingerprint. Remove any `--notify-controller` option first.
+
+~~~sh
 agentmeter fleet watch --history --private-alerts FINGERPRINT
-```
+~~~
 
-7. On the viewing desktop choose **Check private alerts** or **Check reporter**. Verify to open the result. The reporter must still be connected and authorized when verification finishes. Use **Discard report** to dismiss a sealed result without opening it. Use **Hide details** while reading, even at the bottom of a long report. Check again to view a new report. There is no remote acknowledgement, background decryption or unattended alert export.
+7. For automatic warnings, also [enable checks on the controller](#receive-warnings-on-the-controller). Open **Review alerts** or **Review warning** on Mac, or **Review…** on Windows or Linux. Stay on the same machine through verification. For a manual two-step check, use **Check private alerts** on Mac or **Check reporter** on Windows or Linux inside setup, then **Verify and review**. A sealed report can be ready even when nothing changed. **Discard report** closes it unopened.
 
-To withdraw just the private approval, preview this on the reporter, then repeat with the returned revision. The normal collector and its existing Fleet permissions can continue. Remove the extra launch option before the next ordinary restart. For a new approval, verify its fingerprint and restart the single watcher.
+## Temporary local watch
 
-```sh
-agentmeter manage withdraw-alerts CONTROLLER
-agentmeter manage withdraw-alerts CONTROLLER --expected REVISION --apply
-```
+Leave local background monitoring off. On Mac use **Alert settings → Start a temporary watch… → Start private watch**. On Windows or Linux choose **Private alerts → Temporary watch… → Start 30-minute watch**. Choose any optional sources before starting. Keep the workspace open and choose **Verify and review** to read notices. Stop explicitly with **Stop and clear** on Mac or **Stop watch** on Windows or Linux. This watch lasts at most 30 minutes and retains the latest notice per area for up to 15 minutes.
+
+## Earlier versions
+
+An authorized 0.9.5 or 0.9.6 reporter can still answer manual encrypted checks. On older viewers, open the selected computer’s **Security & Privacy → Private alerts** and set up the recipient there. A 0.9.7 viewer omits the new warning option for an older reporter. The same commands also work for manual review only on 0.9.7.
+
+Use the [protected review instructions](#protected-remote-review) to compare and approve the preview before starting the one collector. Omit `--notifications` from both approval commands.
+
+~~~sh
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1 --pin FINGERPRINT --expected REVISION --apply
+agentmeter fleet watch --history --private-alerts FINGERPRINT
+~~~
+
+Use **Check private alerts** or **Check reporter** and verify to open. Older readers and reporters use the shorter 15-minute report without grouped warning history.
+
+Upgrading does not add warning permission to an existing private approval. For warnings with protected review, obtain a new preview and approval with `--notifications` and restart the one collector. On 0.9.7, `agentmeter manage grants --json` shows `privateReview.notifications` when a private approval exists. That setting describes the approval, not whether the collector is running. Warning-only sharing uses the ordinary grant and has no requirement for a `privateReview` entry.
 
 ## Follow new notices without leaving details open
 
-Choose the optional five-minute follow-up on the viewing desktop before checking a server. Verify once to open the starting report. While this panel remains active, Fleet Connect checks for new notices about every 30 seconds. A generic prompt means there is something new to review. Check the server again and verify your identity to see the details.
+For an optional five-minute follow-up, open the reporter’s setup panel. Select **Check for new notices for up to 5 minutes** on Mac or **Check for new notices for 5 minutes** on Windows or Linux before requesting a private report. Verify to open it. While the panel remains active, it checks about every 30 seconds for new notices, including individual changes that may not trigger a background warning.
 
-Follow-up stops on the first positive, cancellation, a new check, dismissal, loss of focus, an unavailable or changed connection, permission loss or expiry. The five minutes start at the first report request. A slow identity check uses part of that time. Details still hide after at most 45 seconds. The watch compares file notices by area. A second area observed in a later poll can be detected even if the first area’s timestamp falls in the same second. Repeated signals within a single area and second can merge. A listener that stays visible across successive samples does not produce a notice every 30 seconds. A new positive after a quiet or unavailable check can prompt another review.
+The five minutes start at the initial request. The first positive, a new check, cancellation, loss of focus, changed connection or permission expiry can end follow-up sooner. Choose **Stop checks** to end it. Verify again to see any details. The initial follow-up report covers up to 15 minutes. For longer history use regular review without follow-up.
 
 ## Optional checks
 
-Both options start off. On a desktop, select the options before starting the local watch. On a server, include the same options on the approval preview, the approval with `--apply` and the launch of `fleet watch`. The preview lists the chosen options. A controller cannot expand them. The approval and launch must agree exactly. If private review fails to start alongside `--history`, the ordinary history collector continues with a generic warning. A new approval requires a new launch.
+Both options default off. Choose them on the computer being watched. A desktop controller cannot expand a reporter’s scope. A warning-only CLI collector accepts the options on its launch command. With protected remote review include the same options on the approval preview, the approval with `--apply` and the collector launch.
 
-| Option | Evidence available | Limits |
-| --- | --- | --- |
-| `--sensitive-access` on Linux | Access notifications from inotify for selected existing, user-owned SSH, cloud, home environment and browser files. Only fixed inode marks are requested. | Any application can cause a notification. Nothing identifies the reader or bytes read. No recursive discovery. Absent alternatives, renames, memory-mapped work and unsupported filesystems can leave gaps. |
-| `--sensitive-access` on Windows | Requests only future, matching Windows 4663 version 1 File audit records for six fixed locations. It checks whether the OS reported use of the ReadData or ListDirectory right. | Requires existing auditing and permission to subscribe. AgentMeter changes neither. Even a successful subscription remains partial. [A separate Windows test channel](https://github.com/Kit3713/AgentMeter/actions/runs/53089890822/job/164398755781) delivered all six expected records and excluded 18 controls. Real Security audit delivery is unverified. |
-| `--ai-connections` on all three platforms | Every 30 seconds, starting with the first check, use a recent local AI process sample and recheck process identity with the OS. Flag a non-loopback or wildcard listener, or an established non-loopback connection by an AI-linked child. | Requires `--history` on the headless collector. At most 128 eligible process lifetimes from a sample up to 90 seconds old. The private report includes the process sample source, age and number of verified processes when available. Short activity can be missed. A TCP connection has no direction, contents, public reachability or data-transfer proof here. |
+| Option | What to expect |
+| --- | --- |
+| `--sensitive-access` on Linux | Access notifications for selected existing, user-owned SSH, cloud, home environment and browser files. An absent file, replacement or unsupported filesystem can leave gaps. |
+| `--sensitive-access` on Windows | Future matching Windows 4663 version 1 records for fixed locations. This requires existing auditing and permission to read the events. AgentMeter leaves audit policy unchanged. |
+| `--ai-connections` on all three systems | Checks eligible AI-linked processes about every 30 seconds for a listener beyond loopback or a non-loopback TCP connection by a child. The CLI collector needs `--history`. Brief activity can be missed. |
 
-An example for a Linux reporter follows. Use the exact verified fingerprint and revision from the preview.
+On Windows and Linux the desktop choices are **Include sensitive file access** and **Include AI connection checks**. The temporary watch labels the first **Include file access notices**. A Mac can review supported remote file-access notices but cannot collect them locally. A file notice and TCP sample observed together do not establish a link between them.
 
-```sh
-agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --sensitive-access --ai-connections
-agentmeter manage approve-alerts CONTROLLER --recipient PUBLIC_KEY --sensitive-access --ai-connections --pin FINGERPRINT --expected REVISION --apply
+For example, to request both sources on Linux with protected review and automatic warnings, preview this exact combination. Wait for the matching revision and independently compare the fingerprint before running the second line. Use the third line only for the single collector.
+
+~~~sh
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1 --notifications --sensitive-access --ai-connections
+agentmeter manage approve-alerts CONTROLLER_ID --expected-id REPORTER_ID --recipient PUBLIC_KEY --hours 1 --notifications --sensitive-access --ai-connections --pin FINGERPRINT --expected REVISION --apply
 agentmeter fleet watch --history --private-alerts FINGERPRINT --sensitive-access --ai-connections
-```
+~~~
 
-A Mac can review either type of approved remote evidence. A Mac reporter cannot collect these file-access notices. The current implementation does not use Endpoint Security. A file notice and TCP observation shown together cannot establish a connection between the two events.
+## Stop or change access
+
+- **Receiving desktop** — Turn off **Background alerts** or **Check in background** for that reporter. Use **Alert settings → Manage reporters** on Mac, or **Options → Manage reporters** on Windows and Linux, to stop checks for a renamed or unavailable reporter. This stops the viewer’s automatic checks and leaves the reporting computer unchanged.
+- **Reporting desktop** — Choose **Stop sharing warnings** on Windows or Linux or **Stop sharing** on Mac to end only the feed. To stop local monitoring and clear recent observations, turn off the local switch. Confirm **Stop and clear** on Mac.
+- **CLI collector** — Remove `--notify-controller CONTROLLER_ID` or `--private-alerts FINGERPRINT` and the optional private flags from its launch arguments. Restart the same collector. Keep `--history` if you want ordinary history.
+- **Private approval** — On the reporter preview withdrawal, then use that preview’s revision. This ends protected review and any warnings tied to that approval. It leaves other Fleet permissions in place. For warning-only mode, stop its feed separately.
+
+~~~sh
+agentmeter manage withdraw-alerts CONTROLLER_ID
+agentmeter manage withdraw-alerts CONTROLLER_ID --expected REVISION --apply
+~~~
 
 ## Desktop verification
 
-**If the Mac prompt disappears immediately**, update the viewer to 0.9.6 or later. An enrolled 0.9.5 reporter can still answer. Open the shield beside that computer in **Fleet → Machines** and choose **Private alerts → Use session recipient**. Finish the macOS prompt and stay in AgentMeter until the public fingerprint appears. A different app, a closed sheet, a sleeping Mac or an expired report can interrupt the check. Return to the selected computer, refresh its connection and try again.
+| Viewer | Requirement |
+| --- | --- |
+| Native Mac app | Verify in the system prompt. A session recipient lasts until AgentMeter quits. A persistent Keychain recipient requires a separately provisioned app with the necessary access group. |
+| Windows | Windows Hello from the unlocked local console on Windows 11 or later. Remote review also needs a protected operator key. |
+| Linux | A local, unlocked graphical session, `loginctl`, `pkcheck`, a desktop authentication agent and the reviewed polkit policy. OpenSSL 3 supports the in-memory recipient. |
 
-The Mac never treats a return to the foreground as verification. A successful system check must be followed by a return to the original key window. The viewer waits up to two seconds for AppKit to restore it and does not activate itself. Opening a report requires its own check. For a session recipient, quitting AgentMeter means you need to pair a new key and restart each approved collector.
+If the Mac prompt disappears, use a viewer running 0.9.6 or later. Stay in AgentMeter and return to the original window after verification. Quitting a viewer with a session key requires a new pairing and collector restart. On Linux, keep the setup window open or a reporter subscription active to retain the in-memory key.
 
-| Viewer | Human check | How to prepare |
-| --- | --- | --- |
-| macOS native app | LocalAuthentication | Use the explicit session recipient, or a user-presence Keychain recipient when the signed app has the necessary provisioned access group. Session keys disappear on app restart. |
-| Windows Qt | Windows Hello in a local interactive session on Windows 11 or later | The protected Windows software key must be available for Fleet review. A fresh Windows verification is required even if the key provider caches access. |
-| Linux Qt | Active local, unlocked graphical session with a fresh polkit administrator challenge | Requires loginctl, pkcheck, a desktop authentication agent and the reviewed policy below. OpenSSL 3 supports the in-memory Fleet recipient. A restart needs a new recipient. |
+On a Linux **viewing desktop** the AppImage includes the policy under `usr/share/polkit-1/actions`. It does not install it. A local administrator can review [the policy](../Packaging/Linux/io.github.kit3713.AgentMeter.review.policy) and install it from a checked-out release. A Linux server reporting to a Mac needs none of these desktop components.
 
-**Mac builds.** The normal local build uses session-only enrollment. A [separately provisioned Developer ID package](../CONTRIBUTING.md#maintainer-release-checks) can enable the app’s private Keychain group. The CLI never receives that entitlement. This is separate from Apple’s approval for a future Endpoint Security extension. See [Apple’s Keychain access group guide](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
-
-On Linux a local administrator can review [the policy](../Packaging/Linux/io.github.kit3713.AgentMeter.review.policy) and install it from a checked-out release that includes the feature. The AppImage also ships a copy under `usr/share/polkit-1/actions`. It does not install policy on your system. **This applies to the viewing desktop only.** A headless Linux reporter needs no desktop authentication packages.
-
-```sh
+~~~sh
 sudo install -o root -g root -m 0644 Packaging/Linux/io.github.kit3713.AgentMeter.review.policy /usr/share/polkit-1/actions/io.github.kit3713.AgentMeter.review.policy
-```
-
-The policy permits a fresh administrator challenge only in an active session. A missing, unexpected or noninteractive configuration leaves the view locked. The app cannot guarantee isolation against a compromised OS, administrator, modified viewer or code with access to its memory. Session keys are software keys. Treat screen capture, remote desktop software, process dumps and same-account code as risks.
+~~~
 
 ## What is measured
 
-The shared Swift engine polls a bounded set of native notification sources roughly once per second. It keeps the most recent **observation time** per area for at most 15 minutes and flags known gaps for the watch. Repeated events can merge. The displayed number of areas counts distinct categories that have at least one retained notice. It cannot measure how many writes occurred. A missing target, dropped notification, network filesystem, unobserved redirection or short-lived change can yield incomplete coverage.
+The running background collector keeps the latest observation time per area and up to five grouped warnings for **up to 24 hours in memory**. Stopping or restarting it clears those observations. There is no durable event history or backfill. Times describe when the reporter observed activity, displayed in the viewer’s local time zone.
 
-The eleven base areas cover Codex, Claude Code and Claude user configuration, Gemini CLI, Grok, Ollama, the Fleet policy, the system hosts file, user startup items, network settings and local trust settings. The additional file-access and TCP checks add four and two categories respectively, for up to 17. Areas counted as covered have at least one current source. One armed location can cover only part of an area. Exact sources, test controls and caveats are in the [Linux](../Observers/Linux/README.md), [Windows](../Observers/Windows/README.md) and [macOS](../Observers/macOS/README.md) adapter notes. File-change notices can reflect any writer at a watched location. It does not label a vendor as malicious.
+A protected approval lasts 1–24 hours from preview and can end earlier with the underlying grant. A warning-only share follows the grant and the reporting process. An ordinary Fleet grant defaults to 24 hours and can last 1–720 hours. A sealed report is usable once for at most 90 seconds, subject to earlier freshness and permission deadlines. Revealed details hide within 45 seconds or on loss of focus. [Timing and coverage](security-0.9.7.md) explains how these limits interact.
 
 ## Data and access boundaries
 
-- An approved viewer supplies a public RSA-3072 modulus with exponent 65537. The CLI launch pins SHA-256 of the 384 public bytes. The reporter seals a versioned frame (193 bytes for basic coverage, 225 or 241 bytes with optional checks, plus 40 bytes when follow-up is requested) into a fixed 384-byte ciphertext with the platform provider using OAEP, SHA-256 and MGF1-SHA-256. It accepts no viewer-supplied paths, private keys, watch commands or rules.
-- Sealed reports bind the controller, installation, approval revision, request, OS, time and coverage. They contain fixed category times and masks. No account, command, rule body, address, process name, filename or file content is part of the frame. The desktop holds the decryption key. No ordinary CLI, MCP, report, phone, support copy or archive method returns these details.
-- The reporter holds recent notices in memory. A private request briefly stages a local request and an encrypted reply for the existing restricted SSH process. Message authentication uses the reporter's local Fleet key. The normal path removes the temporary files at the end of the exchange. A crash may leave a request or ciphertext until cleanup. Approval metadata, public key, local Fleet key and audit outcomes persist separately. Audit records identify requests and results, never alert categories.
-- Follow-up puts a short-lived random value inside the initial encrypted frame. Later requests use a fresh ID and the public ID of the verified report. The only activity indication in each reply is a fixed-length HMAC-SHA-256 tag bound to the request, enrollment, approval and observation. The verified panel can recognize a quiet or changed response. No report frame, name, destination or category is returned by these checks. The short-lived value cannot decrypt another report. The presence of checks and their timing can still be visible in access logs.
-- A viewer can open a packet once within 90 seconds, subject to an earlier permission or freshness cutoff. The reporter remembers up to eight pending packet digests and ciphertexts. On opening, the desktop rechecks identity and authorization and asks the same running collector to confirm that exact ciphertext. A restart, withdrawal or new parent grant invalidates pending packets. A withdrawn approval cannot erase information someone already saw or prevent an independent holder of a previously delivered ciphertext and private key from decrypting their copy.
-- The privileged observer and tamper-resistant store remain separate work. These controls keep private review out of the ordinary AgentMeter interfaces. They do not turn a process running as the collector's own user into a trusted security boundary.
+A generic check returns the check time, expiry, coverage status, review availability and an opaque identifier if a warning is pending. It shares no categories, counts, addresses, paths or contents. An encrypted review can reveal categories, times, coverage and sampled process counts. Ordinary CLI output, MCP, mobile feeds, widgets and normal Fleet reports do not include these private observations.
+
+Desktop choices, grants, public recipient information and audit records can persist. Temporary exchange files and system notifications can leave traces. Keep setup screens and reports private. See [what leaves the reporter](security-0.9.7.md#what-leaves-the-reporter) for details.
 
 ## Verification
 
-[Separate-process test](../Tests/guard_processes.sh) runs the actual CLI approval, one watch owner and an independent recipient in disposable profiles. It checks that idle profile file sizes and modification times stay unchanged, that ordinary CLI and MCP tools exclude the notices and that withdrawal can complete while a request waits. The [hosted Linux test](../Tests/fleet_ssh.py) uses packaged software and a temporary, isolated loopback SSH server. Its synthetic viewer replaces the OS prompt only within that test. [The packaged test](https://github.com/Kit3713/AgentMeter/actions/runs/53088517265/job/164394413292) verified an independent access notice, repeat notification and withdrawal before reveal. See the [manual review checklist](https://github.com/Kit3713/AgentMeter/wiki/Private-review-checklist) for the checks that require a person.
-
-[Portable checks](../Tests/Portable/GuardReviewTests.swift) exercise the actual watch, isolated Fleet installations and restricted request parser, a disposable independent recipient, mixed and malformed frames, wrong installation, offline and stale routes, older reporters, withdrawal before reveal and one-use confirmation. The test substitutes an in-process transport for SSH. [Sealing checks](../Tests/GuardSeal.py) verify independent decryption. [SwiftUI](../Tests/PrivateReviewViewTests.swift) and [Qt](../Tests/PrivateReviewPanels.h) exercise the presentation with test doubles. These checks do not establish that a real user's native authentication prompt works on every desktop. No live device survey, universal file-read detection or detection rate is claimed.
+See [test coverage and remaining checks](security-0.9.7.md#verification) and the [manual review checklist](https://github.com/Kit3713/AgentMeter/wiki/Private-review-checklist). Synthetic tests cannot establish that banners or identity prompts work on a particular desktop.

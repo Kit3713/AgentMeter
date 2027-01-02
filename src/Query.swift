@@ -175,6 +175,7 @@ struct Report {
       agentmeter mcp                  local stdio server for the Claude Code and Codex plugins
       Display accessibility settings follow the viewer on this computer and across Fleet views.
       agentmeter timer set --watch quota-used --provider claude --window 7d --at-least 80 --wait --json
+      agentmeter timer set --watch quota-left --provider codex --window 5h --above 15 --json
       agentmeter report --help         headless resource and optional usage reports
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter phone --help          send readings to your own phone feed, off by default
@@ -690,12 +691,10 @@ struct Report {
       }
     }
     let splitHelpers = group == "helper" || opts["--helper"] != nil
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
     // The two local 01:00 hours at the end of DST are different buckets.
-    formatter.dateFormat = group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm Z"
     let zone = TimeZone.current
-    formatter.timeZone = zone
+    let formatter = ReportClock(zone:zone,format:group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm",
+      offset:group != "day")
     var civil = Calendar(identifier:.gregorian)
     civil.timeZone = zone
     let step = ["minute":60,"5m":300,"15m":900,"hour":3600][group]

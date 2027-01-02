@@ -338,7 +338,7 @@ enum MacGlanceAction { case dashboard,waiting,timers,limits,settings,panel }
       reading = nil
       lastRead = 0
       if switched || visibilityChanged {
-        notices = MacNoticeGate()
+        if switched { notices = MacNoticeGate() } else { notices.pause() }
         WatchdogNotices.resetPin()
       }
       clearPublished()
@@ -347,7 +347,7 @@ enum MacGlanceAction { case dashboard,waiting,timers,limits,settings,panel }
     }
     if !prefs.bool(forKey:"notifyQuiet") { notices.resetActivity() }
     if !prefs.bool(forKey:"notifyWaiting") && !prefs.bool(forKey:"notifyPinnedTimers") && !prefs.bool(forKey:"notifyQuiet") {
-      notices = MacNoticeGate()
+      notices.pause()
     }
     badge()
     if !hide && (switched || toggle || visibilityChanged) { refresh(force:true) }
@@ -422,7 +422,10 @@ enum MacGlanceAction { case dashboard,waiting,timers,limits,settings,panel }
     } else if publishing { clearPublished() }
     let quiet = prefs.bool(forKey:"notifyQuiet")
     if prefs.bool(forKey:"notifyWaiting") || prefs.bool(forKey:"notifyPinnedTimers") || quiet {
-      let changes = notices.observe(valid ? reading:nil,now:now)
+      let routine = prefs.integer(forKey:"noticeResumeAt") <= now &&
+        !(NSApp.isActive && prefs.bool(forKey:"noticeBackgroundOnly")) && !concealed
+      let changes = notices.observe(valid ? reading:nil,now:now,notifyWaiting:prefs.bool(forKey:"notifyWaiting"),
+        repeatWait:prefs.bool(forKey:"repeatWaiting"),allowRoutine:routine)
       if !quiet { notices.resetActivity() }
       if changes.waiting { WatchdogNotices.notifyPinned(waiting:true) }
       if quiet && notices.wentQuiet { WatchdogNotices.notifyQuiet() }
@@ -455,7 +458,7 @@ enum MacGlanceAction { case dashboard,waiting,timers,limits,settings,panel }
         if self.pin.installation != nil && !self.choices.contains(where:self.pin.matches) {
           self.generation &+= 1
           self.reading = nil
-          self.notices = MacNoticeGate()
+          self.notices.pause()
           self.expiry?.cancel()
           self.clearPublished()
           self.badge()

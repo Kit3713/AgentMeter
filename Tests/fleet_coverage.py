@@ -16,7 +16,7 @@ import tempfile
 # A profile-specific requirement below must also be visible in manage tools.
 ALIASES = {"privacy": "doctor", "--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas",
            "power": "impact", "timer": "timers", "watchdog": "timers"}
-CONTROLLER = {"report", "fleet", "machines", "manage", "days", "mcp"}
+CONTROLLER = {"report", "fleet", "machines", "manage", "days", "mcp", "glance"}
 REQUIREMENTS = {"phone": "Phone pairing and status line", "statusline": "Phone pairing and status line",
                 "discover": "Discovery", "update": "Software installation"}
 # Validate both halves of mixed report / operator features. Keep actions
@@ -250,7 +250,8 @@ def review_options(schema, tools, actions, limits):
     route("discover", "seconds", "Discovery")
     route("wait manage", "below timeout", "quotas")
     route("manage", "window", "quotas")
-    route("manage", "recipient pin expected sensitive-access ai-connections", "Private alert review")
+    route("manage", "recipient pin expected sensitive-access ai-connections notifications", "Private alert review")
+    route("glance", "catalog fleet format interval machine preset samples watch", "glance")
     assert "agentmeter manage wait HOST ACCOUNT_ID" in guides["manage"]
     route("wait quotas", "window", "quotas")
     route("local", "disconnect folder", "Local AI source")
@@ -444,6 +445,13 @@ def check(cli):
             assert status.get("testProfile") is True and status["exists"] is False, phase
 
         fresh("before")
+        # Glance composes saved local and permitted remote evidence on the
+        # viewer. An empty profile cannot contact or synthesize a reporter.
+        for args, scope in [((), "local"), (("--machine", "fixture"), "machine"), (("--fleet",), "fleet")]:
+            glance = call("glance", *args)
+            assert (glance["scope"], glance["source"], glance["state"]) == (scope, "cached", "unavailable")
+            assert not glance["metrics"] and not glance["quotas"]
+        fresh("after cached widgets")
         schema = call("help")
         assert schema["commands"] == call("help", "--compact")["commands"]
         assert schema["engine"]["mcp"] == call("help", "mcp")["help"]

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.7 · In development
+
+- Follow this computer, a pinned reporter or the Fleet from the desktop panel, menu bar, tray and [optional integrations](docs/widgets.md). Choose between five presets, save up to eight layouts and hide readings for presentations. Provider icons drain clockwise. Percentages and forecast labels have separate display controls.
+- Ask for a waiting alert or a notice after sustained activity goes quiet. [Watch for allowance to return](docs/watchdog-timers.md#let-me-know-when-quota-comes-back) using a fresh provider reading.
+- See an hourly budget from the first balance, an early estimate with comparable activity, and [personalized forecasts](docs/plan-forecasts.md) as more evidence accumulates. Compare the next seven dates with historical errors.
+- Enable [background warnings](docs/private-alerts.md) independently of protected review. A supported watch can keep up to 24 hours of recent categories and five related groups in memory while the collector runs. Existing grants stay unchanged.
+- Choose which [CLI and MCP readers](docs/agent-access.md) may request data and optionally record hourly counts. No account names, answers or command text enter the journal.
+- Handle time zone aliases that could crash reporting on Linux and keep terminal reads quiet when a Linux service supplies no locale.
+
+[Build checks and remaining limits](docs/verification-0.9.7.md) · [Design research](docs/desktop-widgets-research.md)
+
 ## 0.9.6 · Mac identity checks in Private alerts
 
 - Keep a pending owner check alive while the macOS authentication panel has focus. Require a successful check and the original foreground window before using the key. Switching apps, dismissing the panel or losing access still prevents review.

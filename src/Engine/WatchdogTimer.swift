@@ -24,6 +24,8 @@ struct TimerWatch:Codable,Equatable,Sendable {
   static let choices:[Metric] = [
     .init(id:"quota-5h",title:"5-hour quota used",unit:"%",providers:accounts,requiresProvider:true),
     .init(id:"quota-7d",title:"7-day quota used",unit:"%",providers:accounts,requiresProvider:true),
+    .init(id:"quota-left-5h",title:"5-hour quota left",unit:"%",providers:accounts,requiresProvider:true),
+    .init(id:"quota-left-7d",title:"7-day quota left",unit:"%",providers:accounts,requiresProvider:true),
     .init(id:"pace-5h",title:"5-hour quota pace",unit:"points/hour",maximum:400,providers:accounts,requiresProvider:true),
     .init(id:"pace-7d",title:"7-day quota pace",unit:"points/hour",maximum:400,providers:accounts,requiresProvider:true),
     .init(id:"tokens-today",title:"Tokens today",unit:"tokens",maximum:1e15,integer:true,providers:providers),
@@ -39,6 +41,31 @@ struct TimerWatch:Codable,Equatable,Sendable {
     .init(id:"waiting",title:"Waiting sessions",unit:"sessions",maximum:65_536,integer:true)
   ]
   var choice:Metric? { Self.choices.first { $0.id == metric } }
+  var watchesRemaining:Bool { metric.hasPrefix("quota-left-") }
+  static let remainingRequirement = "Quota-left alerts require AgentMeter 0.9.7 or later on the selected machine."
+  static func supportsRemaining(_ version:String?) -> Bool {
+    guard let version, FleetID.validVersion(version), let order = ReleaseVersion.compare(version,"0.9.7") else { return false }
+    return order >= 0
+  }
+
+  /// Do not use the display percentage. Provider percentages that round-trip
+  /// to 8 decimal places have an exact complement in the shared quota policy.
+  /// Finer readings can round onto a threshold during subtraction (a tiny
+  /// positive usage can leave exactly 100 in binary arithmetic). The nearest
+  /// legal six-place threshold is the only one this can affect. Compare the
+  /// original used reading to its exact complement, keeping the observation
+  /// one representable step on the correct side if that information was lost.
+  static func remaining(used:Double) -> Double {
+    let amount = QuotaPolicy.amounts(from:0,to:used)
+    let left = amount.left/amount.scale
+    guard amount.scale == 1 else { return left }
+    let nearest = (left*1_000_000).rounded()/1_000_000
+    guard left == nearest else { return left }
+    let boundary = QuotaPolicy.points(from:nearest,to:100)
+    if used > boundary { return left.nextDown }
+    if used < boundary { return left.nextUp }
+    return left
+  }
   func supported(on platform:String) -> Bool {
     choice != nil && !(platform == "Windows" && metric == "ai-writes")
   }
@@ -63,6 +90,7 @@ struct TimerWatch:Codable,Equatable,Sendable {
     guard let choice, provider.map(choice.providers.contains) ?? !choice.requiresProvider else { return false }
     if metric == "inactive" { return above == nil && !atLeast }
     guard let above, (0...choice.maximum).contains(above), !choice.integer || above.rounded() == above else { return false }
+    if watchesRemaining && (above*1_000_000).rounded()/1_000_000 != above { return false }
     return true
   }
   var json:ObjectMap {

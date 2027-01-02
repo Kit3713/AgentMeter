@@ -45,7 +45,7 @@ def stage_package(root, env):
     tests = run(GO, "test", "-p", "2", "-buildvcs=false", "-trimpath", "-count=1", ".",
                 cwd=src, env=go_env, timeout=180)
     print(tests.stdout.strip())
-    prefix = root / "home/.local"
+    prefix = Path(env["HOME"]) / ".local"
     run("/bin/sh", "install.sh", prefix, env=go_env, cwd=src, timeout=180)
     assert run("/bin/sh", "install.sh", prefix, env=go_env, cwd=src, check=False).returncode != 0
     config = prefix / "share/agentmeter-terminal"
@@ -116,15 +116,20 @@ def check_configs(root, env, config):
             tmux("set-option", "-g", "status-right-length", "40")
             for _ in range(2):
                 tmux("source-file", config / "tmux.conf")
-            value = tmux("show-options", "-gv", "status-right").stdout
+            # show-options can escape quotes and dollars for display. Inspect
+            # the actual format and execute only the expected fixed command.
+            value = tmux("display-message", "-p", "#{status-right}").stdout
             assert value.count("agentmeter-terminal") == 1, value
             assert tmux("show-options", "-gv", "status-right-length").stdout.strip() == "100"
             tmux("set-option", "-g", "status-right-length", "150")
             tmux("source-file", config / "tmux.conf")
             assert tmux("show-options", "-gv", "status-right-length").stdout.strip() == "150"
-            command = value.rsplit("#(", 1)[1].split(")", 1)[0]
-            assert "AM Local" in run("/bin/sh","-c",command,env=env,cwd=root).stdout
-            print("PASS private tmux load and reload")
+            command = "~/.local/bin/agentmeter-terminal --target @local --preset attention --style icons"
+            assert f"#({command})" in value, value
+            tmux("run-shell", "-c", root, command + " > ./tmux-output")
+            segment = (root / "tmux-output").read_text(encoding="utf-8")
+            assert "AM Local" in segment and "2 waiting" in segment, segment
+            print("PASS private tmux load, reload and status command execution")
         finally:
             tmux("kill-server", check=False)
     else:
@@ -191,7 +196,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="am-test-",dir="/tmp") as temp:
         root=Path(temp).resolve()
         assert len(str(root))<70
-        home=root/"home"
+        home=root/"home with space"
         home.mkdir()
         env=dict(HOME=str(home),TMPDIR=str(root),PATH=str(home/".local/bin")+":/usr/bin:/bin",AM_SYNTHETIC_UNUSED="1",
                  SHELL="/bin/sh",TERM="xterm-256color",LANG="en_US.UTF-8",LC_ALL="C",
