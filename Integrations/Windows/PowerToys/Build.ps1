@@ -44,10 +44,11 @@ function Invoke-Dotnet {
 
 Push-Location $PSScriptRoot
 try {
-    Invoke-Dotnet build Tests/Protocol.csproj -c Release --artifacts-path $artifacts -m:2
+    # Keep switches containing a colon intact when forwarded through @args.
+    Invoke-Dotnet build Tests/Protocol.csproj -c Release --artifacts-path $artifacts '-m:2'
     Invoke-Dotnet (Join-Path $artifacts 'bin/Protocol/release/Protocol.dll')
-    Invoke-Dotnet publish AgentMeter.PowerToys.csproj -c Release -r win-x64 --artifacts-path $artifacts -o $stage -m:2 "-p:Version=$version"
-    Invoke-Dotnet publish Tests/HostTests.csproj -c Release -r win-x64 --artifacts-path $artifacts -o $hostTest -m:2 "-p:Version=$version"
+    Invoke-Dotnet publish AgentMeter.PowerToys.csproj -c Release -r win-x64 --artifacts-path $artifacts -o $stage '-m:2' "-p:Version=$version"
+    Invoke-Dotnet publish Tests/HostTests.csproj -c Release -r win-x64 --artifacts-path $artifacts -o $hostTest '-m:2' "-p:Version=$version"
 
     $native = Join-Path $temp 'AgentMeterQuota.dll'
     & clang -std=c11 -O2 -Wall -Wextra -Werror -shared (Join-Path $root 'SharedCore/QuotaMark.c') -o $native -Xlinker '/EXPORT:am_quota_mark'

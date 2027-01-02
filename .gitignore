@@ -28,6 +28,7 @@ work/
 !/Integrations/VSCode/package.json
 !/Integrations/VSCode/package-lock.json
 !/Integrations/VSCode/tsconfig.json
+!/Integrations/Windows/global.json
 node_modules/
 
 /build-desktop/

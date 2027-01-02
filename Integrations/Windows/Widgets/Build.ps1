@@ -45,13 +45,14 @@ try {
     $native = Join-Path $scratch 'AgentMeterQuotaMark.dll'
     & clang -std=c11 -O2 -Wall -Wextra -Werror -shared (Join-Path $repo 'SharedCore/QuotaMark.c') -o $native -Xlinker '/EXPORT:am_quota_mark'
     if ($LASTEXITCODE) { throw 'The shared quota renderer did not build.' }
-    Invoke-WidgetDotNet build Tests/AgentMeter.Widgets.Tests.csproj -c Release --artifacts-path $build -m:2
+    # Keep switches containing a colon intact when forwarded through @args.
+    Invoke-WidgetDotNet build Tests/AgentMeter.Widgets.Tests.csproj -c Release --artifacts-path $build '-m:2'
     $testDir = Join-Path $build 'bin/AgentMeter.Widgets.Tests/release'
     Copy-Item -LiteralPath $native -Destination $testDir
     Invoke-WidgetDotNet (Join-Path $testDir 'AgentMeter.Widgets.Tests.dll')
 
-    Invoke-WidgetDotNet publish AgentMeter.Widgets.csproj -c Release -r win-x64 --artifacts-path $build -o $stage -m:2 "-p:Version=$version"
-    Invoke-WidgetDotNet publish Tests/Activation/AgentMeter.Widgets.Activation.csproj -c Release -r win-x64 --artifacts-path $build -o $probe -m:2 "-p:Version=$version"
+    Invoke-WidgetDotNet publish AgentMeter.Widgets.csproj -c Release -r win-x64 --artifacts-path $build -o $stage '-m:2' "-p:Version=$version"
+    Invoke-WidgetDotNet publish Tests/Activation/AgentMeter.Widgets.Activation.csproj -c Release -r win-x64 --artifacts-path $build -o $probe '-m:2' "-p:Version=$version"
     foreach ($folder in $stage,$probe) {
         Copy-Item -LiteralPath $native -Destination $folder
         & (Join-Path $PSScriptRoot '../PowerToys/Copy-Cli.ps1') -CliDirectory $cli -Destination (Join-Path $folder 'AgentMeter-CLI')
