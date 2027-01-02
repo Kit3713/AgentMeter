@@ -22,6 +22,12 @@ The [presentation layer](../src/PrivateReviewView.swift) checks the selected ins
 
 The Apple silicon ZIP and PKG contained identical app files. Both passed notarization, stapling and Gatekeeper checks. The app and CLI declared macOS 14.0 as the minimum. The only difference between the [signing checkout](https://github.com/Kit3713/AgentMeter/commit/39326c2810ded4f8176c1a94ac4208790e7dbe3f) and the [release revision](https://github.com/Kit3713/AgentMeter/commit/a8ecd37e50c8f5bd95e7934f75bcb8fa08a97729) was a test assertion that now waits for the one-use packet to be released after opening. All production and packaging inputs matched.
 
+## Interactive check
+
+A person using the signed Mac candidate completed the system prompt and confirmed that the session fingerprint appeared. They reported seeing the timed review screen for both Linux and Windows. Ordinary scoped reads worked with both reporters and exposed no private report fields.
+
+The separate reporter journals did **not** establish both end-to-end openings. At the release check, one reporter recorded one export and the other recorded none. The protocol normally checks a packet twice, including the final authorization check. A person’s observation and a reporter’s receipt describe different parts of the interaction. Keep [the live path check](https://github.com/Kit3713/AgentMeter/issues/21) open. No alert contents, host identifiers or credentials were collected for this check.
+
 ## How to verify
 
 1. Run `bash Tests/dashboard.sh` on a Mac. [Private review fixtures](../Tests/PrivateReviewViewTests.swift) exercise handoff and return during setup, local review and remote opening. The tests include dismissal, changed selection, denial, revocation, failure to regain focus, focus loss outside the challenge and expiration while the prompt is open. Successful remote opening consumes the packet and releases its handle.
