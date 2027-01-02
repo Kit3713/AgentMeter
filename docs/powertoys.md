@@ -1,14 +1,18 @@
 # AgentMeter in PowerToys Command Palette
 
-The 0.9.7 companion offers two [Command Palette Dock](https://learn.microsoft.com/windows/powertoys/command-palette/dock) bands and a searchable AgentMeter command for Windows x64. The summary shows the chosen preset. The plan band shows up to four windows with the least allowance remaining. Select a band item to open a detailed list of the measurements and reset times.
+**Developer preview only.** The 0.9.7 downloads exclude the unsigned PowerToys MSIX. Regular installation requires a trusted signed package or a Store release. Installing AgentMeter from Windows Setup or Scoop alone does not register a Command Palette extension.
 
-**Availability.** This is a separate Windows extension. Its build produces an unsigned MSIX candidate. A regular installation requires a trusted signed package or a Store release. Source availability does not establish Store publication, a trusted signature or successful activation on a particular Windows build.
+To see readings now, open AgentMeter's tray menu and select [Widget and tray](widgets.md#on-windows-or-linux). For a separate Windows desktop skin, see [Rainmeter](../Integrations/Windows/Rainmeter/README.md).
 
-## Use the extension
+## What the extension adds
+
+The Windows x64 extension provides two [Command Palette Dock](https://learn.microsoft.com/windows/powertoys/command-palette/dock) bands and a searchable AgentMeter command. The summary shows the chosen preset. The plan band shows up to four windows with the least allowance remaining. Select a band item to open the list of measurements and reset times.
+
+## Setup once a trusted package is available
 
 1. Install AgentMeter on the same Windows account using [Windows Setup or Scoop](installation.md). Run the app and let it save a reading. Set up Fleet first if you want other machines.
 2. Use a current [PowerToys](https://learn.microsoft.com/windows/powertoys/install) version with Command Palette and Dock support. Enable Command Palette in PowerToys.
-3. When a trusted signed x64 extension is available, verify its publisher and open the MSIX in Windows App Installer. Choose **Install**. Do not import an unknown certificate, enable Developer Mode or disable Windows protections to install a build artifact.
+3. For a signed x64 MSIX, open it in Windows App Installer, verify the publisher and choose **Install**. If Windows cannot verify the publisher, stop. Leave Windows protections enabled.
 4. Open Command Palette, reload extensions if necessary and search for **AgentMeter**. Open **AgentMeter display settings** to choose the computer, summary preset and plan windows.
 5. In Command Palette settings, enable **Dock**. Right-click the Dock background, choose **Edit Dock**, then **+**. Pick **AgentMeter summary**, **AgentMeter plan limits** or both. Save the layout. If a label is missing, enable **Show Titles** for that item in edit mode. Each monitor has its own Dock layout.
 

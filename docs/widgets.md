@@ -1,6 +1,6 @@
 # AgentMeter outside the dashboard
 
-**0.9.7 development build.** The desktop panel, menu bar and tray work with the desktop app. Other integrations require setup in their host apps. The [widget gallery](../website/widgets.html) and images below use synthetic readings.
+[Install AgentMeter 0.9.7](installation.md) and let it save a reading. The desktop panel and Mac menu bar or Windows and Linux tray come with the app. For an editor, terminal, hardware key or desktop add-on, [choose an optional download](#optional-downloads). The [widget gallery](../website/widgets.html) and images below use synthetic readings.
 
 [![A desktop panel showing the active pin, waiting work, a build and the remaining plan windows](../website/static/widgets/share.png)](../website/static/widgets/panel-four.png)
 
@@ -19,6 +19,7 @@ A **source** chooses whose report to use. A **preset** chooses which readings to
 
 ## On a Mac
 
+- For the [Mac desktop widget](apple-widgets.md), open AgentMeter and choose **Settings → Menu bar & widgets → Pinned view**. Enable **Share pinned readings with Apple widgets**. Control-click the desktop, choose **Edit Widgets** and search for **AgentMeter**. WidgetKit support travels inside the widget-enabled Mac app. There is no separate download. Keep the app open for fresh snapshots.
 - Click the menu bar item for Quick view. Right-click for layouts, the desktop panel, Presentation mode and customization. Set the regular click to toggle the dashboard if you prefer.
 - In Settings, choose your **Pinned computer** and **Preset**. The pin can be independent of the open dashboard. Use the View menu to pin the computer or Fleet selection you’re already inspecting.
 - Use **Only the tightest plan** to reclaim space beside the notch. Limit the number of providers, hide selected local providers or switch between the lowest balance, five-hour and seven-day windows.
@@ -60,18 +61,35 @@ Snooze routine notifications for 15 minutes or one hour. You can also suppress r
 
 [Get an alert when quota returns](watchdog-timers.md#let-me-know-when-quota-comes-back) · [Background warnings and review](private-alerts.md) · [CLI and MCP access](agent-access.md) · [Forecast details](plan-forecasts.md)
 
-## Optional integrations
+## Optional downloads
 
-| Surface | What to expect |
+Choose an add-on for the computer where you want to **see** the readings. A headless server can keep its existing collector. To view that server, select its saved Fleet nickname. A panel can only show the reports your viewer already has permission to read.
+
+| Download for 0.9.7 | Setup and requirements |
 | --- | --- |
-| [Apple widgets, Control Center and Live Activities](apple-widgets.md) | Opt in to a shared snapshot on a widget-enabled Mac. Customize each copy. Availability depends on macOS and release signing. |
-| [Plasma 6, KRunner, GNOME, Cinnamon, COSMIC and Quickshell](linux-widgets.md) | Native shell or panel views, plus examples for Waybar, i3bar, Polybar and Xfce. These are separate local add-ons. |
-| [PowerToys Command Palette and Dock](powertoys.md) | Two Dock views and search. The MSIX is a developer build pending trusted distribution. |
-| [Windows Widgets](windows-widgets.md) | Saved summary and quota cards. Packaging and activation require Windows support and a trusted publisher. |
-| [Rainmeter](../Integrations/Windows/Rainmeter/README.md) | A Windows skin with local, selected-computer and Fleet modes. |
-| [VS Code](vscode.md) and [Raycast](../Integrations/Raycast/README.md) | A status item and detailed picker or a searchable menu. Local development packages only. |
-| [tmux, iTerm2, WezTerm, Starship and SketchyBar](terminal-widgets.md) | An optional helper shares a stream among compatible macOS and Linux clients. |
-| [Stream Deck](stream-deck.md) | One key can show an attention state, allowance or build reading. Device operation needs a separate check. |
+| [Linux panels ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-Linux-Panels.zip) | [Choose a Linux shell or bar](linux-widgets.md). Extract the outer ZIP first. KRunner and COSMIC require a local build. |
+| [Terminal source kit](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/agentmeter-terminal.zip) | [Set up tmux, iTerm2, WezTerm, Starship or SketchyBar](terminal-widgets.md) on macOS or Linux. Building the helper requires Go 1.21+. |
+| [VS Code extension](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/agentmeter-status-0.9.7.vsix) | [Install from VSIX](vscode.md) in desktop VS Code 1.96+ on Apple silicon or x64 Windows or Linux. Enable saved readings in a trusted window. |
+| [Rainmeter skin ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-Rainmeter-0.9.7-x64.zip) | [Load the skin](../Integrations/Windows/Rainmeter/README.md) in Rainmeter 4.5+ on Windows x64. The ZIP includes an executable reader and CLI. |
+| [Stream Deck plugin](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/io.github.kit3713.agentmeter.streamDeckPlugin) | [Add a key](stream-deck.md) in Stream Deck 7.1+. Requires the signed Mac desktop app or the matching Windows x64 desktop installation. |
+
+### Verify a download
+
+Save [Companion-SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/Companion-SHA256SUMS) from the [0.9.7 release](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.7). Before opening or extracting an add-on, find its exact filename in that file. In the download folder, run the command for your system, replacing the sample filename with the one you downloaded.
+
+| System | Example |
+| --- | --- |
+| macOS | `shasum -a 256 agentmeter-terminal.zip` |
+| Linux | `sha256sum AgentMeter-0.9.7-Linux-Panels.zip` |
+| Windows PowerShell | `(Get-FileHash -Algorithm SHA256 .\AgentMeter-Rainmeter-0.9.7-x64.zip).Hash` |
+
+Compare all 64 characters, ignoring letter case. If the name is missing or the hashes differ, stop. A match confirms the file agrees with the published checksum. It does not authenticate the publisher.
+
+### Developer integrations
+
+The 0.9.7 downloads exclude the unsigned [PowerToys Dock extension](powertoys.md) and [Windows 11 Widgets Board provider](windows-widgets.md). Both need a trusted Windows publisher for normal installation. For a Windows desktop display today, use the [built-in panel](#on-windows-or-linux) or Rainmeter.
+
+The [Raycast developer extension](../Integrations/Raycast/README.md) runs from a local source checkout on a Mac with Node.js 24, Raycast and the signed AgentMeter app. The development ZIP is for build checks only.
 
 ## Use a saved report from the CLI
 

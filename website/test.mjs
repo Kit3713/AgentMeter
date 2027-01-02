@@ -7,7 +7,7 @@ import {origin} from './server.mjs'
 import {pages} from './search.mjs'
 import {guides} from './guides.mjs'
 import {headers} from './headers.mjs'
-import {download, files, release, repo, docs, version} from './release.mjs'
+import {download, files, companions, companionChecksums, release, repo, docs, version} from './release.mjs'
 
 let server, url
 const get = (path, options) => fetch(url+path, options)
@@ -436,6 +436,19 @@ test('security distinguishes snapshots from offline rules and links to each plat
   assert.match(security,/"@type":"TechArticle"/)
 })
 
+test('0.9.7 distinguishes background warnings, temporary checks and forecast limits',async()=>{
+  const [privacy,security,forecast,timers,text]=await Promise.all(
+    ['/privacy/','/security/','/guides/plan-limits/','/guides/watchdogs/','/llms.txt'].map(async path=>(await get(path)).text()))
+  for(const phrase of ['up to 24 hours','30-minute temporary watch','up to 15 minutes','24 files','MCP','within 90 seconds','45 seconds']){
+    assert.ok(privacy.includes(phrase) && security.includes(phrase),phrase)
+  }
+  assert.match(security,/Background checks do not require a fingerprint/)
+  assert.match(forecast,/id="forecast-week"/)
+  assert.ok(forecast.includes('Forecast check') && forecast.includes('/guides/watchdogs/#balance-back'))
+  assert.ok(timers.includes('id="balance-back"') && timers.includes('--watch quota-left'))
+  for(const path of ['/widgets/#downloads','/guides/plan-limits/#forecast-week','/security/#private-alerts'])assert.ok(text.includes(path),path)
+})
+
 test('every page requests the styles and scripts from this build',async()=>{
   for (const file of ['style.css','site.js']) {
     const bytes=readFileSync(new URL('./dist/'+file,import.meta.url))
@@ -450,7 +463,35 @@ test('every page requests the styles and scripts from this build',async()=>{
   }
 })
 
-test('the widget gallery separates synthetic artwork, app captures and preview commands',async()=>{
+test('the widget gallery pins five companion downloads and keeps developer-only tools separate',async()=>{
+  const [home,widgets]=await Promise.all(['/','/widgets/'].map(async path=>(await get(path)).text()))
+  assert.ok(home.includes('href="/widgets/#downloads"'))
+  assert.ok(widgets.includes('href="#downloads"'))
+  const section=widgets.match(/<section [^>]*id="downloads"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(section)
+  assert.deepEqual(companions,{
+    linuxPanels:'AgentMeter-'+version+'-Linux-Panels.zip',
+    terminalKit:'agentmeter-terminal.zip',
+    vsix:'agentmeter-status-'+version+'.vsix',
+    rainmeter:'AgentMeter-Rainmeter-'+version+'-x64.zip',
+    streamDeck:'io.github.kit3713.agentmeter.streamDeckPlugin'
+  })
+  assert.equal(companionChecksums,'Companion-SHA256SUMS')
+  const keys=[...Object.keys(companions),companionChecksums]
+  const links=[...section.matchAll(/href="([^"]*\/releases\/download\/[^"]+)"/g)].map(match=>match[1])
+  assert.deepEqual(links.sort(),keys.map(download).sort())
+  for (const key of keys) {
+    assert.equal(download(key),repo+'/releases/download/v'+version+'/'+(companions[key]||companionChecksums))
+  }
+  for (const source of ['docs/linux-widgets.md','docs/terminal-widgets.md','docs/vscode.md',
+    'Integrations/Windows/Rainmeter/README.md','docs/stream-deck.md','docs/powertoys.md',
+    'docs/windows-widgets.md','Integrations/Raycast/README.md'])
+    assert.ok(section.includes('href="'+repo+'/blob/main/'+source+'"'),source)
+  for (const label of ['Setup bundle','Source kit','Skin preview','Plugin preview','Source guides only','CLI access'])
+    assert.ok(section.includes(label),label)
+  assert.doesNotMatch(widgets,/href="[^"]*(?:\.msix|Raycast-development\.zip)"/i)
+})
+test('the widget gallery separates synthetic artwork, app captures and example commands',async()=>{
   const [home,widgets,directory]=await Promise.all(['/','/widgets/','/llms.txt'].map(async path=>(await get(path)).text()))
   assert.ok(home.includes('id="widgets"') && home.includes('href="/widgets/#quota-lab"'))
   assert.ok(home.indexOf('id="widgets"')<home.indexOf('id="dashboard-demo"'))
@@ -462,9 +503,8 @@ test('the widget gallery separates synthetic artwork, app captures and preview c
   assert.ok(directory.includes('/widgets/'))
   assert.ok(widgets.includes('href="/widgets/" aria-current="page"'))
   assert.ok(widgets.includes('Desktop · v'+version))
-  const preview=version.localeCompare('0.9.7','en',{numeric:true})<0
-  assert.equal(widgets.includes('0.9.7 preview'),preview)
-  assert.equal(home.includes('0.9.7 preview'),preview)
+  assert.doesNotMatch(home+widgets,/0\.9\.7 preview|0\.9\.7 examples show work in progress/i)
+  assert.ok(widgets.includes('Earlier desktop panels · v0.9.6'))
   for (const text of ['Presentation mode','Activity went quiet','VS Code','Stream Deck','Raycast','Rainmeter',
     'trusted publisher signs the MSIX','/security/#agent-access','/docs/terminal-widgets.md',
     '/widgets/widgetkit-fleet.webp']) assert.ok(widgets.includes(text),text)

@@ -12,18 +12,23 @@ These examples use synthetic data. The age is the age of the saved evidence at t
 
 ## Install the optional helper
 
-The source kit targets **macOS and Linux**. Confirm that the host can run `agentmeter glance` with the 0.9.7 CLI. Go 1.21+ is required only to build. The helper uses the Go standard library without external modules or package downloads.
+This **macOS and Linux source kit** builds a small helper on your computer. You need [AgentMeter 0.9.7](https://github.com/Kit3713/AgentMeter/blob/v0.9.7/docs/installation.md) and Go 1.21 or later. The prebuilt CLI targets Apple silicon Macs and Linux x86-64. Check `agentmeter glance` and `go version` first. Go is only needed for the build, which uses the Go standard library without downloading packages.
 
 The helper looks first for `~/.local/bin/agentmeter`, including the launcher's link created by the Mac app. It then checks standard folders on the host's PATH, limited to `/opt/homebrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/bin` and `/usr/bin`. The resolved executable and its immediate directory must be owned by the user or root and disallow group and public writes. Use a trusted installation. These checks cannot verify a publisher's signature.
 
-From a checkout run
+1. Download [agentmeter-terminal.zip](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/agentmeter-terminal.zip) and [verify its checksum](https://github.com/Kit3713/AgentMeter/blob/main/docs/widgets.md#verify-a-download) against `Companion-SHA256SUMS`.
+2. In the download folder, run the following commands. If you already extracted the ZIP, start with `cd agentmeter-terminal`. The installer requires a new helper and sample folder. If you have an earlier copy, [save your changes and remove the old kit](#removal-and-testing) first.
 
 ```sh
-sh Integrations/Terminal/install.sh "$HOME/.local"
+unzip agentmeter-terminal.zip
+cd agentmeter-terminal
+sh install.sh "$HOME/.local"
 "$HOME/.local/bin/agentmeter-terminal" --preset attention
 ```
 
-From an extracted `agentmeter-terminal.zip`, enter the `agentmeter-terminal` directory and use `sh install.sh "$HOME/.local"` instead. The installer requires a new helper and sample folder. It leaves startup files, profiles and active shells alone. The examples below assume this prefix. If you choose another, update their fixed paths too.
+3. Choose a [terminal integration](#integrations) and enable its sample. The installer leaves your shell startup files and terminal profiles alone.
+
+From a repository checkout, run `sh Integrations/Terminal/install.sh "$HOME/.local"` instead of extracting a ZIP. The examples assume this prefix. If you choose another, update their fixed paths too.
 
 ## Choose what to show
 

@@ -49,11 +49,8 @@ function asset(file) {
 for(const name of ['share','widgets/share']) {
   if (screenshot(name)!=='width="1200" height="630"') throw Error('Expected 1200 × 630 sharing card for '+name)
 }
-// The site version changes only after public downloads are verified. Keep
-// installation URLs on that version throughout preview and release builds.
-const widgetPreview = version.localeCompare('0.9.7','en',{numeric:true})<0
-const widgetSource = widgetPreview ? repo+'/blob/main' : docs
-// Only advertise companion guides present in this checkout.
+// Companion setup and support status can change after the tagged build.
+const widgetSource = repo+'/blob/main'
 const widgetGuide = (slug,text) => existsSync('../docs/'+slug+'.md') ?
   '<a class="text-link" href="'+widgetSource+'/docs/'+slug+'.md">'+text+
   ' <svg aria-hidden="true" class="ico"><use href="/icons.svg#external"/></svg></a>' : ''
@@ -63,17 +60,15 @@ const params = {
   chainSize:screenshot('storage-chain'), fleetSize:screenshot('storage-fleet'),
   compactSize:screenshot('widgets/compact'),winPanelSize:screenshot('widgets/windows'),
   linuxPanelSize:screenshot('widgets/linux'),
-  widgetVersion:widgetPreview?'0.9.7 preview':'v'+version,
-  widgetAvailability:widgetPreview?'Downloads are v'+version+'. The 0.9.7 examples show work in progress.':
-    'Start with the desktop app and CLI. Add other widgets separately.',
-  integrationRoot:widgetSource+'/Integrations',
-  widgetGuide:widgetGuide('widgets','Widget setup'),linuxGuide:widgetGuide('linux-widgets','Linux setup'),
+  widgetVersion:'v'+version,
+  widgetAvailability:'The desktop app includes the CLI and built-in panels.',
+  widgetSource,integrationRoot:widgetSource+'/Integrations',
+  widgetGuide:widgetGuide('widgets','Widget setup'),
   terminalGuide:widgetGuide('terminal-widgets','Terminal guide'),
-  deckGuide:widgetGuide('stream-deck','Stream Deck'),
   planGuide:widgetGuide('plan-forecasts','Reading a forecast'),
   accessGuide:widgetGuide('agent-access','Access settings and limits'),
-  powerGuide:widgetGuide('powertoys','PowerToys setup'),
-  appleGuide:widgetGuide('apple-widgets','Mac widget setup'),winGuide:widgetGuide('windows-widgets','Windows widget setup'),
+  powerGuide:widgetGuide('powertoys','PowerToys source guide'),
+  appleGuide:widgetGuide('apple-widgets','Mac widget setup'),winGuide:widgetGuide('windows-widgets','Windows Widgets source guide'),
   v:version, repo, release, docs, ...mobile, ...betaLinks(testFlight,playTest,testFlightApproved)
 }
 function guideFigure(g){

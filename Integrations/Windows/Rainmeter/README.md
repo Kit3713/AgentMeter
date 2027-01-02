@@ -4,10 +4,11 @@ Keep the plan windows closest to their limits, build impact or Fleet coverage on
 
 ## Load the skin
 
-1. Use a trusted AgentMeter release for x64 Windows and Rainmeter 4.5 or later. Verify the ZIP against the published SHA-256 before extracting. The bundle contains executable code.
-2. Open the active Rainmeter **Skins** directory. Extract the single `AgentMeter` folder there. Keep `@Resources` beside `AgentMeter.ini`, including the matching CLI, .NET runtime and artwork.
-3. In Rainmeter **Manage**, choose **Refresh all**. Select **AgentMeter → AgentMeter.ini → Load**. Run Rainmeter as your ordinary user. The reader declines an elevated session.
-4. To view one reporter, replace the single line in `AgentMeter/@Resources/Machine.txt` with its approved Fleet nickname. Use 1–32 English letters, digits, underscores or hyphens, starting with a letter or digit. Save as UTF-8 and refresh the skin. Addresses, installation IDs and command options are rejected. Choose **Machine**.
+1. Use [AgentMeter 0.9.7](https://github.com/Kit3713/AgentMeter/blob/v0.9.7/docs/installation.md) on Windows x64 with Rainmeter 4.5 or later. Keep the existing collector running. The skin includes its own .NET runtime.
+2. Download [AgentMeter-Rainmeter-0.9.7-x64.zip](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-Rainmeter-0.9.7-x64.zip). This ZIP contains executable code. [Check its SHA-256](https://github.com/Kit3713/AgentMeter/blob/main/docs/widgets.md#verify-a-download) against `Companion-SHA256SUMS` before extracting.
+3. Open the active Rainmeter **Skins** directory. Copy the single `AgentMeter` folder from the ZIP into it. Check that `Skins\AgentMeter\AgentMeter.ini` and `Skins\AgentMeter\@Resources` are side by side. Keep the CLI, runtime and artwork in place.
+4. In Rainmeter **Manage**, choose **Refresh all**. Select **AgentMeter → AgentMeter.ini → Load**. Run Rainmeter as your ordinary user. The reader declines an elevated session.
+5. To view one reporter, replace the single line in `AgentMeter/@Resources/Machine.txt` with its approved Fleet nickname. Use 1–32 English letters, digits, underscores or hyphens, starting with a letter or digit. Save as UTF-8 and refresh the skin. Addresses, installation IDs and command options are rejected. Choose **Machine**.
 
 This is a manual ZIP. The [Rainmeter Skin Packager](https://docs.rainmeter.net/manual/distributing-skins/) creates a different format for `.rmskin` files. Unload the skin before removing its folder or replacing it with a new version. Save the nickname separately if you want to reuse it.
 

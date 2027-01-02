@@ -8,20 +8,21 @@
   </header>
   {{widgetLab}}
   <div class="wg-jump" aria-label="Gallery sections" role="group">
+    <a href="#downloads">{{icon:download}} Optional downloads</a>
     <a href="#panels">{{icon:screen}} Desktop panels</a>
     <a href="#outside">{{icon:layers}} Widgets &amp; alerts</a>
     <a href="#glance">{{icon:terminal}} CLI &amp; Fleet</a>
   </div>
   <section class="wg-block" id="panels" aria-labelledby="wg-panels">
-    <p class="kicker">App renders · {{widgetVersion}}</p>
+    <p class="kicker" id="current">Desktop · {{widgetVersion}}</p>
     <h2 id="wg-panels">One waiting. Four busy.</h2>
     <p>See a build server from the Mac menu bar or check a plan from a tray panel. These are offscreen component renders with sample data. Select one for a closer look.</p>
     <div class="wg-platforms wg-native">
       <article>
         <h3>{{icon:mac}} Menu bar &amp; panel</h3>
         <a class="wg-capture wg-mac-pair" href="/widgets/pinned-dark.png">
-          <img src="/widgets/menu-dark.png" width="504" height="64" alt="Mac menu artwork showing four sample plan allowances." loading="lazy">
-          <img src="/widgets/pinned-dark.png" width="640" height="903" alt="Pinned builder reading with one waiting agent, four busy and 3% of the AG Claude/GPT allowance left." loading="lazy">
+          <img src="/widgets/menu-dark.png" width="216" height="64" alt="Mac menu with four colored plan logos. A monochrome slice shows the used portion." loading="lazy">
+          <img src="/widgets/pinned-dark.png" width="640" height="1079" alt="Pinned builder reading with one waiting agent, four busy and about 30 minutes left on the AG Claude/GPT plan." loading="lazy">
         </a>
         <div class="wg-more"><a href="/widgets/pinned-light.png">Light mode</a><a href="/widgets/menu-four.png">Local menu</a><a href="/widgets/panel-four.png">Local panel</a></div>
       </article>
@@ -48,8 +49,8 @@
         <a href="/security/#agent-access" class="text-link">Control CLI and MCP access {{icon:arrow}}</a>
       </div>
     </div>
-    <details id="current">
-    <summary>Desktop · v{{v}} · Classic panels</summary>
+    <details id="classic">
+    <summary>Earlier desktop panels · v0.9.6</summary>
     <p>These examples show the earlier desktop layouts in 0.9.6.</p>
     <div class="wg-platforms">
       <article>
@@ -111,7 +112,7 @@
         </div>
         <h3>KDE Plasma</h3>
         <p>See when work needs attention from your Linux panel. The Plasma widget reads AgentMeter’s saved summary.</p>
-        {{linuxGuide}}
+        <a class="text-link" href="#linux-panels">Get the Linux panels {{icon:arrow}}</a>
       </article>
       <article id="powertoys">
         <div class="wg-tile wg-windows" aria-hidden="true">
@@ -140,18 +141,82 @@
         <details><summary>What triggers it?</summary>
           <p>With full coverage and nobody waiting, busy samples must span at least a minute. Then two idle readings must be at least 15 seconds apart. Stale readings cannot trigger it.</p>
           <p>Waiting for a fresh allowance? Choose a remaining-quota watchdog. A scheduled reset alone cannot trigger it.</p>
+          <a href="/guides/watchdogs/" class="text-link">Custom watchdogs {{icon:arrow}}</a>
         </details>
       </article>
     </div>
   </section>
-  <nav class="wg-addons" aria-label="Manual setup guides">
-    <strong>Manual setup</strong>
-    <a href="{{integrationRoot}}/VSCode/README.md">VS Code</a>
-    <a href="{{integrationRoot}}/Raycast/README.md">Raycast developer extension</a>
-    <a href="{{integrationRoot}}/Windows/Rainmeter/README.md">Rainmeter</a>
-    {{deckGuide}}
-    <a href="/guides/watchdogs/">Custom watchdogs</a>
-  </nav>
+  <section class="wg-block wg-downloads" id="downloads" aria-labelledby="wg-download-title">
+    <p class="kicker">{{icon:download}} AgentMeter · {{widgetVersion}}</p>
+    <div class="wg-download-head">
+      <h2 id="wg-download-title">Optional downloads</h2>
+      <a class="text-link" href="{{file:Companion-SHA256SUMS}}">{{icon:check}} SHA-256 checksums</a>
+    </div>
+    <p>Start with <a href="/#download">AgentMeter v{{v}}</a>. Choose where to see saved readings from this computer, a managed machine or your Fleet. These add-ons need <a href="/security/#agent-access">CLI access</a>.</p>
+    <ul class="wg-kits" role="list">
+      <li id="linux-panels">
+        <span class="wg-kit-icon">{{icon:linux}}</span>
+        <div>
+          <h3>Linux panels <span>Setup bundle</span></h3>
+          <p>Extract once and choose Plasma 6, GNOME, Cinnamon, Quickshell or a status bar. KRunner and COSMIC require a local build.</p>
+        </div>
+        <div class="wg-kit-actions">
+          <a class="wg-guide" href="{{widgetSource}}/docs/linux-widgets.md" aria-label="Setup guide for Linux panels">Setup guide {{icon:external}}</a>
+          <a class="button" href="{{file:linuxPanels}}" aria-label="Download ZIP for Linux panels">{{icon:download}} Download ZIP</a>
+        </div>
+      </li>
+      <li id="terminal-kit">
+        <span class="wg-kit-icon">{{icon:terminal}}</span>
+        <div>
+          <h3>Terminal <span>Source kit</span></h3>
+          <p>Build the helper with Go 1.21+ on macOS or Linux. Includes examples for tmux, iTerm2, WezTerm, SketchyBar and Starship.</p>
+        </div>
+        <div class="wg-kit-actions">
+          <a class="wg-guide" href="{{widgetSource}}/docs/terminal-widgets.md" aria-label="Setup guide for terminal integrations">Setup guide {{icon:external}}</a>
+          <a class="button" href="{{file:terminalKit}}" aria-label="Download source ZIP for terminal integrations">{{icon:download}} Source ZIP</a>
+        </div>
+      </li>
+      <li id="vscode">
+        <span class="wg-kit-icon">{{icon:branch}}</span>
+        <div>
+          <h3>VS Code <span>Extension</span></h3>
+          <p>Use <strong>Install from VSIX</strong> in desktop VS Code 1.96+ on Mac, Windows or Linux. Enable saved readings in a trusted window.</p>
+        </div>
+        <div class="wg-kit-actions">
+          <a class="wg-guide" href="{{widgetSource}}/docs/vscode.md" aria-label="Setup guide for VS Code">Setup guide {{icon:external}}</a>
+          <a class="button" href="{{file:vsix}}" aria-label="Download VSIX for VS Code">{{icon:download}} Download VSIX</a>
+        </div>
+      </li>
+      <li id="rainmeter">
+        <span class="wg-kit-icon">{{icon:win}}</span>
+        <div>
+          <h3>Rainmeter <span class="wg-preview">Skin preview</span></h3>
+          <p>For Rainmeter 4.5+ on Windows x64. Extract the AgentMeter folder into Skins, refresh and load AgentMeter.ini. Includes a reader and CLI.</p>
+        </div>
+        <div class="wg-kit-actions">
+          <a class="wg-guide" href="{{integrationRoot}}/Windows/Rainmeter/README.md" aria-label="Setup guide for Rainmeter">Setup guide {{icon:external}}</a>
+          <a class="button" href="{{file:rainmeter}}" aria-label="Download ZIP for Rainmeter">{{icon:download}} Download ZIP</a>
+        </div>
+      </li>
+      <li id="stream-deck">
+        <span class="wg-kit-icon">{{icon:layers}}</span>
+        <div>
+          <h3>Stream Deck <span class="wg-preview">Plugin preview</span></h3>
+          <p>Open the plugin in Stream Deck 7.1+ and add a reading to a key. Requires the desktop app on macOS 14+ or Windows x64.</p>
+        </div>
+        <div class="wg-kit-actions">
+          <a class="wg-guide" href="{{widgetSource}}/docs/stream-deck.md" aria-label="Setup guide for Stream Deck">Setup guide {{icon:external}}</a>
+          <a class="button" href="{{file:streamDeck}}" aria-label="Download plugin for Stream Deck">{{icon:download}} Download plugin</a>
+        </div>
+      </li>
+    </ul>
+    <nav class="wg-addons" aria-label="Source guides only">
+      <strong>Source guides only</strong>
+      <a href="{{widgetSource}}/docs/powertoys.md">PowerToys {{icon:external}}</a>
+      <a href="{{widgetSource}}/docs/windows-widgets.md">Windows Widgets {{icon:external}}</a>
+      <a href="{{integrationRoot}}/Raycast/README.md">Raycast {{icon:external}}</a>
+    </nav>
+  </section>
   <section class="wg-block wg-cli" id="glance" aria-labelledby="wg-glance">
     <div>
       <p class="kicker">{{icon:terminal}} CLI · {{widgetVersion}}</p>

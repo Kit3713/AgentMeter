@@ -18,7 +18,7 @@ Read the [community research behind 0.9.0](usage-research-0.9.md), the [0.9.1 po
 
 ## While the dashboard is closed
 
-In the 0.9.7 preview, keep the app running and select a [pinned view](widgets.md). Choose **Build** to follow a compiler, **Plan limits** for allowance and time estimates or **Attention** for waiting agents. Your panel can display a different computer from the open dashboard.
+Keep the app running and select a [pinned view](widgets.md). Choose **Build** to follow a compiler, **Plan limits** for allowance and time estimates or **Attention** for waiting agents. Your panel can display a different computer from the open dashboard.
 
 Check an allowance with `agentmeter glance --preset quota`. Use `--machine builder` to read the latest permitted report for that machine or `--fleet` for the aggregate. A [remaining-allowance rule](watchdog-timers.md#let-me-know-when-quota-comes-back) waits for an observed balance. [Private warnings](private-alerts.md) have a separate opt-in and never send evidence to the menu or a CLI reader.
 

@@ -2,7 +2,7 @@
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 import {mkdirSync} from 'node:fs'
-import {download} from './release.mjs'
+import {download,companions,companionChecksums} from './release.mjs'
 import {pages} from './search.mjs'
 
 const port=Number(process.env.SITE_TEST_PORT || 8787)
@@ -248,6 +248,27 @@ try {
     await page.waitForSelector('#wg-level')
     await page.evaluate(()=>document.fonts.ready)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'widgets overflow at '+width)
+    const kits=page.getByRole('region',{name:'Optional downloads'})
+    await page.locator('.wg-jump a[href="#downloads"]').press('Enter')
+    await page.waitForURL(url+'/widgets/#downloads')
+    assert.equal(await kits.locator('.wg-kit-actions .button:visible').count(),5)
+    assert.equal(await kits.locator('.wg-guide:visible').count(),5)
+    assert.equal(await kits.locator('.wg-addons a:visible').count(),3)
+    for(const key of [...Object.keys(companions),companionChecksums]){
+      const link=kits.locator('a[href="'+download(key)+'"]')
+      assert.equal(await link.count(),1,key)
+      assert.ok(await link.isVisible(),key)
+    }
+    assert.ok(await kits.locator('a').evaluateAll(links=>links.every(link=>{
+      const rect=link.getBoundingClientRect()
+      return rect.left>=0 && rect.right<=innerWidth+1 &&
+        ((!link.closest('.wg-kit-actions') && !link.closest('nav')) || rect.height>=44)
+    })),'Companion links fit and have tappable controls at '+width)
+    const linuxGuide=kits.getByRole('link',{name:'Setup guide for Linux panels'})
+    await linuxGuide.focus()
+    await page.keyboard.press('Tab')
+    assert.equal(await page.evaluate(()=>document.activeElement.href),download('linuxPanels'))
+    if([390,1440].includes(width))await kits.screenshot({path:'previews/widget-downloads-'+width+'.png'})
     const showcase=page.locator('#quota-lab')
     const codex=showcase.locator('.wg-panel [data-brand=codex]')
     const iconInput=page.locator('#wg-level')
@@ -430,7 +451,8 @@ try {
   assert.ok(await offline.locator('#wg-static').isVisible())
   assert.equal(await offline.locator('#wg-builder').isVisible(),false)
   assert.equal(await offline.locator('.wg-native .wg-capture').count(),3)
-  assert.equal(await offline.locator('#current .wg-capture').count(),3)
+  assert.equal(await offline.locator('#classic .wg-capture').count(),3)
+  assert.equal(await offline.locator('#downloads .wg-kit-actions .button:visible').count(),5)
   assert.ok(await offline.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   await offline.goto(url+'/security/')
   assert.equal(await offline.locator('.sample-coverage dt').count(),6)

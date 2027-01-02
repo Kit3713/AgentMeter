@@ -6,11 +6,12 @@ Keep a reading in the status bar while you code. Click the pulse or open **Agent
 
 ## Start
 
-1. Install AgentMeter 0.9.7 or newer on the computer running **desktop VS Code**. Run `agentmeter glance --json` in a local terminal to check that a saved report is available. Keep your normal AgentMeter collector running.
-2. Obtain `agentmeter-status-0.9.7.vsix` from a trusted AgentMeter build, or [build the VSIX](#build-the-vsix). In VS Code 1.96 or later, open Extensions, choose **… → Install from VSIX…** and select the file. Install locally if VS Code also offers a remote destination.
-3. In a trusted desktop window click **AgentMeter off** and choose **Enable saved readings**. Reading starts only after this choice or after you enable the user setting. The extension does not install the CLI or start a collector.
+The VSIX targets **desktop VS Code 1.96 or later** on Apple silicon macOS, Windows x64 and Linux x86-64. A browser window or remote extension host cannot run the reader.
 
-The package is a local VSIX. These instructions do not require a Marketplace listing.
+1. [Install AgentMeter](installation.md) 0.9.7 or newer on the computer running the editor. Keep your normal collector running. Check `agentmeter glance --json` in a local terminal. A standalone Linux AppImage needs a separate [supported CLI location](#local-access-and-limits).
+2. Download [agentmeter-status-0.9.7.vsix](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/agentmeter-status-0.9.7.vsix) and [verify the file](widgets.md#verify-a-download) against `Companion-SHA256SUMS`, or [build the VSIX](#build-the-vsix).
+3. In **Extensions** choose **… → Install from VSIX…** and select the downloaded file. Install locally if VS Code also offers a remote destination. Keep the file intact. You do not need a Marketplace listing.
+4. In a trusted desktop window, click **AgentMeter off** and choose **Enable saved readings**. Reading starts only after this choice or after you enable the user setting. The extension does not install the CLI or start a collector.
 
 ## Pick a computer
 

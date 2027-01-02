@@ -4,10 +4,19 @@ Put **AI memory** for your build server, **Estimated time left** on a plan and *
 
 ## Add a key
 
-1. Install [AgentMeter](installation.md) 0.9.7 or later and let it save a reading. Set up [Fleet](../FLEET.md) in AgentMeter if you want to see a managed computer. A Linux server can run the headless collector.
-2. Use Stream Deck 7.1 or later on macOS 14+ or Windows 10/11 x64. Use a trusted `io.github.kit3713.agentmeter.streamDeckPlugin` from the [matching release](https://github.com/Kit3713/AgentMeter/releases) when available, or build one below. Verify the SHA-256 against your trusted release record. Open the file and confirm in Stream Deck.
+Use **Stream Deck 7.1 or later** and the [AgentMeter desktop app](installation.md) on the computer connected to the device. The plugin needs a verified desktop installation even if every key points to a server.
+
+| Computer running Stream Deck | AgentMeter installation |
+| --- | --- |
+| Apple silicon Mac, macOS 14+ | The signed AgentMeter.app in Applications or your own Applications folder |
+| Windows 10 or 11 x64 | The matching 0.9.7 desktop app in the default per-user Setup location or the full Scoop `agentmeter` package. The CLI-only `kit3713-agentmeter` package lacks the required desktop libraries. |
+
+1. Open AgentMeter and let it save a reading. For a managed computer, [set up Fleet](../FLEET.md) first. A remote Linux server can keep its headless collector.
+2. Download [io.github.kit3713.agentmeter.streamDeckPlugin](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/io.github.kit3713.agentmeter.streamDeckPlugin) and [verify the file](widgets.md#verify-a-download) against `Companion-SHA256SUMS`. Open the file and confirm installation in Stream Deck.
 3. Drag **AgentMeter → AgentMeter reading** onto a key. In the property inspector choose **This computer**, **Managed computer** or **Fleet**. For one machine, enter its saved nickname. It can contain up to 32 ASCII letters, numbers, underscores or hyphens and starts with a letter or number.
 4. Choose a preset, reading and press action. Select **Apply to key**. Use the inspector's text readout for the full machine and plan labels, source, coverage, age and value. The device can truncate long labels.
+
+The SDK checks use a simulated host. Confirm the key layout and presses on your device. If a Windows upgrade leaves the key showing **Check app**, install the matching plugin for that desktop release.
 
 | Preset | Useful choices |
 | --- | --- |

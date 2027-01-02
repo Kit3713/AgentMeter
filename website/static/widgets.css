@@ -163,10 +163,10 @@
 .wg-more{display:flex;flex-wrap:wrap;gap:0 18px}
 .wg-more a{display:flex;align-items:center;min-height:40px;color:var(--mint);font-size:14px;font-weight:500;text-decoration:underline;text-decoration-color:#78ccbc55;text-underline-offset:.3em}
 .wg-more a:hover{text-decoration-color:currentColor}
-.wg #current{border:1px solid #2e3e51;background:#101821;border-radius:14px;padding:0 clamp(14px,2.2vw,30px)}
-.wg #current[open]{padding-bottom:24px}
-.wg #current summary{padding:18px 0;color:#d1e0ed;cursor:pointer;font-weight:500}
-.wg #current .wg-platforms{margin-top:12px}
+.wg #classic{border:1px solid #2e3e51;background:#101821;border-radius:14px;padding:0 clamp(14px,2.2vw,30px)}
+.wg #classic[open]{padding-bottom:24px}
+.wg #classic summary{padding:18px 0;color:#d1e0ed;cursor:pointer;font-weight:500}
+.wg #classic .wg-platforms{margin-top:12px}
 .wg-block h3{display:flex;align-items:center;gap:10px;font-size:clamp(20px,1.7vw,24px);line-height:1.2}
 .wg-block h3 .ico{color:var(--mint)}
 .wg-block article p{font-size:15px;line-height:1.6}
@@ -178,7 +178,7 @@
 .wg-native .wg-capture{min-height:376px}
 .wg-native .wg-capture img{max-height:342px;border-radius:9px}
 .wg-native .wg-mac-pair{grid-template-rows:auto 1fr;gap:12px}
-.wg-native .wg-mac-pair img:first-child{max-width:92%;width:252px}
+.wg-native .wg-mac-pair img:first-child{max-width:92%;width:144px}
 .wg-native .wg-mac-pair img+img{max-height:298px}
 .wg-capture:before{content:"";position:absolute;inset:0;background:radial-gradient(#c4e7ff38 .7px,transparent .7px) 0 0/14px 14px;z-index:-1}
 .wg-capture:hover{border-color:var(--mint)}
@@ -189,10 +189,54 @@
 .wg-advice>div{display:flex;flex-direction:column;align-items:start;gap:12px}
 .wg-advice p{font-size:16px;line-height:1.62;max-width:50ch}
 .wg-advice a{margin-top:auto}
-.wg-addons{display:flex;flex-wrap:wrap;align-items:center;gap:2px 26px;margin-top:36px;border-block:1px solid var(--edge);padding:18px 0}
-.wg .wg-addons a,.wg-examples summary{display:flex;align-items:center;min-height:44px;color:var(--mint);font-size:15px;font-weight:500}
 .wg-examples summary{display:list-item;cursor:pointer;line-height:1.5;padding-block:10px}
-.wg-addons+.wg-cli{border-top:0;margin-top:0}
+
+/* One list keeps each package beside its own requirements and setup guide. */
+.wg-download-head,.wg-addons,.wg-kit-actions,.wg-guide,.wg-addons a{display:flex;align-items:center}
+.wg-download-head{justify-content:space-between;flex-wrap:wrap;gap:6px 24px}
+.wg-download-head a{min-height:44px}
+.wg-downloads>p:not(.kicker){margin-top:16px;max-width:76ch}
+.wg-downloads>p a,.wg-guide,.wg-addons a{color:var(--mint);text-decoration:underline;text-underline-offset:.26em;text-decoration-color:#59e5c266}
+.wg-downloads>p a:hover,.wg-guide:hover,.wg-addons a:hover{text-decoration-color:currentColor}
+.wg-kits{list-style:none;margin:32px 0 0;padding:0 clamp(16px,2.25vw,32px);border:1px solid #2b3b4b;border-radius:20px;background:linear-gradient(135deg,#10252c,#0f1924 38%,#101927)}
+.wg-kits li{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:16px 20px;align-items:center;padding-block:26px}
+.wg-kits li+li{border-top:1px solid #d7e7ff22}
+.wg-kit-icon{display:grid;place-items:center;width:52px;height:52px;border-radius:14px;background:#59e5c217;color:var(--mint)}
+.wg-kit-icon .ico{width:26px;height:26px}
+.wg #terminal-kit .wg-kit-icon{background:#bb9bff1a;color:var(--purple)}
+.wg #vscode .wg-kit-icon,.wg #rainmeter .wg-kit-icon{background:#86baff1a;color:var(--blue)}
+.wg-kits h3{flex-wrap:wrap;gap:6px 12px}
+.wg-kits h3 span{display:inline-block;font-size:12px;font-weight:500;line-height:1.45;letter-spacing:0;padding:3px 8px;border-radius:6px;background:#85c0f51a;color:#bad9f9}
+.wg-kits h3 .wg-preview{color:#ffd09c;background:#ffb05516}
+.wg-kits p{margin-top:7px;font-size:15px;line-height:1.55;max-width:69ch;color:#bfccda}
+.wg-kit-actions{gap:24px}
+.wg-guide,.wg-addons a{min-height:44px;gap:7px;font-size:14px;font-weight:500}
+.wg-guide .ico,.wg-addons .ico{width:15px;height:15px}
+.wg-kit-actions .button{width:180px;min-height:46px;background:#163332;border-color:#376a62;color:#89f0d7;font-size:14px;padding-inline:10px}
+.wg-kit-actions .button:hover{background:#1d4940;color:#c4fff0;border-color:var(--mint)}
+.wg-addons{flex-wrap:wrap;gap:0 26px;padding-top:16px}
+.wg-addons strong{font-size:15px}
+@media(max-width:1050px){
+  .wg-kit-actions{flex-direction:column;gap:2px}
+}
+@media(max-width:760px){
+  .wg-kits{margin-top:20px}
+  .wg-kits li{grid-template-columns:40px minmax(0,1fr);gap:14px;padding-block:20px}
+  .wg-kit-icon{width:40px;height:40px;border-radius:11px;align-self:start}
+  .wg-kit-icon .ico{width:21px;height:21px}
+  .wg-kit-actions{grid-column:2;flex-direction:row;flex-wrap:wrap;gap:6px 18px}
+  .wg-addons strong{width:100%;margin-bottom:4px}
+}
+@media(max-width:490px){
+  .wg-kits li{display:block}
+  .wg-kit-icon{display:none}
+  .wg-kit-actions{margin-top:14px;justify-content:space-between;gap:4px 8px}
+  .wg-kit-actions .button{width:auto;gap:6px}
+}
+@media(max-width:380px){
+  .wg-kit-actions{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center}
+  .wg-kit-actions .button{width:100%}
+}
 .wg-tile{min-height:0;height:200px;margin-bottom:10px;font-size:15px}
 .wg-pinned{background:#222442 url(/aurora.svg) left center/cover}
 .wg-mac-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between}

@@ -1,6 +1,6 @@
 # Making AgentMeter useful with the dashboard closed
 
-Research and engineering notes for the 0.9.7 development build · [Using the widgets](widgets.md) · [Forecast evaluation](plan-forecasts.md) · [Warning behavior](security-0.9.7.md)
+Research and engineering notes for AgentMeter 0.9.7 · [Using the widgets](widgets.md) · [Forecast evaluation](plan-forecasts.md) · [Warning behavior](security-0.9.7.md)
 
 **The most useful small display answers one question at a time.** When a terminal needs a decision, a waiting count matters. While a compiler is running, the child-write rate is more useful. When a plan is nearly spent, the deadline and sustainable pace matter more than another copy of the balance. The source, preset and saved layout are separate choices for this reason.
 

@@ -19,6 +19,10 @@ agentmeter timer wait ID --timeout 270 --json</code></pre>
   <pre class="guide-query"><code>agentmeter timer set 10m --watch quota-burn --provider claude --window 5h --above 12 --json</code></pre>
   <p>Keep the desktop or headless collector running with fresh provider readings. A wait checks saved observations. Repeated checks cannot extend a streak, and missing readings or a reset can break it. If the rule shows <code>unavailable</code>, check the <a href="{{docs}}/docs/quotas.md">Claude quota feed</a>.</p>
 
+  <h2 id="balance-back">Can I wait until a plan has capacity again?</h2>
+  <p>When your five-hour balance is low, set a watch for more than 15% remaining. Run it on the computer with the provider reading.</p>
+  <pre class="guide-query"><code>agentmeter timer set --watch quota-left --provider codex --window 5h --above 15 --wait --timeout 270 --json</code></pre>
+  <p>If a fresh balance already exceeds 15%, the rule can fire immediately. Exactly 15% does not qualify. Use <code>--at-least 15</code> to include it. A scheduled reset or a forecast alone cannot fire this alert. A timeout leaves the watch running.</p>
   <h2 id="waiting">Is the agent waiting for a person?</h2>
   <p>A quiet process might still be building. To watch specifically for a verified Claude request for input or permission, create a separate rule on the reporting computer.</p>
   <pre class="guide-query"><code>agentmeter timer set --watch waiting --at-least 1 --wait --timeout 270 --json</code></pre>

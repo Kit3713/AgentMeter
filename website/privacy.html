@@ -1,10 +1,12 @@
 <section class="wrap prose">
-<div class="kicker">Privacy · Updated January 1, 2027</div>
+<div class="kicker">Privacy · Updated January 2, 2027</div>
 <h1>Where your data goes</h1>
 <p>AgentMeter can monitor this computer without an AgentMeter account. The desktop app and command line keep a local history. What leaves the computer depends on the connections, checks, exports and agent tools you use.</p>
 <nav class="guide-links guide-nav" aria-label="Privacy topics">
   <a href="#local">Local history</a>
   <a href="#ai-review">AI app review</a>
+  <a href="#interfaces">Widgets and program access</a>
+  <a href="#private-alerts">Private alerts</a>
   <a href="#checks">Online checks</a>
   <a href="#plugins">Agent plugins</a>
   <a href="#fleet">Fleet</a>
@@ -25,6 +27,10 @@
 </ul>
 <p><a href="{{docs}}/ACCESSIBILITY.md">Display and accessibility preferences</a> stay on the device where you set them. They apply to local and selected-machine views. Changing them sends no preference data to the machine you are viewing.</p>
 
+<h2 id="interfaces">Widgets and program access</h2>
+<p>Choose what your menu, tray and panels show. A widget or a screenshot can reveal the selected computer, plan and activity. Apple widget sharing is off by default. Enabling it places a summary in a shared app folder on this Mac. A desktop can still display an older snapshot until the operating system refreshes it. Presentation mode cannot clear another app’s screen or earlier captures.</p>
+<p>Local CLI and MCP access starts enabled. In <strong>Security &amp; Privacy</strong> you can block MCP or block both interfaces. A shell request can come from a person or a program. Blocking the CLI can stop third-party displays that depend on it. The access setting cannot prevent other software running under your account from reading files it already has permission to read.</p>
+<p>Optional request counts start off. AgentMeter can count allowed and denied requests by hour, interface, scope and kind of operation. Each group stops at 60+. The journal omits prompts, arguments, paths, machine names and results. Up to 24 files rotate as new requests arrive. Old files can remain until reused or cleared. Windows protects each new slot with account encryption. Mac and Linux restrict access using account permissions. <a href="{{repo}}/blob/main/docs/agent-access.md">How to review or clear counts</a></p>
 <h2 id="ai-review">What the AI app review checks</h2>
 <p>Opening <a href="/guides/ai-privacy/">Security &amp; Privacy</a> requests a separate review. The reporting computer interprets supported app preferences and package metadata locally. It can show counts from the last 24 hours of indexed responses and a one-time TCP check for up to 128 eligible AI processes. It does not contact the apps’ servers or collect packet contents.</p>
 <p>The review reports fixed setting choices, child tool categories, reporting coverage and connection categories. It omits prompts, commands, private tool names, account details, addresses and personal paths. The CLI’s JSON output is more detailed than the dashboard’s redacted summary. The agent plugins do not expose the private review.</p>
@@ -32,7 +38,8 @@
 <p><a href="/security/">Monitoring coverage</a> explains the age, source and limits of those snapshots. The reporter can share a category describing its process sample, such as a partial headless sample. This adds no live security hooks, incident recording or incident uploads. The website’s <a href="/security/#replay">offline demonstration</a> uses invented events and reads nothing from your computer’s activity.</p>
 
 <h2 id="private-alerts">Private alerts</h2>
-<p>The optional <a href="/security/#private-alerts">private watch</a> keeps the most recent notice per category in memory for up to 15 minutes. File access and AI connection checks require separate choices. A notice can reflect activity by any application. No file content or connection address is sent in the report.</p>
+<p>An optional <a href="/security/#private-alerts">background watch</a> keeps the latest notice per category and up to five groups of related observations in memory for up to 24 hours. Stopping the watch or restarting the collector clears them. The separate 30-minute temporary watch keeps notices for up to 15 minutes. File access and AI connection checks require separate choices. A notice can reflect activity by any application. No file content or connection address is sent in the report.</p>
+<p>A separately authorized Fleet desktop can check whether a warning is pending without asking you to sign in for every check. The signal can disclose that a warning exists and when it changed. Banners may remain in system notification history. An ordinary Fleet connection does not enable this access.</p>
 <p>One approved desktop can request an encrypted report using Fleet Connect. Approval lasts up to 24 hours. The reporter rechecks access before display. The packet expires within 90 seconds and the desktop hides revealed details within 45 seconds. A five-minute follow-up can signal that you should check again. The CLI, ordinary Fleet reports and plugins cannot open these notices.</p>
 <p>The reporter keeps permission settings, public keys and audit outcomes. A request and an encrypted reply briefly use local storage and can remain after a crash. Pairing trusts the OS and both apps. A compromised account, screen access or control of the app can expose information. <a href="{{docs}}/docs/private-alerts.md">Data boundaries and revocation</a></p>
 <h2 id="checks">When a check goes online</h2>

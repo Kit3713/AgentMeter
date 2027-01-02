@@ -106,7 +106,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
       <p>A coding tool used to ask before running commands. Now its saved rule says it can run them without asking. The new <strong>Security &amp; Privacy</strong> tab lets you compare those readings on one computer.</p>
       <p>Turn on <strong>Watch changes</strong> to compare snapshots every 30 seconds while the view is open. The comparison stays in memory. A change can tell you what to review, but it cannot identify who changed a setting or show whether a command ran.</p>
       <p>For Fleet, the viewer checks reports it already has permission to read. A shared summary can show process counts. Detailed settings need a separate grant.</p>
-      <a class="text-link" href="{{repo}}/issues/33">See the release checklist {{icon:arrow}}</a>
+      <a class="text-link" href="{{repo}}/issues/33">Security tab history {{icon:arrow}}</a>
     </div>
     <figure>
       <a href="/security-preview.png" aria-label="Open the full Security and Privacy preview"><img src="/security-preview.png" width="1120" height="870" loading="lazy" alt="Security and Privacy in the Qt app with a saved Windows report, access expiry and a Claude Code setting marked for review"></a>
@@ -116,13 +116,14 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
   <section class="measure-block" id="private-alerts" aria-labelledby="private-title">
     <div class="measure-notes">
       <p class="kicker">{{icon:lock}} Private alerts · v{{v}}</p>
-      <h2 id="private-title">Review a server’s alerts from your desktop</h2>
-      <p>A build just finished on your Linux server. Was your home environment file accessed? The optional watch keeps the latest notice in each category for up to 15 minutes, even after a program closes.</p>
-      <p>On your desktop, start a local watch for up to 30 minutes. For a CLI server, authorize one viewing desktop for up to 24 hours.</p>
-      <p>The server’s single CLI collector holds recent notices in memory. In <strong>Fleet Connect</strong>, choose the server and open <strong>Security &amp; Privacy → Private alerts</strong>. The reporter sends a sealed summary to one approved desktop.</p>
-      <p>Check the installation IDs and public key fingerprint when pairing. Verify your identity on the desktop to open a report. The server rechecks access each time. Ordinary commands, agent plugins and existing Fleet grants cannot open the report.</p>
+      <h2 id="private-title">Get a warning while you’re away.</h2>
+      <p>Turn on <strong>Background alerts</strong> on Mac or <strong>Monitor in background</strong> on Windows or Linux. Keep AgentMeter running. Related signals, such as changes to both startup and trust settings, can trigger a generic warning. A single change stays quiet.</p>
+      <p>The running watch keeps the latest notice per area and up to five grouped warnings in memory for up to 24 hours. A restart clears them. System settings can delay or silence a banner.</p>
+      <p>A server’s existing CLI collector can share warnings with a separately approved desktop. In <strong>Fleet Connect</strong>, choose the server and open <strong>Security &amp; Privacy → Private alerts</strong>. Background checks do not require a fingerprint.</p>
+      <p>For protected details, check the installation IDs and public key fingerprint when pairing. Verify your identity to open a sealed report. The warning itself contains no file names or addresses.</p>
       <div class="guide-links">
         <a href="{{repo}}/wiki/Private-alerts">Setup and limits</a>
+        <a href="{{repo}}/blob/main/docs/security-0.9.7.md">What triggers a warning?</a>
         <a href="/support/#mac-verification">Trouble with the Mac prompt?</a>
         <a href="{{repo}}/wiki/Private-alerts-evidence">Test results and limits</a>
       </div>
@@ -139,7 +140,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
         </dl>
         <p><strong>What can you conclude?</strong> Linux reported access to the file. A later check found an AI-linked connection. These observations cannot identify the reader or establish that data left the machine.</p>
       </details>
-      <figcaption>This demo uses invented readings and never requests credentials. The app hides verified details after at most 45 seconds.</figcaption>
+      <figcaption>Example of a manually opened report. These two readings alone would not trigger a banner. The app hides details within 45 seconds.</figcaption>
     </figure>
   </section>
   <div class="measure-band">

@@ -1,12 +1,16 @@
 # Windows 11 Widgets Board
 
-AgentMeter Widgets is an optional x64 companion for Windows 11 build 22621 or later. It needs a working Widgets Board. The ordinary desktop installer continues to run the collector. **Installing the desktop or downloading the CLI alone does not register a Board widget.**
+**Developer preview only.** The 0.9.7 downloads exclude the unsigned Widgets MSIX. Installing the desktop app or CLI alone does not add AgentMeter to the Windows widget picker. Regular installation needs a trusted signed package or a Store release.
 
-The [provider](../Integrations/Windows/Widgets) builds as a separate MSIX. Its two Adaptive Cards can each be pinned more than once. The package includes the stock CLI and its runtime from the same build. It has no additional collector, sign-in flow, startup job or periodic refresh.
+For readings today, open AgentMeter's tray menu and select [Widget and tray](widgets.md#on-windows-or-linux). For a skin with an adjustable refresh interval, see [AgentMeter for Rainmeter](../Integrations/Windows/Rainmeter/README.md).
+
+## Requirements for a future signed package
+
+The [provider](../Integrations/Windows/Widgets) targets Windows 11 x64 build 22621 or later with a working Widgets Board. Its separate MSIX includes the matching CLI and runtime. Keep your existing AgentMeter collector running. The provider adds no second collector, sign-in flow, startup job or periodic refresh.
 
 ## What a pin shows
 
-With a trusted package installed, open **Win + W**, open the widget picker, and add **AgentMeter overview** or **AgentMeter plan windows**. A new pin first asks which saved readings it may show. Choose **Local**, **Fleet** or **Customize**. Enter a short Fleet nickname such as `builder` to follow one machine, including a headless reporter. The special targets `@local` and `@fleet` select this computer and all reporting computers respectively.
+With a trusted package installed, press **Win + W**, open the widget picker and add **AgentMeter overview** or **AgentMeter plan windows**. You can pin each card more than once. A new pin first asks which saved readings it may show. Choose **Local**, **Fleet** or **Customize**. Enter a short Fleet nickname such as `builder` to follow one machine, including a headless reporter. The special targets `@local` and `@fleet` select this computer and all reporting computers respectively.
 
 ![Synthetic preview of an AgentMeter overview pin](../Integrations/Windows/Widgets/Assets/Overview.png)
 ![Synthetic preview of two allowance windows](../Integrations/Windows/Widgets/Assets/Plans.png)
@@ -14,8 +18,6 @@ With a trusted package installed, open **Win + W**, open the widget picker, and 
 Use **Settings** to change scope or choose **Stop showing** to clear the saved choice. Removing a pin retires outstanding work. Medium and large cards show the host, coverage, observation time and age at refresh. The overview can focus on waiting agents, build impact, Local AI or Fleet coverage. Windows process transfers and estimated power keep their original labels.
 
 The plans card displays two or four windows per page. **Next** pages through the current snapshot. Color indicates the remaining portion of the provider logo. The gradient spans the filled part of the strip. A standalone Antigravity window uses its own mark. A shared Antigravity/Claude window splits one mark. Choose monochrome or gray depletion, mint, sky, amber or high contrast. Percentages can appear beside the logos or on their own. Text alternatives include the remaining percentage. A current forecast can appear beside the reset time. The illustrations above are synthetic picker assets. The Board controls the actual rendering.
-
-For an optional desktop skin with an adjustable refresh interval, see [AgentMeter for Rainmeter](../Integrations/Windows/Rainmeter/README.md).
 
 ## Data and freshness
 

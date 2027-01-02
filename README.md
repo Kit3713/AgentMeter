@@ -7,7 +7,7 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 [![Open good first issues](https://img.shields.io/github/issues/Kit3713/AgentMeter/good%20first%20issue?label=good%20first%20issues&color=59e5c2)](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
 
-**[Preview the 0.9.7 widgets](docs/widgets.md)** · [Download the current app](#install-the-app-and-cli) · [Check a plan with `agentmeter -q`](#before-the-next-build)
+**[Try the interactive widget gallery](https://kit3713.github.io/AgentMeter/widgets/)** · [Download the current app](#install-the-app-and-cli) · [Check a plan with `agentmeter -q`](#before-the-next-build)
 
 [![AgentMeter 0.9.7 Mac panel with sample data. The Mac menu bar shows four plan balances. The pinned panel shows four busy agents and one waiting.](website/static/widgets/share.png)](docs/widgets.md)
 
@@ -52,7 +52,7 @@ For [Windows CLI only](bucket/README.md#cli-only), use the standalone package. C
 
 ## Open the dashboard
 
-In the **0.9.7 preview**, save a layout for builds, hide pinned readings in presentation mode or get an “Activity went quiet” notification. Check the job result separately. [Widget guide](docs/widgets.md) · [Terminal guide](docs/terminal-widgets.md) · [Design research](docs/desktop-widgets-research.md)
+Save a layout for builds, hide pinned readings in presentation mode or get an “Activity went quiet” notification. Check the job result separately. [Widget guide](docs/widgets.md) · [Get add-ons](https://kit3713.github.io/AgentMeter/widgets/#downloads) · [Terminal guide](docs/terminal-widgets.md) · [Design research](docs/desktop-widgets-research.md)
 
 Open a computer to inspect its sessions, plan limits and resource use. [Desktop guide](docs/desktop-guide.md) · [Plan forecasts](docs/plan-forecasts.md)
 
@@ -95,9 +95,11 @@ The client may share tool results with its model. [Review plugin permissions](do
 
 <a id="direct-downloads"></a>
 
-## Install 0.9.6
+## Install 0.9.7
 
-[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.6) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
+[What changed](CHANGELOG.md) · [Release checks and limits](docs/verification-0.9.7.md) · [Background warnings](docs/private-alerts.md)
+
+[Apple silicon PKG](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-macOS-arm64.pkg) · [Windows x64 Setup](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-Windows-x64-Setup.exe) · [Linux x86-64 AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-Linux-x86_64.AppImage) · [Headless CLI, ZIP and checksums](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.7) · [Build from source](docs/installation.md#try-a-reading-without-a-background-collector)
 
 The macOS 14+ app and installer are signed and notarized. Windows and Linux packages are unsigned. [Check system requirements and downloads](docs/installation.md#windows-linux-and-macos-downloads).
 

@@ -36,6 +36,13 @@
     <p class="source-line">These are results from a <a href="{{docs}}/Tests/Portable/QuotaPatternTests.swift">synthetic schedule test</a>. See the <a href="{{repo}}/blob/main/docs/verification-0.9.0.md#when-work-hours-change">forecast errors when shifts changed</a>.</p>
   </section>
 
+  <h2 id="forecast-week">How much might I use next week?</h2>
+  <p>Choose one account and one allowance. On Mac, open <strong>History &amp; changes → Forecast</strong>. On Windows or Linux, open <strong>Day history and forecast → Forecast</strong>. The outlook starts tomorrow in the reporting computer’s time zone.</p>
+  <p>Read the next seven days as estimates of observed use, in percentage points. If your weekly balance is 20% and the next two days show 9 and 14 points, you could run short on day two. Check when the allowance resets before changing a plan. Missing observations can make a busy day look lighter.</p>
+  <p><strong>Usual hours</strong> shows when you have historically used the most allowance. <strong>Forecast check</strong> compares earlier predictions with what the app later observed. If a deadline changes your schedule, the simple average can be closer.</p>
+  <pre class="guide-query"><code>agentmeter quotas --account CX --window 7d --explain --json</code></pre>
+  <p>For a quick look, <a href="/widgets/#quota-lab">try the quota widget</a>. The desktop can also alert you when the <a href="/guides/watchdogs/#balance-back">measured balance recovers</a>.</p>
+
   <h2 id="explain-change">What used the allowance?</h2>
   <pre class="guide-query"><code>agentmeter quotas --account CX --window 7d --explain --latest --json</code></pre>
   <p>Compare the change with recorded responses, tokens and anonymous session rankings between the readings. Work on another computer can use the same allowance without appearing in these logs. Token totals alone cannot establish what the provider charged.</p>

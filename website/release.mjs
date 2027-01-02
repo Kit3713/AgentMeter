@@ -1,5 +1,5 @@
-// Only change this after the public release has the complete set of downloads.
-export const version = '0.9.6'
+// Validate both download sets before publishing the staged site.
+export const version = '0.9.7'
 export const repo = 'https://github.com/Kit3713/AgentMeter'
 export const release = repo + '/releases/tag/v' + version
 export const docs = repo + '/blob/v' + version
@@ -9,10 +9,22 @@ export const files = {
   winCLI: 'Windows-x64-CLI.zip', linuxCLI: 'Linux-x86_64-CLI.tar.gz',
   plugins: 'Agent-Plugins.zip'
 }
+// Companion packages retain the filenames expected by their hosts. Even the
+// unversioned filenames are pinned to this release, never to "latest".
+export const companions = {
+  linuxPanels: 'AgentMeter-'+version+'-Linux-Panels.zip',
+  terminalKit: 'agentmeter-terminal.zip',
+  vsix: 'agentmeter-status-'+version+'.vsix',
+  rainmeter: 'AgentMeter-Rainmeter-'+version+'-x64.zip',
+  streamDeck: 'io.github.kit3713.agentmeter.streamDeckPlugin'
+}
+export const companionChecksums = 'Companion-SHA256SUMS'
 export const download = key => {
-  if (key !== 'SHA256SUMS' && !Object.hasOwn(files, key)) throw Error('Unknown asset ' + key)
-  return repo + '/releases/download/v' + version + '/' +
-    (key === 'SHA256SUMS' ? key : 'AgentMeter-' + version + '-' + files[key])
+  const base = repo + '/releases/download/v' + version + '/'
+  if (key === 'SHA256SUMS' || key === companionChecksums) return base + key
+  if (Object.hasOwn(companions, key)) return base + companions[key]
+  if (Object.hasOwn(files, key)) return base + 'AgentMeter-' + version + '-' + files[key]
+  throw Error('Unknown asset ' + key)
 }
 
 // Mobile testing runs independently of desktop releases. Use verified public

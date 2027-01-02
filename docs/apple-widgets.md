@@ -1,6 +1,6 @@
 # AgentMeter on the Mac desktop
 
-**Availability.** These optional Apple integrations require a widget-enabled distribution of the Mac app. The unsigned extension has been compiled and tested with synthetic readings. Signing, installation, discovery in the gallery and operation on an installed system still need verification. The menu bar, Dock and desktop panel work independently.
+**Availability.** The [0.9.7 Mac ZIP and installer](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.7) include the signed **Pinned readings** extension. Apple accepted both the app and installer for notarization. Their expanded app files matched. Sharing starts off. The menu bar, Dock and desktop panel work without sharing. See [checks and remaining limits](verification-0.9.7.md).
 
 ## Choose a reading
 

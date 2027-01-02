@@ -1,14 +1,17 @@
 # Linux panels and search
 
-AgentMeter 0.9.7 adds optional panels for saved AI activity and plan limits. Try the command first. It needs the new `agentmeter` CLI on the **desktop session's PATH** and a current local collector or authorized Fleet report.
+Install the panel on the Linux desktop where you want to see readings. A headless reporter can keep its existing collector. The panels need the [AgentMeter 0.9.7 CLI](https://github.com/Kit3713/AgentMeter/blob/v0.9.7/docs/installation.md) on the **desktop session's PATH** and a current local or authorized Fleet report. The packaged Linux CLI targets x86-64.
+
+## Download and choose a panel
+
+1. Check that `agentmeter glance --preset attention` works as your desktop user. If the command is available only in a terminal, add its folder to the desktop session's PATH and sign in again.
+2. Download [AgentMeter-0.9.7-Linux-Panels.zip](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-Linux-Panels.zip). [Verify the outer ZIP](https://github.com/Kit3713/AgentMeter/blob/main/docs/widgets.md#verify-a-download) against the Linux Panels line in `Companion-SHA256SUMS`.
+3. Extract it into a new directory. Pick **one inner package** from the table and follow the linked section. The commands below assume you are in that directory.
 
 ```sh
-agentmeter glance --preset attention
-agentmeter glance --machine builder --preset build
-agentmeter glance --fleet --preset quota
+unzip AgentMeter-0.9.7-Linux-Panels.zip -d AgentMeter-Panels-0.9.7
+cd AgentMeter-Panels-0.9.7
 ```
-
-Replace `builder` with an enrolled nickname. A headless reporter needs only its normal collector. Install the panel on the computer you use to view reports.
 
 | Where | Choose this for | Package |
 | --- | --- | --- |
@@ -19,9 +22,9 @@ Replace `builder` with an enrolled nickname. A headless reporter needs only its 
 | [Waybar, Polybar, i3, Sway and Xfce](#bar-configurations) | Small text modules using the CLI directly | `agentmeter-bars.zip` |
 | [KRunner and COSMIC](#krunner-and-cosmic) | On-demand KDE search or an embedded Wayland panel applet | `agentmeter-native-linux.zip` **source**, build locally |
 
-These are development packages. Desktop targets and the checks run so far are listed [below](#verification). No desktop store submission is implied.
+These are optional local add-ons. The [checks](#verification) cover shared behavior and packaging. Desktop shell versions can differ in layout, discovery and keyboard support.
 
-## Build the packages
+## Build the packages from source instead
 
 From the repository root, with Python 3.9+, a C11 compiler named `cc` and a new output directory, run
 
@@ -34,6 +37,13 @@ sha256sum -c SHA256SUMS
 The offline builder uses the project's [quota renderer](../SharedCore/QuotaMark.c) and [licensed artwork](../Logos/LICENSE). It produces six archives with fixed entry order, permissions and timestamps. Checksums verify the files against that build's manifest. They do not authenticate a download by themselves. Use a trusted checkout. No package above bundles the AgentMeter CLI.
 
 ## Read a panel
+
+Use the same saved Fleet nickname as in the desktop app. To compare a panel with the CLI, replace `builder` with that nickname or choose the full Fleet.
+
+```sh
+agentmeter glance --machine builder --preset build
+agentmeter glance --fleet --preset quota
+```
 
 - **Computer** selects `@local` for this computer, `@fleet` for all reporting computers including this one, or a saved nickname. Use 1–32 ASCII letters, digits, underscores or hyphens starting with a letter or digit. Panels reject installation IDs, including bare 32-character hexadecimal IDs. A nickname can be visible on the panel, in its settings and in the local process list.
 - **View** selects attention, quota, build, local AI or Fleet summary. It changes the focus of the readings. For an aggregate choose **Fleet** as the computer too. On Plasma, GNOME, Cinnamon and Quickshell the quick selector switches among this computer, Fleet and the configured nickname for the current session. Configure the instance to change its default.

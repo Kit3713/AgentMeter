@@ -4,9 +4,9 @@
 
 The goal is to help an ordinary user investigate what software they chose to install can access and what it actually does. Apply the same rules to mistakes, hijacked agents, third-party tools, local runtimes and vendor applications. Intent and vendor identity cannot substitute for evidence.
 
-**Release boundary.** Version 0.9.5 adds a dedicated workspace, opt-in comparisons, first-review checks and [private notices](private-alerts.md) from supported OS sources. Blocking and a general privileged event observer remain outside this release.
+**Earlier coverage.** Version 0.9.5 introduced a dedicated workspace, opt-in comparisons, first-review checks and [private notices](private-alerts.md) from supported OS sources. AgentMeter remains an observation tool. Blocking and a privileged service remain open work.
 
-**0.9.7 development update.** [Related observations](security-0.9.7.md) can trigger an opt-in background warning. [Fleet Connect](private-alerts.md) separates generic notifications from opening protected evidence. [Program access](agent-access.md) controls the app’s data interfaces. These additions leave the underlying limits on attribution, process coverage and OS visibility in place.
+**0.9.7 background alerts.** [Related observations](security-0.9.7.md) can trigger an opt-in background warning. [Fleet Connect](private-alerts.md) separates generic notifications from opening protected evidence. [Program access](agent-access.md) controls the app’s data interfaces. These additions leave the underlying limits on attribution, process coverage and OS visibility in place.
 
 ## What a review can establish
 

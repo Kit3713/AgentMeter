@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.7 · In development
+## 0.9.7 · Desktop widgets, adaptive forecasts and background alerts
 
 - Follow this computer, a pinned reporter or the Fleet from the desktop panel, menu bar, tray and [optional integrations](docs/widgets.md). Choose between five presets, save up to eight layouts and hide readings for presentations. Provider icons drain clockwise. Percentages and forecast labels have separate display controls.
 - Ask for a waiting alert or a notice after sustained activity goes quiet. [Watch for allowance to return](docs/watchdog-timers.md#let-me-know-when-quota-comes-back) using a fresh provider reading.

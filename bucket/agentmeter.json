@@ -1,12 +1,12 @@
 {
-    "version": "0.9.6",
+    "version": "0.9.7",
     "description": "Monitor AI agents, usage, power and child process activity on the desktop and CLI.",
     "homepage": "https://github.com/Kit3713/AgentMeter",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.6/AgentMeter-0.9.6-Windows-x64-Setup.exe",
-            "hash": "182e08fe1b331ecc259088922f8d8d7819b9de45b9ef33437047a58e2507e2b2"
+            "url": "https://github.com/Kit3713/AgentMeter/releases/download/v0.9.7/AgentMeter-0.9.7-Windows-x64-Setup.exe",
+            "hash": "bb0e2179ed633363e68004a45073b3141eef47cce6d2b2b474c7778741bb2f7a"
         }
     },
     "innosetup": true,

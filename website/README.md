@@ -12,7 +12,7 @@ The quota demo uses fixed, synthetic spending rates. It compares the balance div
 
 The Mac style selector loads six synthetic SwiftUI renders from the [Apple fixture](../Integrations/Apple/check.py) on demand. Use the medium previews from the fixture and keep the dimensions at 676 by 316. Controls and assets are exercised both at the site root and in a project subdirectory.
 
-The gallery and access controls use the version in [release.mjs](release.mjs). Before 0.9.7, examples are labeled as a preview and downloads point to the current release. Once the published downloads are verified and that module is updated, the gallery switches to the public version and links to its tagged guides. Source and test packages for Windows Widgets and PowerToys still require a trusted publisher.
+The gallery and access controls use the version in [release.mjs](release.mjs). Use the version only after validating published files. The gallery links to the maintained setup guides and five versioned downloads. The release check compares each add-on digest with both GitHub and `Companion-SHA256SUMS`. Windows Widgets and PowerToys are developer projects until trusted distribution is available.
 
 The [gallery](widgets.html) distinguishes offscreen 0.9.7 captures with synthetic data from the illustrative examples and current desktop panels. The interactive example reads fixed values in [widgets.mjs](widgets.mjs). It never discovers an installation or opens a connection. The CLI form assembles fixed options in the browser. Only its Copy button writes to the clipboard. Keep the static examples useful when scripts are disabled.
 
