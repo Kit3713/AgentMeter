@@ -380,6 +380,24 @@ test('the AI privacy guide distinguishes saved access, observations and private 
     assert.ok(help.includes('<code>agentmeter '+command+'</code>'))
 })
 
+test('the WinGet privacy link provides the full product policy and distinct anchors',async()=>{
+  const security=await (await get('/security/')).text()
+  const policy=await (await get('/privacy/')).text()
+  const embedded=security.split('<details class="product-policy">')[1]?.split('</details>')[0]
+  assert.ok(embedded && security.includes('id="privacy-policy"'))
+  assert.ok(security.includes('href="/privacy/">Privacy policy'))
+  const ids=[...security.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])
+  assert.equal(new Set(ids).size,ids.length)
+  for (const key of ['local','ai-review','private-alerts','fleet','checks','controls']) {
+    assert.ok(policy.includes('id="'+key+'"') && embedded.includes('id="policy-'+key+'"'))
+  }
+  for(const match of embedded.matchAll(/href="#([^"]+)"/g))assert.ok(ids.includes(match[1]))
+  const original=policy.split('<section class="wrap prose">')[1].split('</section>')[0]
+  const passages=[...original.matchAll(/<(p|li)>(.*?)<\/\1>/g)]
+  assert.ok(passages.length>20)
+  for(const [,tag,body] of passages)assert.ok(embedded.includes('<'+tag+'>'+body+'</'+tag+'>'))
+})
+
 test('security distinguishes snapshots from offline rules and links to each platform test',async()=>{
   const [security,home,help,privacy,index]=await Promise.all(
     ['/security/','/','/support/','/privacy/','/llms.txt'].map(async path=>(await get(path)).text()))

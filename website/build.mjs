@@ -55,7 +55,13 @@ function guideFigure(g){
 }
 for (const page of pages) {
   let body=page.missing?'<section class="wrap prose"><p class="kicker">404</p><h1>Page not found</h1><p><a href="/">Back to AgentMeter</a> or <a href="/guides/">explore the guides</a>.</p></section>':read(page.file+'.html')
-  body=body.replace('{{playSignup}}', () => playTest ? '' : read('play-signup.html'))
+  // The WinGet privacy link opens /security/. Keep one source of policy text.
+  // Scope the embedded headings so Fleet and Private alerts keep their own anchors.
+  body=body.replace('{{productPrivacy}}', () => read('privacy.html')
+    .replace('class="wrap prose"', 'class="prose embedded-policy"')
+    .replace(/(<\/?h)([123])\b/g, (_,tag,level) => tag+(Number(level)+1))
+    .replace(/( id="| href="#)([a-z0-9-]+)"/g, '$1policy-$2"'))
+    .replace('{{playSignup}}', () => playTest ? '' : read('play-signup.html'))
     .replace('{{guideList}}',()=>guideList())
   if(page.guide) {
     const marker=page.guide.slug==='watchdogs' ? '</article>' : '<h2 '
