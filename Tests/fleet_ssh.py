@@ -588,10 +588,21 @@ def private_fleet(client, reporter, enroll, accepted):
         public = json.loads(reply(viewer, "Synthetic viewer setup"))
         proposal = ("approve-alerts", client.id, "--expected-id", reporter.id, "--recipient", public["key"],
                     "--hours", "1")
-        check(public["preview"] == "agentmeter manage " + " ".join(proposal), "Unexpected approval preview")
+        # A new desktop offers generic warnings in its copyable preview. The
+        # reporter still needs an exact, separately confirmed permission.
+        offered = proposal + ("--notifications",)
+        check(public["preview"] == "agentmeter manage " + " ".join(offered), "Unexpected approval preview")
+        notice = reporter.manage(*offered, "--sensitive-access")
+        check(not notice["applied"] and notice["pin"] == public["pin"] and
+              notice["notifications"] is True and notice["launchOptions"] == ["--sensitive-access"],
+              "Generic warning preview changed collector options")
+        # Exercise the manual-review-only path. A preview alone must not
+        # grant the reporter permission to share background warnings.
         proposal += ("--sensitive-access",)
         preview = reporter.manage(*proposal)
-        check(not preview["applied"] and preview["pin"] == public["pin"], "Approval mismatch")
+        check(not preview["applied"] and preview["pin"] == public["pin"] and
+              preview["notifications"] is False and preview["revision"] != notice["revision"] and
+              preview["launchOptions"] == notice["launchOptions"], "Manual approval mismatch")
         check(reporter.manage(*proposal, "--pin", public["pin"], "--expected",
                               preview["revision"], "--apply")["applied"], "Private approval failed")
         print("Verified separate viewer approval", flush=True)
