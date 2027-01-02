@@ -208,6 +208,12 @@ try {
       await page.evaluate(()=>window.scrollTo(0,0))
       await page.screenshot({path:'previews/security-'+width+'.png'})
     }
+    const policy=page.locator('#privacy-policy details')
+    await policy.locator('summary').press('Enter')
+    assert.ok(await policy.locator('#policy-controls').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'policy overflow at '+width)
+    await policy.locator('summary').press('Space')
+    assert.ok(!await policy.locator('#policy-controls').isVisible())
     await page.goto(url+'/guides/')
     await page.locator('.library a[href="/guides/plan-limits/"]').click()
     await page.waitForURL(url+'/guides/plan-limits/')

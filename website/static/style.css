@@ -713,6 +713,11 @@ html:not(.enhanced) .schedules{display:none}
 .sample-coverage dl div:nth-child(2) dd{color:var(--amber)}
 .sample-coverage figcaption{text-align:left;line-height:1.6}
 .security .measure-band{margin-top:18px}
+.security .embedded-policy{margin-top:22px}
+.security .embedded-policy h2{font-size:1.5em;letter-spacing:-.025em;margin-top:.4em}
+.security .embedded-policy h3,.security .embedded-policy h4{margin-top:1.6em}
+.security .embedded-policy a{display:inline;font-size:inherit;margin:0}
+.security .embedded-policy .guide-nav a{display:inline-flex;font-size:15px}
 .private-example{min-width:0;line-height:1.55;color:#bfccdb}
 .private-example .private-state{display:flex;gap:10px;align-items:center;font-weight:600;font-size:19px;color:var(--mint);margin:24px 0 8px}
 .private-example details{margin:20px 0 14px;border:1px solid #3c536a;border-radius:12px;background:#0b141d;padding:0 16px}

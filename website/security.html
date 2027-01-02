@@ -8,6 +8,7 @@
       <div class="actions">
         <a class="button primary" href="#private-alerts">See a private report {{icon:arrow}}</a>
         <a class="text-link" href="#replay">Try the offline demo {{icon:arrow}}</a>
+        <a class="text-link" href="/privacy/">Privacy policy {{icon:arrow}}</a>
       </div>
     </div>
     <figure class="energy-lab sample-coverage">
@@ -25,7 +26,7 @@
   </header>
 
   <nav class="measure-nav" aria-label="Security topics">
-    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#private-alerts">Private alerts</a><a href="#roadmap">What’s next</a><a href="#report">Report an issue</a>
+    <a href="#coverage">Coverage</a><a href="#fleet">Fleet access</a><a href="#replay">Offline demo</a><a href="#platforms">Platform tests</a><a href="#private-alerts">Private alerts</a><a href="#roadmap">What’s next</a><a href="#privacy-policy">Privacy policy</a><a href="#report">Report an issue</a>
   </nav>
   <section id="coverage" class="measure-full measure-rule">
     <p class="kicker">{{icon:pulse}} Available today</p>
@@ -115,6 +116,7 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
       <p>Check the installation IDs and public key fingerprint when pairing. Verify your identity on the desktop to open a report. The server rechecks access each time. Ordinary commands, agent plugins and existing Fleet grants cannot open the report.</p>
       <div class="guide-links">
         <a href="{{repo}}/wiki/Private-alerts">Setup and limits</a>
+        <a href="/support/#mac-verification">Trouble with the Mac prompt?</a>
         <a href="{{repo}}/wiki/Private-alerts-evidence">Test results and limits</a>
       </div>
     </div>
@@ -155,6 +157,16 @@ agentmeter doctor --machine studio --privacy --inspect --json</code></pre>
     <h2>Check your download</h2>
     <p>The macOS package uses Developer ID signing and notarization. A Mac still needs a separate entitlement and user approval for live Endpoint Security monitoring. The Windows and Linux downloads are unsigned. Compare the <a href="{{release}}">release checksums</a> and keep OS warnings enabled.</p>
     <div class="guide-links"><a href="{{docs}}/docs/verified-updates.md">Package verification</a><a href="{{docs}}/CONTRIBUTING.md#maintainer-release-checks">Signing and release policy</a></div>
+  </section>
+  <section id="privacy-policy" class="measure-full measure-rule" aria-labelledby="policy-title">
+    <p class="kicker">{{icon:lock}} Data and controls</p>
+    <h2 id="policy-title">AgentMeter privacy policy</h2>
+    <p>AgentMeter keeps usage history on your computer. It can include account labels, session titles, model names, quotas and resource readings. Provider checks, agent integrations and Fleet sharing can send selected data to other systems. You control which connections to enable.</p>
+    <details class="product-policy">
+      <summary>Read the full privacy policy here</summary>
+      {{productPrivacy}}
+    </details>
+    <a href="/privacy/">Open the standalone privacy policy</a>
   </section>
   <section id="report" class="measure-end">
     <div>
